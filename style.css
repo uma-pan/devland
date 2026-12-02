@@ -99,3 +99,12 @@ button.ghost:disabled { opacity: .5; cursor: not-allowed; }
 .plan .undo button { border: 1px solid var(--line); background: var(--panel); border-radius: 6px; width: 28px; height: 24px; padding: 0; font-size: 14px; }
 .plan .undo button:disabled { color: #c9c3d6; cursor: not-allowed; }
 .speedtag { pointer-events: none; background: #23202e; color: #fff; font-size: 11px; padding: 1px 6px; border-radius: 4px; transform: translateY(-14px); white-space: nowrap; font-variant-numeric: tabular-nums; }
+.lbl.load { transform: translateY(14px); font-size: 10px; font-weight: 500; color: #3a22c9; display: flex; gap: 6px; }
+.lbl.load b { font-size: 11px; }
+.lbl.load span { color: #8a5a44; font-weight: 600; }
+.hide-load-lbl .lbl.load { display: none; }
+ol.rank { margin: 0; padding-left: 18px; }
+ol.rank li { cursor: pointer; padding: 3px 0; }
+ol.rank li span { display: inline-block; max-width: 128px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; vertical-align: bottom; }
+ol.rank li b { float: right; font-variant-numeric: tabular-nums; font-weight: 600; }
+ol.rank li:hover span { color: #2b2fb3; text-decoration: underline; }

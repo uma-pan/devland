@@ -109,8 +109,20 @@ map.on('load', () => {
     'line-opacity': ['match', ['get', 'status'], 'active', 1, 0.7],
   } });
   const trackWidth = ['interpolate', ['linear'], ['zoom'], 8, ['case', ['==', ['get', 'tracks'], 2], 2.6, 1.8], 14, ['case', ['==', ['get', 'tracks'], 2], 6, 4]];
+  // 営業中の線路は、運んでいる人の多さで太さと色が変わる。貨物は横に並べた茶色の帯で示す
+  const passWidth = ['interpolate', ['linear'], ['get', 'pd'], 0, 2, 1000, 3.5, 10000, 7, 50000, 12, 200000, 18];
+  map.addLayer({ id: 'tracks-sel', type: 'line', source: 'tracks', filter: ['get', 'sel'], layout: { 'line-cap': 'round', 'line-join': 'round' }, paint: {
+    'line-color': '#ff5c39', 'line-opacity': 0.35, 'line-width': ['+', passWidth, 10],
+  } });
+  map.addLayer({ id: 'tracks-freight', type: 'line', source: 'tracks', filter: ['all', ['==', ['get', 'status'], 'active'], ['>', ['get', 'tons'], 500]], layout: { 'line-cap': 'round', 'line-join': 'round' }, paint: {
+    'line-color': '#8a5a44', 'line-opacity': 0.85,
+    'line-width': ['interpolate', ['linear'], ['get', 'tons'], 500, 1.5, 50000, 4, 500000, 9],
+    'line-offset': ['+', ['/', passWidth, 2], ['interpolate', ['linear'], ['get', 'tons'], 500, 1.5, 50000, 3, 500000, 5.5]],
+  } });
   map.addLayer({ id: 'tracks', type: 'line', source: 'tracks', filter: ['==', ['get', 'status'], 'active'], layout: { 'line-cap': 'round', 'line-join': 'round' }, paint: {
-    'line-color': ['case', ['==', ['get', 'type'], 'shinkansen'], '#ff5c39', '#2a2540'], 'line-width': trackWidth,
+    'line-color': ['case', ['==', ['get', 'type'], 'shinkansen'], '#ff5c39',
+      ['interpolate', ['linear'], ['get', 'pd'], 0, '#a8a1bd', 300, '#6f63d9', 5000, '#3a22c9', 50000, '#1a0b70']],
+    'line-width': passWidth,
   } });
   map.addLayer({ id: 'tracks-plan', type: 'line', source: 'tracks', filter: ['!=', ['get', 'status'], 'active'], layout: { 'line-join': 'round' }, paint: {
     'line-color': ['case', ['==', ['get', 'status'], 'plan'], '#5b6cff', '#9a93ad'], 'line-width': trackWidth, 'line-dasharray': [2, 1.5],
@@ -135,8 +147,8 @@ map.on('load', () => {
     'circle-stroke-color': '#1f3bd6', 'circle-stroke-width': 2,
   } });
   map.addLayer({ id: 'trains', type: 'circle', source: 'trains', paint: {
-    'circle-radius': ['interpolate', ['linear'], ['zoom'], 8, 2, 14, 5], 'circle-color': ['match', ['get', 'type'], 'shinkansen', '#ff5c39', '#4757ff'],
-    'circle-stroke-color': '#fff', 'circle-stroke-width': 1,
+    'circle-radius': ['interpolate', ['linear'], ['zoom'], 8, 2, 14, 5], 'circle-color': ['match', ['get', 'type'], 'shinkansen', '#ff5c39', 'freight', '#8a5a44', '#ffffff'],
+    'circle-stroke-color': '#23202e', 'circle-stroke-width': 1.2,
   } });
   map.addLayer({ id: 'snap', type: 'circle', source: 'snap', paint: {
     'circle-radius': 6, 'circle-color': 'rgba(0,0,0,0)', 'circle-stroke-color': '#ff5c39', 'circle-stroke-width': 2,
@@ -161,6 +173,7 @@ function updateLabelVisibility() {
   document.body.classList.toggle('hide-town-lbl', z < 8.6);
   document.body.classList.toggle('hide-st-lbl', z < 10.3);
   document.body.classList.toggle('hide-site-lbl', z < 9.3);
+  document.body.classList.toggle('hide-load-lbl', z < 9.8);
 }
 function refreshTowns() {
   map.getSource('towns')?.setData(fc(state.towns.map((t) => ({
@@ -227,11 +240,33 @@ function refreshDots() {
 // ---------- 線路と駅 ----------
 function refreshTracks() {
   map.getSource('tracks')?.setData(fc(state.segments.map((s) => ({
-    type: 'Feature', properties: { id: s.id, status: s.status, type: s.opt.type, tracks: s.opt.type === 'shinkansen' ? 2 : s.opt.tracks, height: s.opt.height },
+    type: 'Feature', properties: { id: s.id, status: s.status, type: s.opt.type, tracks: s.opt.type === 'shinkansen' ? 2 : s.opt.tracks, height: s.opt.height,
+      pd: (s.pass || 0) / 365, tons: s.tons || 0, sel: selected?.kind === 'seg' && selected.id === s.id },
     geometry: { type: 'LineString', coordinates: s.path },
   }))));
 }
 function segById(id) { return state.segments.find((s) => s.id === id); }
+
+// 営業中の区間の真ん中に、運んでいる量を出す
+const loadMarkers = new Map();
+function refreshLoadLabels() {
+  const alive = new Set();
+  for (const s of state.segments) {
+    if (s.status !== 'active') continue;
+    const pd = (s.pass || 0) / 365, t = s.tons || 0;
+    if (pd < 1 && t < 100) continue;
+    alive.add(s.id);
+    let m = loadMarkers.get(s.id);
+    if (!m) {
+      const el = document.createElement('div');
+      el.className = 'lbl load';
+      m = new maplibregl.Marker({ element: el }).setLngLat(s.path[Math.floor(s.path.length / 2)]).addTo(map);
+      loadMarkers.set(s.id, m);
+    }
+    m.getElement().innerHTML = `${pd >= 1 ? `<b>${people(pd)}</b>/日` : ''}${t >= 100 ? `<span>${tons(t)}/年</span>` : ''}`;
+  }
+  for (const [id, m] of loadMarkers) if (!alive.has(id)) { m.remove(); loadMarkers.delete(id); }
+}
 function refreshStations() {
   const n = getNet();
   const bmap = new Map(n.stations.map((st) => [st.id, st.boardings ?? 0]));
@@ -634,9 +669,37 @@ function deleteAt(lngLat) {
 }
 
 // ---------- 情報欄 ----------
+// 何も選んでいない時は、自分の路線網の成績を出す
+function summaryHTML() {
+  const act = state.segments.filter((s) => s.status === 'active');
+  if (!act.length) return '<p class="muted">町・駅・産地・港・線路をクリックすると、ここに詳しい情報が出ます。</p>';
+  const n = getNet();
+  const pd = n.stations.reduce((a, st) => a + (st.boardings || 0), 0) / 365;
+  const tonsAll = state.sites.reduce((a, x) => a + (x.flows || []).filter((f) => f.mode === 'rail').reduce((b, f) => b + f.tons, 0), 0);
+  const km = act.reduce((a, s) => a + s.lengthKm, 0);
+  const top = act.slice().sort((a, b) => ((b.passRev || 0) + (b.freightRev || 0)) - ((a.passRev || 0) + (a.freightRev || 0))).slice(0, 5);
+  const rows = top.map((s) => `<li data-seg="${s.id}"><span>${segName(s)}</span><b>${yen((s.passRev || 0) + (s.freightRev || 0))}</b></li>`).join('');
+  return `<h3>自分の鉄道</h3><dl>
+    <dt>営業キロ</dt><dd>${km.toFixed(1)} km</dd>
+    <dt>乗る人</dt><dd>${people(pd)} / 日</dd>
+    <dt>鉄道で運ぶ荷</dt><dd>${tons(tonsAll)} / 年</dd>
+    </dl><p class="muted small" style="margin:10px 0 4px">よく稼いでいる区間（年間の収入）</p><ol class="rank">${rows}</ol>
+    <p class="muted small">線路をクリックすると、その区間の詳しい情報が出ます。</p>`;
+}
+function segName(s) {
+  const n = getNet();
+  const sts = state.stations.filter((st) => st.seg === s.id);
+  if (sts.length >= 2) return `${sts[0].name}〜${sts[sts.length - 1].name}`;
+  // 区間の両端に一番近い駅の名前で呼ぶ
+  const near = (pt) => { let b = null, bd = Infinity; for (const st of state.stations) { const d = distKm(pt, [st.lon, st.lat]); if (d < bd) { bd = d; b = st; } } return b; };
+  const a = near(s.path[0]), b = near(s.path[s.path.length - 1]);
+  if (a && b && a !== b) return `${a.name}〜${b.name}付近`;
+  if (a) return `${a.name}付近`;
+  return `${s.lengthKm.toFixed(1)}kmの区間`;
+}
 function refreshInfo() {
   const el = $('info');
-  if (!selected) return;
+  if (!selected) { el.innerHTML = summaryHTML(); return; }
   if (selected.kind === 'town') {
     const t = state.towns[selected.id];
     el.innerHTML = `<h3>${t.name}</h3><dl>
@@ -647,6 +710,23 @@ function refreshInfo() {
       <dt>道路</dt><dd>${pct(t.roadShare)}</dd>
       <dt>鉄道による便利さ</dt><dd>${pct(t.access)}</dd>
       </dl><p class="muted small">鉄道で人口の多い町と速く結ばれるほど、町は大きく育ちます。</p>`;
+  } else if (selected.kind === 'seg') {
+    const sg = segById(selected.id);
+    if (!sg) { selected = null; refreshInfo(); return; }
+    const y = fracYear(state);
+    const rev = (sg.passRev || 0) + (sg.freightRev || 0);
+    const upk = (sg.upkeepBase || 0) * era.priceIndex(y);
+    el.innerHTML = `<h3>${segName(sg)}</h3><dl>
+      <dt>状態</dt><dd>${{ plan: '計画中', building: '工事中', active: '営業中' }[sg.status]}</dd>
+      <dt>長さ</dt><dd>${sg.lengthKm.toFixed(1)} km</dd>
+      <dt>線路</dt><dd>${sg.opt.type === 'shinkansen' ? '新幹線' : '在来線'}・${{ ground: '地上', elevated: '高架', underground: '地下' }[sg.opt.height]}・${sg.opt.type === 'shinkansen' || sg.opt.tracks === 2 ? '複線' : '単線'}</dd>
+      <dt>最高速度</dt><dd>${Math.round(sg.speed)} km/h</dd>
+      <dt>通る人</dt><dd>${people((sg.pass || 0) / 365)} / 日</dd>
+      <dt>通る荷</dt><dd>${tons(sg.tons || 0)} / 年</dd>
+      <dt>収入</dt><dd>${yen(rev)} / 年</dd>
+      <dt>維持費</dt><dd>${yen(upk)} / 年</dd>
+      <dt>収支</dt><dd style="color:${rev - upk >= 0 ? '' : 'var(--accent)'}">${rev - upk >= 0 ? '+' : ''}${yen(rev - upk)} / 年</dd>
+      </dl><p class="muted small">収入は、この区間を通った人と荷の運賃のうち、この区間の長さの分です。</p>`;
   } else if (selected.kind === 'site') {
     const x = state.sites[selected.id];
     const g = GOODS[x.good];
@@ -718,7 +798,7 @@ function refreshOptions() {
 }
 
 function refreshAll() {
-  refreshTowns(); refreshTracks(); refreshStations(); refreshFreight(); refreshDots(); refreshPlan(); refreshTop(); refreshOptions(); refreshInfo();
+  refreshTowns(); refreshTracks(); refreshStations(); refreshFreight(); refreshLoadLabels(); refreshDots(); refreshPlan(); refreshTop(); refreshOptions(); refreshInfo();
 }
 
 // ---------- 引いている途中の表示 ----------
@@ -765,7 +845,7 @@ map.on('mousemove', (e) => {
   }
   map.getSource('snap')?.setData(snapLL ? fc([{ type: 'Feature', properties: {}, geometry: { type: 'Point', coordinates: snapLL } }]) : EMPTY);
   if (tool === 'view') {
-    const f = map.queryRenderedFeatures(e.point, { layers: ['stations', 'towns', 'dots', 'sites', 'ports'] });
+    const f = map.queryRenderedFeatures(e.point, { layers: ['stations', 'towns', 'dots', 'sites', 'ports', 'tracks'] });
     map.getCanvas().style.cursor = f.length ? 'pointer' : '';
   }
 });
@@ -786,6 +866,10 @@ map.on('click', (e) => {
     placePort(e.lngLat);
   } else {
     const pt = map.queryRenderedFeatures(e.point, { layers: ['ports'] })[0];
+    if (!pt && !map.queryRenderedFeatures(e.point, { layers: ['stations', 'sites'] }).length) {
+      const hit = nearestTrackPoint(e.lngLat, 8);
+      if (hit) { selected = { kind: 'seg', id: hit.seg.id }; refreshTracks(); refreshInfo(); return; }
+    }
     if (pt) { selected = { kind: 'port', id: pt.properties.id }; refreshInfo(); return; }
     const site = map.queryRenderedFeatures(e.point, { layers: ['sites'] })[0];
     if (site) { selected = { kind: 'site', id: site.properties.id }; refreshInfo(); return; }
@@ -819,6 +903,15 @@ document.querySelectorAll('.seg').forEach((g) => g.addEventListener('click', (e)
 $('buildBtn').addEventListener('click', startConstruction);
 $('clearPlanBtn').addEventListener('click', clearPlan);
 $('undoBtn').addEventListener('click', undo);
+$('info').addEventListener('click', (e) => {
+  const li = e.target.closest('[data-seg]');
+  if (!li) return;
+  const sg = segById(Number(li.dataset.seg));
+  if (!sg) return;
+  selected = { kind: 'seg', id: sg.id };
+  map.easeTo({ center: sg.path[Math.floor(sg.path.length / 2)], zoom: Math.max(map.getZoom(), 10.5) });
+  refreshTracks(); refreshInfo();
+});
 $('redoBtn').addEventListener('click', redo);
 $('newGameBtn').addEventListener('click', () => {
   if ($('newGameBtn').dataset.armed) {
@@ -847,7 +940,7 @@ window.addEventListener('keydown', (e) => {
   else if (e.key === '4') setTool('port');
   else if ((e.ctrlKey || e.metaKey) && (e.key === 'z' || e.key === 'Z')) { e.preventDefault(); if (e.shiftKey) redo(); else undo(); return; }
   else if ((e.ctrlKey || e.metaKey) && (e.key === 'y' || e.key === 'Y')) { e.preventDefault(); redo(); return; }
-  else if (e.key === 'Escape') { if (chain) endChain(); else setTool('view'); }
+  else if (e.key === 'Escape') { if (chain) endChain(); else if (tool === 'view' && selected) { selected = null; refreshTracks(); refreshInfo(); } else setTool('view'); }
   else if (e.key === 'Enter' && tool === 'track') endChain();
   else if (e.key === 'Backspace' && tool === 'track') { undo(); e.preventDefault(); }
   else if ((e.key === 'c' || e.key === 'C') && !e.ctrlKey && !e.metaKey) startConstruction();
@@ -876,7 +969,7 @@ function tickMonth() {
     refreshDots(); refreshTowns(); refreshFreight(); save();
   }
   if (events.length) { refreshTracks(); refreshStations(); refreshFreight(); refreshDots(); }
-  if (state.monthIndex % 3 === 0) refreshFreight();
+  if (state.monthIndex % 3 === 0) { refreshFreight(); refreshTracks(); refreshLoadLabels(); refreshStations(); }
   refreshTop(); refreshPlan(); refreshInfo(); refreshOptions();
 }
 
@@ -893,14 +986,18 @@ function animate(now) {
     const tt = now / 1000;
     for (const s of state.segments) {
       if (s.status !== 'active') continue;
-      if (!state.stations.some((st) => st.seg === s.id)) continue;
-      const count = Math.max(1, Math.round(s.lengthKm / 12));
-      const period = Math.max(8, s.lengthKm / s.speed * 60 * 0.5); // 秒
-      for (let k = 0; k < count; k++) {
-        let ph = ((tt / period) + k / count) % 2;
+      const pd = (s.pass || 0) / 365, t = s.tons || 0;
+      if (pd < 1 && t < 100) continue;
+      // 乗る人や荷が多い区間ほど列車を多く走らせる（見た目だけ）
+      const per10km = Math.min(8, 0.3 + Math.sqrt(pd) / 40);
+      const count = Math.max(1, Math.round(s.lengthKm / 10 * per10km));
+      const fcount = t >= 100 ? Math.max(1, Math.round(s.lengthKm / 10 * Math.min(4, Math.sqrt(t) / 150))) : 0;
+      const period = Math.max(4, s.lengthKm / s.speed * 60 * 0.5); // 秒
+      for (let k = 0; k < count + fcount; k++) {
+        let ph = ((tt / period) + k / (count + fcount) + s.id * 0.37) % 2;
         if (ph > 1) ph = 2 - ph;
         const i = Math.min(s.path.length - 1, Math.floor(ph * (s.path.length - 1)));
-        feats.push({ type: 'Feature', properties: { type: s.opt.type }, geometry: { type: 'Point', coordinates: s.path[i] } });
+        feats.push({ type: 'Feature', properties: { type: k >= count ? 'freight' : s.opt.type }, geometry: { type: 'Point', coordinates: s.path[i] } });
       }
     }
     src.setData(fc(feats));

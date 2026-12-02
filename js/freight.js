@@ -69,6 +69,8 @@ export function computeFreight(state, net, year) {
   const portToCity = ports.map((p, A) => cities.map((t, j) => landLeg(portPt[A], portSt[A], cityPt[j], citySt[j])));
 
   let revenue = 0;
+  const segTons = new Map(), segRev = new Map();
+  const segLen = new Map(state.segments.map((x) => [x.id, x.lengthKm || 0]));
   const portTons = new Map(ports.map((p) => [p.id, 0]));
   const flows = [];
   const priceIdx = era.priceIndex(year);
@@ -121,6 +123,13 @@ export function computeFreight(state, net, year) {
       let railKm = 0;
       for (const leg of c.legs) railKm += leg.railKm || 0;
       revenue += tons * railKm * RAIL_FARE * priceIdx;
+      for (const leg of c.legs) {
+        if (leg.mode !== 'rail' || leg.a < 0) continue;
+        for (const sid of net.pathSegs(leg.a, leg.b)) {
+          segTons.set(sid, (segTons.get(sid) || 0) + tons);
+          segRev.set(sid, (segRev.get(sid) || 0) + tons * segLen.get(sid) * RAIL_FARE * priceIdx);
+        }
+      }
       for (const pid of c.ports) {
         portTons.set(pid, (portTons.get(pid) || 0) + tons);
         const port = ports.find((p) => p.id === pid);
@@ -135,6 +144,7 @@ export function computeFreight(state, net, year) {
     flows.push(...site.flows);
   }
   for (const p of state.ports) p.tons = portTons.get(p.id) || 0;
+  for (const sg of state.segments) { sg.tons = segTons.get(sg.id) || 0; sg.freightRev = segRev.get(sg.id) || 0; }
   return { revenue, flows };
 }
 

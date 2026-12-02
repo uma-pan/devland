@@ -79,18 +79,38 @@ export function buildNetwork(state) {
   const stations = state.stations.filter((st) => offset.has(st.seg));
   const node = stations.map((st) => offset.get(st.seg) + Math.min(st.idx, state.segments.find((s) => s.id === st.seg).path.length - 1));
   // 駅から駅への所要時間（分）と距離（km）
-  const time = [], km = [];
+  const time = [], km = [], prevs = [];
   for (let a = 0; a < stations.length; a++) {
-    const [dt, dk] = dijkstra(adj, node[a], n);
+    const [dt, dk, prev] = dijkstra(adj, node[a], n);
     time.push(node.map((b) => dt[b]));
     km.push(node.map((b) => dk[b]));
+    prevs.push(prev);
   }
-  return { stations, time, km };
+  // 駅 a から駅 b へ行くときに通る線路（区間の id の一覧）。一度求めたら覚えておく
+  const memo = new Map();
+  const pathSegs = (a, b) => {
+    const k = a * 100000 + b;
+    if (memo.has(k)) return memo.get(k);
+    const out = [];
+    const prev = prevs[a];
+    let u = node[b], last = -1, guard = 0;
+    const seen = new Set();
+    while (u !== -1 && u !== node[a] && guard++ < 200000) {
+      const p = prev[u];
+      // 同じ区間の中を進む辺だけ数える（乗り換えの辺は数えない）
+      if (p !== -1 && segOf[p] === segOf[u] && !seen.has(segOf[u])) { seen.add(segOf[u]); out.push(segOf[u]); }
+      u = p;
+    }
+    memo.set(k, out);
+    return out;
+  };
+  return { stations, time, km, pathSegs };
 }
 
 function dijkstra(adj, src, n) {
   const dt = new Float64Array(n).fill(Infinity);
   const dk = new Float64Array(n).fill(Infinity);
+  const prev = new Int32Array(n).fill(-1);
   dt[src] = 0; dk[src] = 0;
   const heap = [[0, src]];
   while (heap.length) {
@@ -98,10 +118,10 @@ function dijkstra(adj, src, n) {
     if (d > dt[u]) continue;
     for (const [v, w, k] of adj[u]) {
       const nd = d + w;
-      if (nd < dt[v]) { dt[v] = nd; dk[v] = dk[u] + k; push(heap, [nd, v]); }
+      if (nd < dt[v]) { dt[v] = nd; dk[v] = dk[u] + k; prev[v] = u; push(heap, [nd, v]); }
     }
   }
-  return [dt, dk];
+  return [dt, dk, prev];
 }
 function push(h, x) { h.push(x); let i = h.length - 1; while (i > 0) { const p = (i - 1) >> 1; if (h[p][0] <= h[i][0]) break; [h[p], h[i]] = [h[i], h[p]]; i = p; } }
 function pop(h) {
@@ -149,6 +169,9 @@ export function computeFlows(state, net) {
   const N = towns.length;
   const trips = new Float64Array(N), rail = new Float64Array(N), walk = new Float64Array(N), road = new Float64Array(N), A = new Float64Array(N);
   const boardings = new Float64Array(net.stations.length);
+  const segLen = new Map(state.segments.map((s) => [s.id, s.lengthKm || 0]));
+  const segPass = new Map(); // 区間ごとの年間の乗客数
+  const segRev = new Map();
   let revenue = 0;
 
   for (let i = 0; i < N; i++) {
@@ -177,6 +200,10 @@ export function computeFlows(state, net) {
           tRailBest = best;
           revenue += railTrips * bestKm * fare;
           boardings[ba] += railTrips / 2; boardings[bb] += railTrips / 2;
+          for (const sid of net.pathSegs(ba, bb)) {
+            segPass.set(sid, (segPass.get(sid) || 0) + railTrips);
+            segRev.set(sid, (segRev.get(sid) || 0) + railTrips * segLen.get(sid) * fare);
+          }
         }
       }
       const other = T - railTrips;
@@ -200,6 +227,10 @@ export function computeFlows(state, net) {
     sT += trips[i]; sR += rail[i]; sW += walk[i]; sRd += road[i];
   }
   net.stations.forEach((st, a) => { st.boardings = boardings[a]; });
+  for (const sg of state.segments) {
+    sg.pass = segPass.get(sg.id) || 0;
+    sg.passRev = segRev.get(sg.id) || 0;
+  }
   return { revenue, trips: sT / 2, rail: sR / 2, walk: sW / 2, road: sRd / 2 };
 }
 
