@@ -735,9 +735,14 @@ function showTip(point) {
     ${!ev.terrainKnown ? '<br><span class="warn">地形を読み込み中のため、起伏は未計算</span>' : ''}
     ${over ? '<br><span class="warn">計画と合わせると予算を超えます</span>' : ''}`;
   const rect = $('map').getBoundingClientRect();
-  tip.style.left = `${rect.left + point.x + 16}px`;
-  tip.style.top = `${rect.top + point.y + 16}px`;
   tip.hidden = false;
+  // 画面の端からはみ出さないように、入りきらない時はカーソルの左や上に出す
+  const w = tip.offsetWidth, hgt = tip.offsetHeight;
+  let x = rect.left + point.x + 16, y = rect.top + point.y + 16;
+  if (x + w > window.innerWidth - 8) x = rect.left + point.x - w - 16;
+  if (y + hgt > window.innerHeight - 8) y = rect.top + point.y - hgt - 16;
+  tip.style.left = `${Math.max(8, x)}px`;
+  tip.style.top = `${Math.max(8, y)}px`;
 }
 
 // ---------- 地図の操作 ----------
