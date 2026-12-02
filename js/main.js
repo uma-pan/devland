@@ -5,7 +5,7 @@ import { loadTerrain, elevation, isSea, terrainReady } from './terrain.js';
 import { evaluateTrack, stationCost, isUnlocked, UNLOCK, era } from './rules.js';
 import { newState, buildNetwork, stepMonth, computeFlows, yearOf, monthOf, fracYear } from './sim.js';
 import { GOODS, SITES, INITIAL_PORTS } from './data/goods.js';
-import { computeFreight, goodTrend } from './freight.js';
+import { computeFreight, goodTrend, inBay } from './freight.js';
 
 const SAVE_KEY = 'devland-save-v1';
 const $ = (id) => document.getElementById(id);
@@ -263,18 +263,34 @@ function refreshFreight() {
     geometry: { type: 'Point', coordinates: [p.lon, p.lat] },
   }))));
   const flows = (state.flows || []).filter((f) => f.tons > 300);
+  const curve = (a, b, bend = 0.12) => {
+    const mx = (a[0] + b[0]) / 2 - (b[1] - a[1]) * bend, my = (a[1] + b[1]) / 2 + (b[0] - a[0]) * bend;
+    const line = [];
+    for (let k = 0; k <= 12; k++) {
+      const t = k / 12;
+      line.push([(1 - t) * (1 - t) * a[0] + 2 * (1 - t) * t * mx + t * t * b[0], (1 - t) * (1 - t) * a[1] + 2 * (1 - t) * t * my + t * t * b[1]]);
+    }
+    return line;
+  };
   map.getSource('flows').setData(fc(flows.map((f) => {
     const site = state.sites[f.site];
     const a = [site.lon, site.lat], b = [f.dest.lon, f.dest.lat];
-    // ゆるく曲げた線で描く
-    const mx = (a[0] + b[0]) / 2 - (b[1] - a[1]) * 0.12, my = (a[1] + b[1]) / 2 + (b[0] - a[0]) * 0.12;
-    const line = [];
-    for (let k = 0; k <= 16; k++) {
-      const t = k / 16;
-      line.push([(1 - t) * (1 - t) * a[0] + 2 * (1 - t) * t * mx + t * t * b[0], (1 - t) * (1 - t) * a[1] + 2 * (1 - t) * t * my + t * t * b[1]]);
-    }
+    let line;
+    if (f.mode === 'ship' && f.ports.length === 2) {
+      // 船の荷は、積む港・（房総半島を回るなら岬の沖）・降ろす港を通して描く
+      const pa = state.ports.find((p) => p.id === f.ports[0]), pb = state.ports.find((p) => p.id === f.ports[1]);
+      if (!pa || !pb) return null;
+      const A = [pa.lon, pa.lat], B = [pb.lon, pb.lat];
+      let sea = [A, B];
+      if (inBay(pa) !== inBay(pb)) {
+        const capes = [[139.80, 35.20], [139.87, 34.83], [140.45, 35.05], [140.95, 35.70]];
+        sea = inBay(pa) ? [A, ...capes, B] : [A, ...capes.slice().reverse(), B];
+        if (Math.min(pa.lat, pb.lat) < 35.4 && Math.max(pa.lat, pb.lat) < 35.75) sea = [A, B];
+      }
+      line = [...curve(a, A, 0.05), ...sea, ...curve(B, b, 0.05)];
+    } else line = curve(a, b);
     return { type: 'Feature', properties: { tons: f.tons, mode: f.mode, color: GOODS[f.good].color }, geometry: { type: 'LineString', coordinates: line } };
-  })));
+  }).filter(Boolean)));
   for (const x of state.sites) {
     let m = labelMarkers.sites.get(x.id);
     if (!m) {

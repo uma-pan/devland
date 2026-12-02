@@ -28,7 +28,7 @@ const PORT_FEE = 0.3;     // 自分で造った港が受け取る使用料（円
 export function goodTrend(good, year) { return interp(GOODS[good].trend, year); }
 
 // 東京湾の内か外か（湾の外と中を船で行き来するときは房総半島を回る）
-function inBay(p) { return p.lat > 35.25 && p.lat < 35.75 && p.lon > 139.55 && p.lon < 140.15; }
+export function inBay(p) { return p.lat > 35.25 && p.lat < 35.75 && p.lon > 139.55 && p.lon < 140.15; }
 function seaKm(a, b) {
   let d = distKm([a.lon, a.lat], [b.lon, b.lat]) * 1.3;
   if (inBay(a) !== inBay(b)) d += 120;
@@ -127,7 +127,7 @@ export function computeFreight(state, net, year) {
         if (port && !port.initial) revenue += tons * PORT_FEE * priceIdx;
       }
       const mode = c.mode === 'ship' ? 'ship' : (railKm > 0 ? 'rail' : 'road');
-      siteFlows.push({ site: site.id, good: site.good, dest: c.dest, tons, mode, cost: c.cost });
+      siteFlows.push({ site: site.id, good: site.good, dest: c.dest, tons, mode, cost: c.cost, ports: mode === 'ship' ? c.ports : [] });
     }
     site.shipped = shipped;
     site.shipRate = site.prod ? shipped / site.prod : 0;
