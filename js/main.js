@@ -484,7 +484,7 @@ function showTip(point) {
   const radius = isFinite(ev.radiusKm) ? `${Math.round(ev.radiusKm * 1000).toLocaleString()} m` : '直線';
   const over = ev.cost + planTotal() > state.money;
   tip.innerHTML = `<b>${ev.lengthKm.toFixed(1)} km　${yen(ev.cost)}</b>　費用 ${ev.mult.toFixed(2)}倍<br>
-    最高 ${Math.round(ev.speed)} km/h（最小半径 ${radius}）${ev.terrainKnown ? `　最急勾配 ${Math.round(ev.maxGrade)}‰` : ''}<br>
+    最高 ${Math.round(ev.speed)} km/h（${ev.speed >= era.maxSpeed(opt.type, fracYear(state)) - 0.5 ? 'この時代の上限' : `最小半径 ${radius} の曲線で制限`}）${ev.terrainKnown ? `　最急勾配 ${Math.round(ev.maxGrade)}‰` : ''}<br>
     <span class="adds"><span>起伏 +${a.hill.toFixed(2)}</span><span>海 +${a.water.toFixed(2)}</span><span>市街地 +${a.urban.toFixed(2)}</span></span>
     ${!ev.terrainKnown ? '<br><span class="warn">地形を読み込み中のため、起伏は未計算</span>' : ''}
     ${over ? '<br><span class="warn">計画と合わせると予算を超えます</span>' : ''}`;
