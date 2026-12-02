@@ -11,9 +11,11 @@
   <header id="top">
     <div class="date" id="date">1872年 1月</div>
     <div class="money"><span id="money">0円</span><small id="income"></small></div>
-    <div class="share" id="share" title="関東全体の移動手段の割合">
-      <div class="bar"><i class="walk"></i><i class="road"></i><i class="rail"></i></div>
-      <div class="legend"><span class="walk">徒歩</span><span class="road">道路</span><span class="rail">鉄道</span></div>
+    <div class="rci" title="需要（上に伸びるほど、その用途の区画に建物が建ちやすい）">
+      <div data-z="R"><span><i></i></span><b>住</b></div>
+      <div data-z="C"><span><i></i></span><b>商</b></div>
+      <div data-z="I"><span><i></i></span><b>工</b></div>
+      <div data-z="A"><span><i></i></span><b>農</b></div>
     </div>
     <div class="pop" id="pop"></div>
     <div class="speed" id="speed">
@@ -27,56 +29,49 @@
   <aside id="side">
     <section class="tools">
       <button data-tool="view" class="on">見る<kbd>Esc</kbd></button>
-      <button data-tool="track">線路<kbd>1</kbd></button>
-      <button data-tool="station">駅<kbd>2</kbd></button>
-      <button data-tool="delete">撤去<kbd>3</kbd></button>
-      <button data-tool="port">港<kbd>4</kbd></button>
+      <button data-tool="road">道路<kbd>1</kbd></button>
+      <button data-tool="rail">鉄道<kbd>2</kbd></button>
+      <button data-tool="station">駅<kbd>3</kbd></button>
+      <button data-tool="zone">区画<kbd>4</kbd></button>
+      <button data-tool="port">港<kbd>5</kbd></button>
+      <button data-tool="remove">撤去<kbd>6</kbd></button>
     </section>
 
-    <section class="opts" id="trackOpts">
-      <div class="row"><label>種別</label>
-        <div class="seg" data-opt="type">
-          <button data-v="conv" class="on">在来線</button>
-          <button data-v="shinkansen">新幹線</button>
+    <section class="opts">
+      <div id="roadOpts" hidden>
+        <div class="seg" data-opt="road">
+          <button data-v="road">道</button><button data-v="paved">舗装道路</button><button data-v="highway">高速道路</button>
         </div>
       </div>
-      <div class="row"><label>高さ</label>
-        <div class="seg" data-opt="height">
-          <button data-v="ground" class="on">地上</button>
-          <button data-v="elevated">高架</button>
-          <button data-v="underground">地下</button>
+      <div id="railOpts" hidden>
+        <div class="seg" data-opt="rail">
+          <button data-v="rail">鉄道</button><button data-v="shinkansen">新幹線</button>
         </div>
       </div>
-      <div class="row"><label>本数</label>
-        <div class="seg" data-opt="tracks">
-          <button data-v="1" class="on">単線</button>
-          <button data-v="2">複線</button>
+      <div id="zoneOpts" hidden>
+        <div class="seg zones" data-opt="zone">
+          <button data-v="R" class="z-R">住宅</button><button data-v="C" class="z-C">商業</button><button data-v="I" class="z-I">工業</button><button data-v="A" class="z-A">農地</button><button data-v="X">解除</button>
+        </div>
+        <div class="row"><label>筆</label>
+          <div class="seg" data-opt="brush"><button data-v="s">小</button><button data-v="m">中</button><button data-v="l">大</button></div>
         </div>
       </div>
       <p class="hint" id="toolHint"></p>
+      <div class="undo"><button id="undoBtn" title="元に戻す（Ctrl+Z）" disabled>↶ 元に戻す</button><button id="redoBtn" title="やり直す（Ctrl+Y）" disabled>↷ やり直す</button></div>
     </section>
 
-    <section class="plan">
-      <div class="row"><span>計画の費用</span><b id="planCost">0円</b>
-        <span class="undo"><button id="undoBtn" title="元に戻す（Ctrl+Z）" disabled>↶</button><button id="redoBtn" title="やり直す（Ctrl+Y）" disabled>↷</button></span></div>
-      <button id="buildBtn" disabled>計画を着工<kbd>C</kbd></button>
-      <button id="clearPlanBtn" class="ghost" disabled>計画を消す</button>
-    </section>
-
-    <section class="info" id="info">
-      <p class="muted">町・駅・産地・港をクリックすると、ここに詳しい情報が出ます。</p>
-    </section>
+    <section class="info" id="info"></section>
 
     <section class="foot">
       <button id="newGameBtn" class="ghost">最初からやり直す</button>
-      <p class="muted small">地図・標高：国土地理院。町の人口は試作用の推定値です。</p>
+      <p class="muted small">地図・標高：国土地理院。集落の人口は試作用の推定値です。</p>
     </section>
   </aside>
 
   <main id="map"></main>
   <div id="tip" hidden></div>
   <div id="log"></div>
-  <div id="loading">地形を読み込んでいます…</div>
+  <div id="loading">読み込んでいます…</div>
 
   <script src="https://unpkg.com/maplibre-gl@4.7.1/dist/maplibre-gl.js"></script>
   <script type="module" src="js/main.js"></script>

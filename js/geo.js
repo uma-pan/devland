@@ -1,7 +1,9 @@
 // 距離・曲線などの幾何計算（緯度経度 ⇔ 平面km）
 const KM_PER_DEG_LAT = 110.574;
-const REF_LAT = 36;
-const KM_PER_DEG_LON = 111.320 * Math.cos(REF_LAT * Math.PI / 180);
+let KM_PER_DEG_LON = 111.320 * Math.cos(36 * Math.PI / 180);
+// 遊ぶ地域の緯度に合わせて、経度1度あたりの km を決める
+export function setRefLat(lat) { KM_PER_DEG_LON = 111.320 * Math.cos(lat * Math.PI / 180); }
+export function kmPerDegLon() { return KM_PER_DEG_LON; }
 
 export function toXY([lon, lat]) {
   return [lon * KM_PER_DEG_LON, lat * KM_PER_DEG_LAT];
