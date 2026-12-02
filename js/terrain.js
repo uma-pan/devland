@@ -47,13 +47,20 @@ export async function loadTerrain(region, onProgress) {
             const w = c2.getImageData(0, 0, 256, 256).data;
             for (let i = 0; i < h.length; i++) {
               if (isMeijiWater(w[i * 4], w[i * 4 + 1], w[i * 4 + 2], w[i * 4 + 3])) h[i] = NaN;
-              else if (w[i * 4 + 3] < 20) {
+              else if (w[i * 4 + 3] < 200) {
                 const [lon, lat] = pixelLonLat(Z, x, y, i % 256 + 0.5, Math.floor(i / 256) + 0.5);
                 if (isReclaimed(lon, lat, h[i])) h[i] = NaN;
               }
             }
           }
-        } catch (e) { /* 低湿地タイルが無い所はそのまま */ }
+          else {
+            // 低湿地タイルが無い所でも、東京湾岸の埋立地は海に戻す
+            for (let i = 0; i < h.length; i++) {
+              const [lon, lat] = pixelLonLat(Z, x, y, i % 256 + 0.5, Math.floor(i / 256) + 0.5);
+              if (isReclaimed(lon, lat, h[i])) h[i] = NaN;
+            }
+          }
+        } catch (e) { /* 読めなければそのまま */ }
         tiles.set(`${x}/${y}`, h);
       }
     } catch (e) {
