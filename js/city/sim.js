@@ -1,8 +1,8 @@
 // 毎月の計算：つながり（道と鉄道のまとまり）、需要、区画の成長、集落の自然な広がり、税と維持費
 import { toXY, toLL, distKm, rng } from '../geo.js';
 import { elevation } from '../terrain.js';
-import { CAP, TAX, WAYS, era, START_YEAR, STATION_COST } from './data.js';
-import { Grid, nearestRoadPoint } from './world.js';
+import { CAP, TAX, WAYS, era, START_YEAR, STATION_COST, SERVICES, NEEDS } from './data.js';
+import { Grid, nearestRoadPoint, segDist } from './world.js';
 
 const clamp = (x, a, b) => Math.max(a, Math.min(b, x));
 
@@ -12,16 +12,14 @@ export function components(w) {
   const find = (x) => { while (parent.get(x) !== x) { parent.set(x, parent.get(parent.get(x))); x = parent.get(x); } return x; };
   const union = (a, b) => { const ra = find(a), rb = find(b); if (ra !== rb) parent.set(ra, rb); };
   for (const r of w.roads) parent.set(r.id, r.id);
-  // 端や途中の点が近い道どうしをつなぐ（同じ種類どうし。道と線路は駅でつなぐ）
-  const g = new Grid(0.1);
-  for (const r of w.roads) for (let i = 0; i < r.xy.length; i++) g.add(r.xy[i], { r, p: r.xy[i] });
+  // 道の点が、別の道（同じ種類）の線の上か近くにあればつなぐ（丁字路・十字路・延長）
   for (const r of w.roads) {
     const kind = WAYS[r.way].kind;
     for (let i = 0; i < r.xy.length; i++) {
       const p = r.xy[i];
-      g.near(p, 0.05, (o) => {
-        if (o.r === r || WAYS[o.r.way].kind !== kind) return;
-        if (Math.hypot(o.p[0] - p[0], o.p[1] - p[1]) < 0.04) union(r.id, o.r.id);
+      w.segGrid.near(p, 0.1, (sg) => {
+        if (sg.road === r || WAYS[sg.road.way].kind !== kind) return;
+        if (segDist(p, sg.a, sg.b) < 0.03) union(r.id, sg.road.id);
       });
     }
   }
@@ -90,6 +88,9 @@ export function stepMonth(game) {
   // 地価：近くのにぎわいと駅、首都
   if (game.monthIndex % 3 === 0 || !game.valued || game.valuedCap !== game.capital) { landValue(w, cap); game.valued = true; game.valuedCap = game.capital; }
 
+  // 公共の建物が届く範囲（区画ごとに、届いている建物の種類）
+  if (game.monthIndex % 3 === 0 || game.coverDirty !== false) { coverage(w); game.coverDirty = false; }
+
   // 区画の成長
   const maxLv = era.maxLevel(year);
   for (const l of w.lots) {
@@ -101,7 +102,9 @@ export function stepMonth(game) {
       if (d > 0 && R() < 0.12 * d * access) l.level = 1;
     } else if (l.level < maxLv && d > -0.2) {
       const need = l.zone === 'A' ? 0.15 : 0.25 + l.level * 0.12; // 高い段階ほど地価が要る
-      if (l.value > need && R() < 0.006 * (l.value - need + 0.1) * (1 + d)) l.level++;
+      const svc = NEEDS[l.zone][l.level + 1];
+      l.blocked = svc && !(l.cover && l.cover.has(svc)) ? svc : null;
+      if (!l.blocked && l.value > need && R() < 0.006 * (l.value - need + 0.1) * (1 + d)) l.level++;
     } else if (d < -0.5 && R() < 0.01) l.level--;
   }
 
@@ -115,7 +118,7 @@ export function stepMonth(game) {
     if (!want.length) continue;
     const mine = w.lots.filter((l) => l.settlement === st.id);
     const pending = mine.filter((l) => l.zone && l.level === 0).length;
-    const cand = mine.filter((l) => l.auto && !l.zone);
+    const cand = mine.filter((l) => l.auto && !l.zone && !l.service);
     // まだ建っていない区画が多い間は、新しく塗らない
     const n = Math.max(0, Math.min(Math.ceil(1 + (agg.get(c)?.res || 0) / 8000), Math.ceil(4 + st.pop / 2000) - pending));
     cand.sort((a, b) => distKm(a.c, [st.lon, st.lat]) - distKm(b.c, [st.lon, st.lat]));
@@ -143,6 +146,7 @@ export function stepMonth(game) {
   for (const r of w.roads) if (!r.auto) upkeep += (r.cost || 0) * 0.03;
   upkeep += w.stations.length * STATION_COST * 0.05;
   upkeep += w.ports.filter((p) => !p.initial).length * 1500;
+  for (const l of w.lots) if (l.service) upkeep += SERVICES[l.service].upkeep;
   game.money += (tax - upkeep) / 12;
 
   // 全体の需要（人口の多いまとまりほど重く数える）
@@ -185,6 +189,7 @@ function landValue(w, cap) {
       if (d < 0.8) val += 0.35 * (1 - d / 0.8) * (1 - Math.exp(-(railNet.get(w.stations[i].road) || 0) / 15000));
     }
     if (capXY) { const d = Math.hypot(l.xy[0] - capXY[0], l.xy[1] - capXY[1]); if (d < 6) val += 0.3 * (1 - d / 6); }
+    if (l.cover) for (const k of l.cover) val += SERVICES[k].value;
     l.value = clamp(val, 0, 1);
   }
 }
@@ -217,4 +222,18 @@ export function autoRoadPath(w, st, R) {
     if (okLen >= 0.3) return pts;
   }
   return null;
+}
+
+// 公共の建物が届いている区画に印を付ける
+export function coverage(w) {
+  for (const l of w.lots) l.cover = null;
+  for (const b of w.lots) {
+    if (!b.service) continue;
+    const r = SERVICES[b.service].radius;
+    w.lotGrid.near(b.xy, r, (l) => {
+      if (Math.hypot(l.xy[0] - b.xy[0], l.xy[1] - b.xy[1]) > r) return;
+      if (!l.cover) l.cover = new Set();
+      l.cover.add(b.service);
+    });
+  }
 }

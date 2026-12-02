@@ -33,8 +33,9 @@
       <button data-tool="rail">鉄道<kbd>2</kbd></button>
       <button data-tool="station">駅<kbd>3</kbd></button>
       <button data-tool="zone">区画<kbd>4</kbd></button>
-      <button data-tool="port">港<kbd>5</kbd></button>
-      <button data-tool="remove">撤去<kbd>6</kbd></button>
+      <button data-tool="build">建物<kbd>5</kbd></button>
+      <button data-tool="port">港<kbd>6</kbd></button>
+      <button data-tool="remove">撤去<kbd>7</kbd></button>
     </section>
 
     <section class="opts">
@@ -54,6 +55,11 @@
         </div>
         <div class="row"><label>筆</label>
           <div class="seg" data-opt="brush"><button data-v="s">小</button><button data-v="m">中</button><button data-v="l">大</button></div>
+        </div>
+      </div>
+      <div id="buildOpts" hidden>
+        <div class="seg svcs" data-opt="build">
+          <button data-v="park">公園</button><button data-v="school">学校</button><button data-v="office">役場</button><button data-v="hospital">病院</button><button data-v="power">発電所</button>
         </div>
       </div>
       <p class="hint" id="toolHint"></p>

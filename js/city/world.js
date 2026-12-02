@@ -133,15 +133,24 @@ export function nearestRoadPoint(w, ll, rKm, filter = () => true) {
   w.segGrid.near(c, rKm, (sg) => {
     if (!filter(sg.road)) return;
     const d = segDist(c, sg.a, sg.b);
-    if (d <= rKm && (!best || d < best.d)) best = { d, road: sg.road };
+    if (d <= rKm && (!best || d < best.d)) best = { d, road: sg.road, a: sg.a, b: sg.b };
   });
   if (!best) return null;
-  // 区間の中で一番近い点
   const r = best.road;
+  // 区間の上の一番近い点（丁字路を道の途中に作れるように、頂点ではなく線の上に合わせる）
+  const dx = best.b[0] - best.a[0], dy = best.b[1] - best.a[1];
+  const L2 = dx * dx + dy * dy;
+  const t = L2 ? Math.max(0, Math.min(1, ((c[0] - best.a[0]) * dx + (c[1] - best.a[1]) * dy) / L2)) : 0;
+  const proj = [best.a[0] + dx * t, best.a[1] + dy * t];
   let bi = 0, bd = Infinity;
-  for (let i = 0; i < r.xy.length; i++) { const d = Math.hypot(r.xy[i][0] - c[0], r.xy[i][1] - c[1]); if (d < bd) { bd = d; bi = i; } }
-  return { road: r, idx: bi, ll: r.path[bi], d: bd };
+  for (let i = 0; i < r.xy.length; i++) { const d = Math.hypot(r.xy[i][0] - proj[0], r.xy[i][1] - proj[1]); if (d < bd) { bd = d; bi = i; } }
+  // 端の近くなら端そのものに合わせる（道を延ばす時）
+  const end = bi === 0 || bi === r.xy.length - 1;
+  const atEnd = end && bd < 0.04;
+  return { road: r, idx: bi, ll: atEnd ? r.path[bi] : toLL(proj), d: best.d, atEnd };
 }
+
+export { segDist };
 
 export function lotCapacity(l) { return l.zone ? CAP[l.zone][l.level] : 0; }
 

@@ -1,7 +1,7 @@
 import { registerBasemap, BASE_SOURCES, BASE_LAYERS } from './basemap.js';
 import { distKm, rng, arcThenStraight, headingAt, setRefLat, toXY } from './geo.js';
 import { elevation, ensureAround, ensurePath, ensureTerrain } from './terrain.js';
-import { REGION, START_YEAR, SETTLEMENTS, ZONES, CAP, WAYS, R_CAP_KM, STATION_COST, PORT_COST, START_MONEY, TECH, unlocked, era } from './city/data.js';
+import { REGION, START_YEAR, SETTLEMENTS, ZONES, CAP, WAYS, R_CAP_KM, STATION_COST, PORT_COST, START_MONEY, TECH, unlocked, era, SERVICES, NEEDS } from './city/data.js';
 import { newWorld, addRoad, removeRoad, makeLotsFor, rebuildIndex, lotsNear, nearestRoadPoint, settlementLayout, settlementFill } from './city/world.js';
 import { stepMonth, autoRoadPath } from './city/sim.js';
 import { evaluateWay } from './city/cost.js';
@@ -45,7 +45,7 @@ function save() {
       version: 2, monthIndex: game.monthIndex, money: game.money, nextId: w.nextId, capital: game.capital,
       roads: w.roads.map((r) => ({ id: r.id, way: r.way, path: r.path.map(round), auto: r.auto || false, settlement: r.settlement ?? null, init: r.init || false, cost: r.cost || 0 })),
       stations: w.stations, ports: w.ports,
-      lots: w.lots.filter((l) => l.zone).map((l) => [l.key, l.zone, l.level, l.auto ? 1 : 0]),
+      lots: w.lots.filter((l) => l.zone || l.service).map((l) => [l.key, l.zone, l.level, l.auto ? 1 : 0, l.service || 0]),
     };
     localStorage.setItem(SAVE_KEY, JSON.stringify(data));
   } catch (e) { /* 保存できない環境 */ }
@@ -67,7 +67,7 @@ async function restoreGame(d) {
   for (const r of w.roads.slice()) makeLotsFor(w, r);
   for (const r of roads.filter((x) => !x.init)) addRoad(w, r);
   w.stations = d.stations || []; w.ports = d.ports || [];
-  for (const [key, z, lv, auto] of d.lots) { const l = w.lotByKey.get(key); if (l) { l.zone = z; l.level = lv; l.auto = !!auto; } }
+  for (const [key, z, lv, auto, svc] of d.lots) { const l = w.lotByKey.get(key); if (l) { l.zone = z; l.level = lv; l.auto = !!auto; l.service = svc || null; } }
   g.ready = true;
   return g;
 }
@@ -82,7 +82,15 @@ async function createNewGame() {
     for (const path of paths) addRoad(w, { id: w.nextId++, way: 'road', path, auto: true, settlement: st.id, init: true, cost: 0 }, { lots: false });
   }
   for (const r of w.roads.slice()) makeLotsFor(w, r);
-  for (const st of g.settlements) settlementFill(w, st, w.lots.filter((l) => l.settlement === st.id));
+  for (const st of g.settlements) {
+    const mine = w.lots.filter((l) => l.settlement === st.id);
+    settlementFill(w, st, mine);
+    // 大きめの集落には、初めから役場と学校がある
+    const near = mine.filter((l) => !l.service).sort((a, b) => distKm(a.c, [st.lon, st.lat]) - distKm(b.c, [st.lon, st.lat]));
+    const put = (k) => { const l = near.shift(); if (l) { l.service = k; l.zone = null; l.level = 0; l.auto = false; } };
+    if (st.pop >= 3000) put('office');
+    if (st.pop >= 1500) put('school');
+  }
   for (const st of g.settlements) if (st.port) w.ports.push({ id: `p${w.nextId++}`, name: `${st.name}港`, lon: st.lon, lat: st.lat, initial: true });
   g.ready = true;
   return g;
@@ -102,6 +110,7 @@ const map = new maplibregl.Map({
   center: [141.35, 43.06], zoom: 11, minZoom: 6, maxZoom: 17,
   maxBounds: [[REGION.west - 1, REGION.south - 0.8], [REGION.east + 1, REGION.north + 0.8]],
   doubleClickZoom: false,
+  boxZoom: false, // Shift は直線を引くのに使う
   attributionControl: { compact: true },
 });
 window.__map = map;
@@ -119,13 +128,13 @@ map.on('load', async () => {
     'circle-color': ZONES.R.color, 'circle-opacity': ['interpolate', ['linear'], ['zoom'], 8.5, 0.85, 10, 0], 'circle-stroke-color': '#fff', 'circle-stroke-width': 1,
   } });
   map.addLayer({ id: 'lots', type: 'fill', source: 'lots', minzoom: 8.5, paint: {
-    'fill-color': ['case', ['>', ['get', 'lv'], 1], ['interpolate', ['linear'], ['get', 'lv'], 1, zoneColor, 5, zoneDark], zoneColor],
-    'fill-opacity': ['case', ['==', ['get', 'z'], ''], 0.0, ['==', ['get', 'lv'], 0], 0.22, 0.92],
+    'fill-color': ['case', ['!=', ['get', 's'], ''], ['get', 'sc'], ['>', ['get', 'lv'], 1], ['interpolate', ['linear'], ['get', 'lv'], 1, zoneColor, 5, zoneDark], zoneColor],
+    'fill-opacity': ['case', ['!=', ['get', 's'], ''], 0.95, ['==', ['get', 'z'], ''], 0.0, ['==', ['get', 'lv'], 0], 0.22, 0.92],
   } });
   map.addLayer({ id: 'lots-line', type: 'line', source: 'lots', minzoom: 12.5, paint: {
-    'line-color': ['case', ['==', ['get', 'z'], ''], '#a59dbb', zoneDark],
+    'line-color': ['case', ['!=', ['get', 's'], ''], '#23202e', ['==', ['get', 'z'], ''], '#a59dbb', zoneDark],
     'line-width': ['case', ['==', ['get', 'z'], ''], 0.5, ['==', ['get', 'lv'], 0], 1, 0.4],
-    'line-opacity': ['case', ['==', ['get', 'z'], ''], ['case', ['get', 'show'], 0.9, 0], 0.7],
+    'line-opacity': ['case', ['!=', ['get', 's'], ''], 0.9, ['==', ['get', 'z'], ''], ['case', ['get', 'show'], 0.9, 0], 0.7],
   } });
   map.addLayer({ id: 'ways-casing', type: 'line', source: 'ways', layout: { 'line-cap': 'round', 'line-join': 'round' }, paint: {
     'line-color': '#ffffff', 'line-width': ['interpolate', ['linear'], ['zoom'], 8, ['+', ['*', ['get', 'w'], 0.4], 0.6], 15, ['+', ['*', ['get', 'w'], 2.5], 3]],
@@ -170,9 +179,23 @@ function refreshLots() {
   if (!game) return;
   const show = tool === 'zone';
   map.getSource('lots')?.setData(fc(game.world.lots.map((l) => ({
-    type: 'Feature', properties: { z: l.zone || '', lv: l.level, show, k: l.key },
+    type: 'Feature', properties: { z: l.zone || '', lv: l.level, show, k: l.key, s: l.service || '', sc: l.service ? SERVICES[l.service].color : '' },
     geometry: { type: 'Polygon', coordinates: [l.poly] },
   }))));
+  refreshServiceMarkers();
+}
+// 公共の建物の印
+const svcMarkers = new Map();
+function refreshServiceMarkers() {
+  const alive = new Set();
+  for (const l of game.world.lots) {
+    if (!l.service) continue;
+    alive.add(l.key);
+    let m = svcMarkers.get(l.key);
+    if (!m) { const el = document.createElement('div'); el.className = 'svc'; m = new maplibregl.Marker({ element: el }).setLngLat(l.c).addTo(map); svcMarkers.set(l.key, m); }
+    m.getElement().textContent = SERVICES[l.service].char;
+  }
+  for (const [k, m] of svcMarkers) if (!alive.has(k)) { m.remove(); svcMarkers.delete(k); }
 }
 function refreshWays() {
   if (!game) return;
@@ -225,6 +248,7 @@ map.on('zoom', () => {
   const z = map.getZoom();
   document.body.classList.toggle('hide-small-lbl', z < 9.5);
   document.body.classList.toggle('hide-st-lbl', z < 11);
+  document.body.classList.toggle('hide-svc', z < 12);
 });
 
 function refreshTop() {
@@ -258,6 +282,12 @@ function refreshOptions() {
   $('roadOpts').hidden = tool !== 'road';
   $('railOpts').hidden = tool !== 'rail';
   $('zoneOpts').hidden = tool !== 'zone';
+  $('buildOpts').hidden = tool !== 'build';
+  document.querySelectorAll('#buildOpts button[data-v]').forEach((b) => {
+    const sv = SERVICES[b.dataset.v];
+    b.disabled = y < sv.year;
+    b.title = b.disabled ? `${sv.year}年から使えます` : `${yen(sv.cost)}・維持費 年${yen(sv.upkeep)}・届く範囲 ${sv.radius}km`;
+  });
   document.querySelectorAll('.tools button').forEach((b) => {
     b.classList.toggle('on', b.dataset.tool === tool);
     if (b.dataset.tool === 'rail' || b.dataset.tool === 'station') {
@@ -272,7 +302,8 @@ function refreshOptions() {
     station: '線路の上をクリックすると駅を置きます。近くの道とつながります。',
     zone: 'ドラッグで道沿いの区画を塗ります（R・C・I・A キーでも用途を切り替え）。上の棒が伸びている用途ほど建物が建ちます。',
     port: '海岸沿いをクリックすると港を造ります。港とつながった町には本州から人が移ってきて、工業も育ちます。',
-    remove: '道・線路・駅・港をクリックすると撤去します。',
+    remove: '道・線路・駅・港・公共の建物をクリックすると撤去します。',
+    build: '道沿いの区画をクリックすると建てます。まわりの地価が上がり、住宅は学校・病院・公園、商業は役場・発電所、工業は発電所が届いていないと大きく育ちません。',
   };
   $('toolHint').textContent = hints[tool];
 }
@@ -299,12 +330,22 @@ function refreshInfo() {
   if (selected.kind === 'lot') {
     const l = game.world.lotByKey.get(selected.id);
     if (!l) { selected = null; refreshInfo(); return; }
+    if (l.service) {
+      const sv = SERVICES[l.service];
+      el.innerHTML = `<h3>${sv.name}</h3><dl>
+        <dt>届く範囲</dt><dd>${sv.radius} km</dd>
+        <dt>維持費</dt><dd>${yen(sv.upkeep)} / 年</dd>
+        </dl><p class="muted small">範囲の内側の地価が上がります。${Object.entries(NEEDS).flatMap(([z, m]) => Object.entries(m).filter(([, k]) => k === l.service).map(([lv]) => `${ZONES[z].name}の段階${lv}`)).join('・') || ''}${Object.values(NEEDS).some((m) => Object.values(m).includes(l.service)) ? 'に育つにはこれが必要です。' : ''}</p>`;
+      return;
+    }
     const cap = l.zone ? CAP[l.zone][l.level] : 0;
     el.innerHTML = `<h3>${l.zone ? ZONES[l.zone].name : '空き地'}の区画</h3><dl>
       <dt>段階</dt><dd>${l.level ? `${l.level}（この時代は${era.maxLevel(fracYear())}まで）` : (l.zone ? 'まだ建っていない' : '—')}</dd>
       <dt>${l.zone === 'R' ? '住む人' : '働く人'}</dt><dd>${people(cap)}</dd>
       <dt>地価</dt><dd>${pct(l.value || 0)}</dd>
-      </dl><p class="muted small">地価はまわりのにぎわいと駅の近さで決まります。地価が高いほど大きな建物に育ちます。</p>`;
+      <dt>届いている建物</dt><dd>${l.cover ? [...l.cover].map((k) => SERVICES[k].name).join('・') : 'なし'}</dd>
+      </dl>${l.blocked ? `<p class="warn-box">${SERVICES[l.blocked].name}が近くにないので、これ以上大きく育ちません。</p>` : ''}
+      <p class="muted small">地価はまわりのにぎわい・駅の近さ・公共の建物で決まります。地価が高いほど大きな建物に育ちます。</p>`;
   } else if (selected.kind === 'town') {
     const st = game.settlements.find((t) => t.id === selected.id);
     el.innerHTML = `<h3>${st.name}</h3><dl>
@@ -332,7 +373,7 @@ $('info').addEventListener('click', (e) => {
 
 // ---------- 道具 ----------
 let tool = 'view';
-const opt = { road: 'road', rail: 'rail', zone: 'R', brush: 'm' };
+const opt = { road: 'road', rail: 'rail', zone: 'R', brush: 'm', build: 'school' };
 function setTool(t) {
   if (!game?.ready) return;
   const b = document.querySelector(`.tools button[data-tool="${t}"]`);
@@ -366,9 +407,13 @@ function snapPoint(lngLat, px = 12) {
 function startChain(lngLat) {
   const hit = snapPoint(lngLat);
   const P = hit ? hit.ll : [lngLat.lng, lngLat.lat];
-  chain = { P, h: null, fromTrack: hit ? headingAt(hit.road.path, hit.idx) : null };
+  // 既存の道の端から始めた時だけ、その向きに沿って延ばす。途中から始めた時は好きな向きに出せる（丁字路）
+  chain = { P, h: null, fromTrack: hit && hit.atEnd ? headingAt(hit.road.path, hit.idx) : null };
 }
+let shiftHeld = false;
 function chainPiece(T) {
+  // Shift を押している間は、向きを引き継がずに直線で引く
+  if (shiftHeld) return arcThenStraight(chain.P, null, T, R_CAP_KM[curWay()]);
   let h = chain.h;
   if (!h && chain.fromTrack) {
     const f = chain.fromTrack, a = toXY(chain.P), b = toXY(T);
@@ -442,6 +487,7 @@ function brushCircle(ll, r) {
 function paintAt(ll) {
   const z = opt.zone === 'X' ? null : opt.zone;
   for (const l of lotsNear(game.world, ll, BRUSH_KM[opt.brush])) {
+    if (l.service) continue;
     if (l.zone === z && !l.auto) continue;
     if (!painting.prev.has(l)) painting.prev.set(l, [l.zone, l.level, l.auto]);
     if (l.zone !== z) l.level = 0;
@@ -536,11 +582,41 @@ async function placePort(lngLat) {
   refreshWays(); refreshTop();
 }
 
+// ---------- 公共の建物 ----------
+function lotAt(point) {
+  const f = map.queryRenderedFeatures(point, { layers: ['lots'] })[0];
+  return f ? game.world.lotByKey.get(f.properties.k) : null;
+}
+function placeService(e) {
+  // 区画の線が見えていなくても選べるよう、近くの区画も探す
+  let l = lotAt(e.point);
+  if (!l) { const near = lotsNear(game.world, [e.lngLat.lng, e.lngLat.lat], Math.max(0.06, kmPerPx(e.lngLat.lat) * 10)); l = near.sort((a, b) => distKm(a.c, [e.lngLat.lng, e.lngLat.lat]) - distKm(b.c, [e.lngLat.lng, e.lngLat.lat]))[0]; }
+  if (!l) { log('公共の建物は道沿いの区画に建ててください'); return; }
+  if (l.service) { log('そこにはすでに建物があります'); return; }
+  const sv = SERVICES[opt.build];
+  if (sv.cost > game.money) { log(`お金が足りません（${yen(sv.cost)}）`); return; }
+  const prev = [l.zone, l.level, l.auto];
+  doAction({
+    do: () => { l.service = opt.build; l.zone = null; l.level = 0; l.auto = false; game.money -= sv.cost; game.coverDirty = true; },
+    undo: () => { l.service = null; [l.zone, l.level, l.auto] = prev; game.money += sv.cost; game.coverDirty = true; },
+    cost: sv.cost,
+  });
+  log(`${sv.name}を建てました`);
+  refreshLots(); refreshTop();
+}
+
 // ---------- 撤去 ----------
 function removeAt(lngLat) {
   const w = game.world;
   const k = kmPerPx(lngLat.lat);
   const ll = [lngLat.lng, lngLat.lat];
+  const svcLot = w.lots.find((l) => l.service && distKm(ll, l.c) < Math.max(0.05, k * 10));
+  if (svcLot) {
+    const svc = svcLot.service;
+    doAction({ do: () => { svcLot.service = null; game.coverDirty = true; }, undo: () => { svcLot.service = svc; game.coverDirty = true; }, cost: 0 });
+    log(`${SERVICES[svc].name}を撤去しました`);
+    refreshLots(); return;
+  }
   const st = w.stations.find((s) => distKm(ll, [s.lon, s.lat]) < k * 10);
   if (st) { doAction({ do: () => { w.stations = w.stations.filter((s) => s !== st); }, undo: () => { w.stations.push(st); }, cost: 0 }); refreshWays(); return; }
   const port = w.ports.find((p) => !p.initial && distKm(ll, [p.lon, p.lat]) < k * 10);
@@ -593,12 +669,14 @@ function throttleLots() { if (lotTimer) return; lotTimer = setTimeout(() => { lo
 
 map.on('mousemove', (e) => {
   if (!game?.ready) return;
+  shiftHeld = e.originalEvent.shiftKey;
   const ll = [e.lngLat.lng, e.lngLat.lat];
   let snap = null;
   if (tool === 'road' || tool === 'rail') {
     const hit = snapPoint(e.lngLat);
     const T = hit ? hit.ll : ll;
     if (hit) snap = hit.ll;
+    lastMouse = { T, point: e.point };
     if (chain) {
       const g = chainPiece(T);
       preview = { ...g, ev: evaluateWay(g.path, curWay()) };
@@ -610,6 +688,8 @@ map.on('mousemove', (e) => {
   } else if (tool === 'station') {
     const hit = nearestRoadPoint(game.world, ll, kmPerPx(e.lngLat.lat) * 14, (r) => WAYS[r.way].kind === 'rail');
     if (hit) snap = hit.ll;
+  } else if (tool === 'build') {
+    map.getSource('brush')?.setData(brushCircle(ll, SERVICES[opt.build].radius));
   }
   map.getSource('snap')?.setData(snap ? fc([{ type: 'Feature', properties: {}, geometry: { type: 'Point', coordinates: snap } }]) : EMPTY);
   if (tool === 'view') {
@@ -620,6 +700,7 @@ map.on('mousemove', (e) => {
 
 map.on('click', (e) => {
   if (!game?.ready) return;
+  shiftHeld = e.originalEvent.shiftKey;
   const ll = [e.lngLat.lng, e.lngLat.lat];
   if (tool === 'road' || tool === 'rail') {
     const hit = snapPoint(e.lngLat);
@@ -627,7 +708,8 @@ map.on('click', (e) => {
     const T = hit ? hit.ll : ll;
     if (distKm(chain.P, T) < 0.05) return;
     commitPiece(T, !!hit);
-  } else if (tool === 'station') placeStation(e.lngLat);
+  } else if (tool === 'build') placeService(e);
+  else if (tool === 'station') placeStation(e.lngLat);
   else if (tool === 'port') placePort(e.lngLat);
   else if (tool === 'remove') removeAt(e.lngLat);
   else if (tool === 'view') {
@@ -641,12 +723,21 @@ map.on('click', (e) => {
 map.on('dblclick', (e) => { if (chain) { e.preventDefault(); endChain(); } });
 map.on('contextmenu', (e) => { if (chain) { e.preventDefault(); endChain(); } });
 
+window.addEventListener('keyup', (e) => { if (e.key === 'Shift') { shiftHeld = false; redrawPreview(); } });
+function redrawPreview() {
+  if (!chain || !lastMouse) return;
+  const g = chainPiece(lastMouse.T);
+  preview = { ...g, ev: evaluateWay(g.path, curWay()) };
+  refreshDraft(); showTip(lastMouse.point);
+}
+let lastMouse = null;
 window.addEventListener('keydown', (e) => {
+  if (e.key === 'Shift' && !shiftHeld) { shiftHeld = true; redrawPreview(); }
   if (e.target.closest('input, textarea')) return;
   if ((e.ctrlKey || e.metaKey) && (e.key === 'z' || e.key === 'Z')) { e.preventDefault(); if (e.shiftKey) redo(); else undo(); return; }
   if ((e.ctrlKey || e.metaKey) && (e.key === 'y' || e.key === 'Y')) { e.preventDefault(); redo(); return; }
   if (e.ctrlKey || e.metaKey) return;
-  const keys = { 1: 'road', 2: 'rail', 3: 'station', 4: 'zone', 5: 'port', 6: 'remove' };
+  const keys = { 1: 'road', 2: 'rail', 3: 'station', 4: 'zone', 5: 'build', 6: 'port', 7: 'remove' };
   if (keys[e.key]) setTool(keys[e.key]);
   else if (e.key === 'Escape') { if (chain) endChain(); else setTool('view'); }
   else if (e.key === ' ') { setSpeed(speed ? 0 : 1); e.preventDefault(); }
@@ -718,6 +809,7 @@ $('newGameBtn').addEventListener('click', async () => {
   try { localStorage.removeItem(SAVE_KEY); } catch (e) { /* なし */ }
   for (const m of townMarkers.values()) m.remove(); townMarkers.clear();
   for (const m of labelMarkers.values()) m.remove(); labelMarkers.clear();
+  for (const m of svcMarkers.values()) m.remove(); svcMarkers.clear();
   game = await createNewGame();
   setLoading(null);
   history = []; future = []; selected = null;

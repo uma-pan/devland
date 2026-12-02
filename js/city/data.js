@@ -88,3 +88,19 @@ export const R_CAP_KM = { road: 0.15, paved: 0.3, highway: 1.0, rail: 0.6, shink
 // 税（1人・1年あたりの円）
 export const TAX = { R: 2, C: 4, I: 4, A: 1 };
 export const START_MONEY = 60000;
+
+// 公共の建物。区画一つに建てる。radius の内側の地価を上げ、建物が大きく育つための条件にもなる
+export const SERVICES = {
+  park:     { name: '公園',   char: '園', color: '#7fcf6b', cost: 3000,  upkeep: 300,  radius: 0.6, value: 0.2,  year: 1872 },
+  school:   { name: '学校',   char: '学', color: '#ff9a52', cost: 12000, upkeep: 1500, radius: 1.5, value: 0.08, year: 1872 },
+  office:   { name: '役場',   char: '役', color: '#8e7cf0', cost: 15000, upkeep: 2000, radius: 2.5, value: 0.08, year: 1872 },
+  hospital: { name: '病院',   char: '病', color: '#ef5a7a', cost: 30000, upkeep: 4000, radius: 2.0, value: 0.1,  year: 1880 },
+  power:    { name: '発電所', char: '電', color: '#4b4d5e', cost: 60000, upkeep: 6000, radius: 6.0, value: 0,    year: 1890 },
+};
+// 段階を上げるのに必要な建物（その区画が建物の radius の内側にあること）
+export const NEEDS = {
+  R: { 3: 'school', 4: 'hospital', 5: 'park' },
+  C: { 3: 'office', 4: 'power' },
+  I: { 3: 'power' },
+  A: {},
+};
