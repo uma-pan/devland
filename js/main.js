@@ -302,18 +302,24 @@ function refreshFreight() {
 
 const PORT_BASE_COST = 200000;
 function portCost(year) { return Math.round(PORT_BASE_COST * era.buildIndex(year)); }
-function coastCheck(ll) {
-  let sea = 0, land = 0;
-  for (let k = 0; k < 16; k++) {
-    const a = k / 16 * 2 * Math.PI;
-    for (const r of [0.25, 0.6]) {
-      const p = [ll[0] + r * Math.cos(a) / 90.06, ll[1] + r * Math.sin(a) / 110.574];
-      const h = elevation(p[0], p[1]);
-      if (h === undefined) continue;
-      if (Number.isNaN(h)) sea++; else land++;
-    }
+// クリックした所の近くで、陸で海に面した地点を探す（見つかればそこに港を置く）
+function findCoast(ll) {
+  const kmPerPx = 40075 * Math.cos(ll[1] * Math.PI / 180) / (512 * Math.pow(2, map.getZoom()));
+  const maxKm = Math.max(1.5, kmPerPx * 25);
+  const step = Math.max(0.1, maxKm / 15);
+  const seaAt = (p) => { const h = elevation(p[0], p[1]); return h !== undefined && Number.isNaN(h); };
+  const off = (p, dx, dy) => [p[0] + dx / 90.06, p[1] + dy / 110.574];
+  let best = null;
+  for (let dx = -maxKm; dx <= maxKm; dx += step) for (let dy = -maxKm; dy <= maxKm; dy += step) {
+    const d = Math.hypot(dx, dy);
+    if (d > maxKm || (best && d >= best.d)) continue;
+    const p = off(ll, dx, dy);
+    const h = elevation(p[0], p[1]);
+    if (h === undefined || Number.isNaN(h)) continue;
+    const r = Math.max(0.15, step);
+    if ([[r, 0], [-r, 0], [0, r], [0, -r]].some(([a, b]) => seaAt(off(p, a, b)))) best = { d, p };
   }
-  return sea >= 3 && land >= 3;
+  return best && best.p;
 }
 function portName(ll) {
   let best = null, bd = Infinity;
@@ -323,9 +329,9 @@ function portName(ll) {
   return `${best.name}港${state.ports.length}`;
 }
 function placePort(lngLat) {
-  const ll = [lngLat.lng, lngLat.lat];
   if (!terrainReady()) { log('地形を読み込み中です。少し待ってください'); return; }
-  if (!coastCheck(ll)) { log('港は海岸沿いに置いてください'); return; }
+  const ll = findCoast([lngLat.lng, lngLat.lat]);
+  if (!ll) { log('港は海岸沿いに置いてください'); return; }
   for (const p of state.ports) if (distKm(ll, [p.lon, p.lat]) < 3) { log('近くにすでに港があります'); return; }
   state.ports.push({ id: `p${state.nextId++}`, name: portName(ll), lon: ll[0], lat: ll[1], status: 'plan', paid: false, tons: 0, exportPort: false });
   refreshAll();
