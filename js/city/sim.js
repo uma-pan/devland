@@ -98,7 +98,7 @@ export function stepMonth(game) {
     const d = demand.get(c)?.[l.zone] ?? 0;
     const access = hasSettle.has(c) || portComp.has(c) ? 1 : 0.35;
     if (l.level === 0) {
-      if (d > 0 && R() < 0.07 * d * access) l.level = 1;
+      if (d > 0 && R() < 0.12 * d * access) l.level = 1;
     } else if (l.level < maxLv && d > -0.2) {
       const need = l.zone === 'A' ? 0.15 : 0.25 + l.level * 0.12; // 高い段階ほど地価が要る
       if (l.value > need && R() < 0.006 * (l.value - need + 0.1) * (1 + d)) l.level++;
@@ -113,8 +113,11 @@ export function stepMonth(game) {
     if (!d) continue;
     const want = ['R', 'C', 'I', 'A'].filter((z) => d[z] > 0.05);
     if (!want.length) continue;
-    const n = Math.ceil(1 + (agg.get(c)?.res || 0) / 8000);
-    const cand = w.lots.filter((l) => l.auto && !l.zone && l.settlement === st.id);
+    const mine = w.lots.filter((l) => l.settlement === st.id);
+    const pending = mine.filter((l) => l.zone && l.level === 0).length;
+    const cand = mine.filter((l) => l.auto && !l.zone);
+    // まだ建っていない区画が多い間は、新しく塗らない
+    const n = Math.max(0, Math.min(Math.ceil(1 + (agg.get(c)?.res || 0) / 8000), Math.ceil(4 + st.pop / 2000) - pending));
     cand.sort((a, b) => distKm(a.c, [st.lon, st.lat]) - distKm(b.c, [st.lon, st.lat]));
     for (let k = 0; k < Math.min(n, cand.length); k++) {
       let tot = 0; for (const z of want) tot += d[z];
@@ -122,7 +125,7 @@ export function stepMonth(game) {
       for (const z of want) { u -= d[z]; if (u <= 0) { pick = z; break; } }
       cand[k].zone = pick;
     }
-    st.needRoad = cand.length < 6 && d.R > 0.1;
+    st.needRoad = cand.length < 6 && pending < 4 && d.R > 0.1;
   }
 
   // 人口・働き口・税・維持費
