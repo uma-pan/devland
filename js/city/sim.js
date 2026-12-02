@@ -120,9 +120,12 @@ export function stepMonth(game) {
     const n = Math.max(0, Math.min(Math.ceil(1 + (agg.get(c)?.res || 0) / 8000), Math.ceil(4 + st.pop / 2000) - pending));
     cand.sort((a, b) => distKm(a.c, [st.lon, st.lat]) - distKm(b.c, [st.lon, st.lat]));
     for (let k = 0; k < Math.min(n, cand.length); k++) {
-      let tot = 0; for (const z of want) tot += d[z];
+      // 中心の近くは住宅と商業、少し離れると工業、外側は農地になりやすい
+      const dist = distKm(cand[k].c, [st.lon, st.lat]);
+      const wt = { R: 1, C: dist < 0.8 ? 1.5 : 0.25, I: dist > 0.8 ? 1 : 0.15, A: dist > 1.5 ? 1.5 : 0.1 };
+      let tot = 0; for (const z of want) tot += d[z] * wt[z];
       let u = R() * tot, pick = want[0];
-      for (const z of want) { u -= d[z]; if (u <= 0) { pick = z; break; } }
+      for (const z of want) { u -= d[z] * wt[z]; if (u <= 0) { pick = z; break; } }
       cand[k].zone = pick;
     }
     st.needRoad = cand.length < 6 && pending < 4 && d.R > 0.1;

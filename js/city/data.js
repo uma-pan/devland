@@ -75,14 +75,14 @@ export const era = {
 
 // 道と線路の種類
 export const WAYS = {
-  road:       { name: '道',       kind: 'road', perKm: 2000,   speed: 6,   color: '#a39587', width: 2,   frontage: true, unlock: 'road' },
-  paved:      { name: '舗装道路', kind: 'road', perKm: 8000,   speed: 40,  color: '#6e6880', width: 3,   frontage: true, unlock: 'paved' },
-  highway:    { name: '高速道路', kind: 'road', perKm: 60000,  speed: 90,  color: '#ff7a59', width: 4,   frontage: false, unlock: 'highway' },
-  rail:       { name: '鉄道',     kind: 'rail', perKm: 20000,  speed: 60,  color: '#2a2540', width: 3,   frontage: false, unlock: 'rail' },
-  shinkansen: { name: '新幹線',   kind: 'rail', perKm: 150000, speed: 260, color: '#d43b8f', width: 4,   frontage: false, unlock: 'shinkansen' },
+  road:       { name: '道',       kind: 'road', perKm: 6000,   speed: 6,   color: '#a39587', width: 2,   frontage: true, unlock: 'road' },
+  paved:      { name: '舗装道路', kind: 'road', perKm: 25000,   speed: 40,  color: '#6e6880', width: 3,   frontage: true, unlock: 'paved' },
+  highway:    { name: '高速道路', kind: 'road', perKm: 200000,  speed: 90,  color: '#ff7a59', width: 4,   frontage: false, unlock: 'highway' },
+  rail:       { name: '鉄道',     kind: 'rail', perKm: 50000,  speed: 60,  color: '#2a2540', width: 3,   frontage: false, unlock: 'rail' },
+  shinkansen: { name: '新幹線',   kind: 'rail', perKm: 500000, speed: 260, color: '#d43b8f', width: 4,   frontage: false, unlock: 'shinkansen' },
 };
-export const STATION_COST = 5000;
-export const PORT_COST = 30000;
+export const STATION_COST = 15000;
+export const PORT_COST = 80000;
 export const R_CAP_KM = { road: 0.15, paved: 0.3, highway: 1.0, rail: 0.6, shinkansen: 4.0 };
 
 // 税（1人・1年あたりの円）
