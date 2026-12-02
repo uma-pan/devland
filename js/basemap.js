@@ -76,13 +76,37 @@ export function registerBasemap(maplibregl) {
       if (abort.signal.aborted) throw e;
     }
     const water = await meijiWaterMask(+z, +x, +y, abort.signal);
-    for (let i = 0; i < 256 * 256; i++) {
-      let c = SEA;
-      if (d && !(water && water[i])) {
+    // 標高の配列（海・明治の水部は NaN）
+    const H = new Float32Array(256 * 256).fill(NaN);
+    if (d) {
+      for (let i = 0; i < H.length; i++) {
+        if (water && water[i]) continue;
         const v = d[i * 4] * 65536 + d[i * 4 + 1] * 256 + d[i * 4 + 2];
-        if (v !== 8388608) c = color((v < 8388608 ? v : v - 16777216) * 0.01);
+        if (v !== 8388608) H[i] = (v < 8388608 ? v : v - 16777216) * 0.01;
       }
-      out.data[i * 4] = c[0]; out.data[i * 4 + 1] = c[1]; out.data[i * 4 + 2] = c[2]; out.data[i * 4 + 3] = 255;
+    }
+    // 陰影も標高から自前で付ける（地理院の陰影起伏図だと埋立地の起伏が出てしまうため）
+    const px = 40075016 * Math.cos(36 * Math.PI / 180) / (256 * (1 << z));
+    const exag = 1 + Math.max(0, 12 - z) * 0.35;
+    const zen = Math.PI / 4, az = 315 * Math.PI / 180;
+    const at = (xx, yy) => {
+      const v = H[Math.min(255, Math.max(0, yy)) * 256 + Math.min(255, Math.max(0, xx))];
+      return Number.isNaN(v) ? 0 : v;
+    };
+    for (let yy = 0; yy < 256; yy++) for (let xx = 0; xx < 256; xx++) {
+      const i = yy * 256 + xx;
+      const h = H[i];
+      let c = SEA, k = 1;
+      if (!Number.isNaN(h)) {
+        c = color(h);
+        const dzdx = (at(xx + 1, yy) - at(xx - 1, yy)) / (2 * px) * exag;
+        const dzdy = (at(xx, yy + 1) - at(xx, yy - 1)) / (2 * px) * exag;
+        const slope = Math.atan(Math.hypot(dzdx, dzdy));
+        const aspect = Math.atan2(dzdy, -dzdx);
+        const hs = Math.cos(zen) * Math.cos(slope) + Math.sin(zen) * Math.sin(slope) * Math.cos(az - aspect);
+        k = Math.min(1.08, 0.62 + 0.55 * hs);
+      }
+      out.data[i * 4] = Math.min(255, c[0] * k); out.data[i * 4 + 1] = Math.min(255, c[1] * k); out.data[i * 4 + 2] = Math.min(255, c[2] * k); out.data[i * 4 + 3] = 255;
     }
     ctx.putImageData(out, 0, 0);
     const blob = await cv.convertToBlob({ type: 'image/png' });
@@ -92,14 +116,12 @@ export function registerBasemap(maplibregl) {
 
 export const BASE_SOURCES = {
   relief: { type: 'raster', tiles: ['relief://{z}/{x}/{y}'], tileSize: 256, minzoom: 5, maxzoom: 14,
-    attribution: '<a href="https://maps.gsi.go.jp/development/ichiran.html" target="_blank">地理院タイル（標高タイル・明治期の低湿地・陰影起伏図・ベクトルタイル）を加工して作成</a>' },
-  hill: { type: 'raster', tiles: ['https://cyberjapandata.gsi.go.jp/xyz/hillshademap/{z}/{x}/{y}.png'], tileSize: 256, minzoom: 2, maxzoom: 16 },
+    attribution: '<a href="https://maps.gsi.go.jp/development/ichiran.html" target="_blank">地理院タイル（標高タイル・明治期の低湿地・ベクトルタイル）を加工して作成</a>' },
   gsivt: { type: 'vector', tiles: ['https://cyberjapandata.gsi.go.jp/xyz/optimal_bvmap-v1/{z}/{x}/{y}.pbf'], minzoom: 4, maxzoom: 16 },
 };
 
 export const BASE_LAYERS = [
   { id: 'relief', type: 'raster', source: 'relief' },
-  { id: 'hill', type: 'raster', source: 'hill', paint: { 'raster-opacity': 0.32 } },
   // 川と湖だけを描く（道路・建物・地名は描かない）
   { id: 'water-area', type: 'fill', source: 'gsivt', 'source-layer': 'WA', paint: { 'fill-color': 'rgb(214,220,239)' } },
   { id: 'river', type: 'line', source: 'gsivt', 'source-layer': 'RvrCL', paint: {
