@@ -4,6 +4,8 @@ import { distKm, rng, smoothPath } from './geo.js';
 import { loadTerrain, elevation, isSea, terrainReady } from './terrain.js';
 import { evaluateTrack, stationCost, isUnlocked, UNLOCK, era } from './rules.js';
 import { newState, buildNetwork, stepMonth, computeFlows, yearOf, monthOf, fracYear } from './sim.js';
+import { GOODS, SITES, INITIAL_PORTS } from './data/goods.js';
+import { computeFreight, goodTrend } from './freight.js';
 
 const SAVE_KEY = 'devland-save-v1';
 const $ = (id) => document.getElementById(id);
@@ -29,7 +31,10 @@ function save() {
 function load() {
   try {
     const s = JSON.parse(localStorage.getItem(SAVE_KEY));
-    return s && s.version === 1 ? s : null;
+    if (!s || s.version !== 1) return null;
+    if (!s.sites) s.sites = SITES.map((x) => ({ ...x, prod: x.base * goodTrend(x.good, 1872 + s.monthIndex / 12), shipped: 0, shipRate: 0, flows: [] }));
+    if (!s.ports) s.ports = INITIAL_PORTS.map((p) => ({ ...p, status: 'active', paid: true, tons: 0 }));
+    return s;
   } catch (e) { return null; }
 }
 
@@ -45,6 +50,7 @@ function people(v) {
   if (v >= 1e4) return (v / 1e4).toFixed(v >= 1e6 ? 0 : 1) + '万人';
   return Math.round(v).toLocaleString() + '人';
 }
+function tons(v) { return v >= 1e4 ? (v / 1e4).toFixed(v >= 1e5 ? 0 : 1) + '万t' : Math.round(v).toLocaleString() + 't'; }
 const pct = (x) => (x * 100).toFixed(x < 0.1 ? 1 : 0) + '%';
 function log(msg) {
   const el = document.createElement('div');
@@ -75,7 +81,7 @@ const EMPTY = { type: 'FeatureCollection', features: [] };
 const fc = (features) => ({ type: 'FeatureCollection', features });
 
 map.on('load', () => {
-  for (const id of ['towns', 'dots', 'tracks', 'draft', 'stations', 'trains', 'snap']) map.addSource(id, { type: 'geojson', data: EMPTY });
+  for (const id of ['towns', 'dots', 'flows', 'sites', 'ports', 'tracks', 'draft', 'stations', 'trains', 'snap']) map.addSource(id, { type: 'geojson', data: EMPTY });
 
   map.addLayer({ id: 'towns', type: 'circle', source: 'towns', maxzoom: 11.5, paint: {
     'circle-radius': ['interpolate', ['linear'], ['zoom'], 7.5, ['*', 0.012, ['sqrt', ['get', 'pop']]], 11, ['*', 0.04, ['sqrt', ['get', 'pop']]]],
@@ -87,6 +93,14 @@ map.on('load', () => {
     'circle-radius': ['interpolate', ['linear'], ['zoom'], 9.5, 1.2, 12, 2.6, 15, 4.5],
     'circle-color': ['match', ['get', 'm'], 2, '#4757ff', 1, '#f08a9b', '#9cc5a1'],
     'circle-opacity': ['interpolate', ['linear'], ['zoom'], 9.5, 0, 10.5, 0.85],
+  } });
+  map.addLayer({ id: 'flows', type: 'line', source: 'flows', maxzoom: 11.5, filter: ['!=', ['get', 'mode'], 'ship'], layout: { 'line-cap': 'round' }, paint: {
+    'line-color': ['get', 'color'], 'line-opacity': 0.45,
+    'line-width': ['interpolate', ['linear'], ['get', 'tons'], 0, 0.5, 20000, 3, 100000, 7],
+  } });
+  map.addLayer({ id: 'flows-ship', type: 'line', source: 'flows', maxzoom: 11.5, filter: ['==', ['get', 'mode'], 'ship'], paint: {
+    'line-color': ['get', 'color'], 'line-opacity': 0.5, 'line-dasharray': [1, 1.4],
+    'line-width': ['interpolate', ['linear'], ['get', 'tons'], 0, 0.5, 20000, 3, 100000, 7],
   } });
   map.addLayer({ id: 'tracks-casing', type: 'line', source: 'tracks', layout: { 'line-cap': 'round', 'line-join': 'round' }, paint: {
     'line-color': '#ffffff', 'line-width': ['interpolate', ['linear'], ['zoom'], 8, 4, 14, 9],
@@ -109,6 +123,15 @@ map.on('load', () => {
     'circle-radius': ['interpolate', ['linear'], ['zoom'], 8, ['+', 2.5, ['*', 0.0004, ['sqrt', ['get', 'b']]]], 14, ['+', 6, ['*', 0.001, ['sqrt', ['get', 'b']]]]],
     'circle-color': '#ffffff', 'circle-stroke-color': ['case', ['get', 'active'], '#2a2540', '#9a93ad'], 'circle-stroke-width': 2,
   } });
+  map.addLayer({ id: 'sites', type: 'circle', source: 'sites', paint: {
+    'circle-radius': ['interpolate', ['linear'], ['zoom'], 8, ['+', 3, ['*', 0.012, ['sqrt', ['get', 'prod']]]], 13, ['+', 6, ['*', 0.025, ['sqrt', ['get', 'prod']]]]],
+    'circle-color': ['get', 'color'], 'circle-opacity': 0.85, 'circle-stroke-color': '#fff', 'circle-stroke-width': 1.5,
+  } });
+  map.addLayer({ id: 'ports', type: 'circle', source: 'ports', paint: {
+    'circle-radius': ['interpolate', ['linear'], ['zoom'], 8, 5, 13, 9],
+    'circle-color': ['case', ['==', ['get', 'status'], 'active'], '#1f3bd6', '#ffffff'],
+    'circle-stroke-color': '#1f3bd6', 'circle-stroke-width': 2,
+  } });
   map.addLayer({ id: 'trains', type: 'circle', source: 'trains', paint: {
     'circle-radius': ['interpolate', ['linear'], ['zoom'], 8, 2, 14, 5], 'circle-color': ['match', ['get', 'type'], 'shinkansen', '#ff5c39', '#4757ff'],
     'circle-stroke-color': '#fff', 'circle-stroke-width': 1,
@@ -129,11 +152,12 @@ map.on('load', () => {
 map.on('zoom', updateLabelVisibility);
 
 // ---------- 町と人の点 ----------
-const labelMarkers = { towns: new Map(), stations: new Map() };
+const labelMarkers = { towns: new Map(), stations: new Map(), sites: new Map(), ports: new Map() };
 function updateLabelVisibility() {
   const z = map.getZoom();
   document.body.classList.toggle('hide-town-lbl', z < 8.6);
   document.body.classList.toggle('hide-st-lbl', z < 10.3);
+  document.body.classList.toggle('hide-site-lbl', z < 9.3);
 }
 function refreshTowns() {
   map.getSource('towns')?.setData(fc(state.towns.map((t) => ({
@@ -227,6 +251,86 @@ function refreshStations() {
   updateLabelVisibility();
 }
 
+// ---------- 産地・港・荷の流れ ----------
+function refreshFreight() {
+  if (!map.getSource('sites')) return;
+  map.getSource('sites').setData(fc(state.sites.map((x) => ({
+    type: 'Feature', properties: { id: x.id, prod: x.prod, color: GOODS[x.good].color },
+    geometry: { type: 'Point', coordinates: [x.lon, x.lat] },
+  }))));
+  map.getSource('ports').setData(fc(state.ports.map((p) => ({
+    type: 'Feature', properties: { id: p.id, status: p.status },
+    geometry: { type: 'Point', coordinates: [p.lon, p.lat] },
+  }))));
+  const flows = (state.flows || []).filter((f) => f.tons > 300);
+  map.getSource('flows').setData(fc(flows.map((f) => {
+    const site = state.sites[f.site];
+    const a = [site.lon, site.lat], b = [f.dest.lon, f.dest.lat];
+    // ゆるく曲げた線で描く
+    const mx = (a[0] + b[0]) / 2 - (b[1] - a[1]) * 0.12, my = (a[1] + b[1]) / 2 + (b[0] - a[0]) * 0.12;
+    const line = [];
+    for (let k = 0; k <= 16; k++) {
+      const t = k / 16;
+      line.push([(1 - t) * (1 - t) * a[0] + 2 * (1 - t) * t * mx + t * t * b[0], (1 - t) * (1 - t) * a[1] + 2 * (1 - t) * t * my + t * t * b[1]]);
+    }
+    return { type: 'Feature', properties: { tons: f.tons, mode: f.mode, color: GOODS[f.good].color }, geometry: { type: 'LineString', coordinates: line } };
+  })));
+  for (const x of state.sites) {
+    let m = labelMarkers.sites.get(x.id);
+    if (!m) {
+      const el = document.createElement('div');
+      el.className = 'lbl site';
+      m = new maplibregl.Marker({ element: el, offset: [0, 18] }).setLngLat([x.lon, x.lat]).addTo(map);
+      labelMarkers.sites.set(x.id, m);
+    }
+    const g = GOODS[x.good];
+    m.getElement().innerHTML = `<i style="background:${g.color}">${g.short}</i>${x.name}`;
+  }
+  const alive = new Set(state.ports.map((p) => p.id));
+  for (const [id, m] of labelMarkers.ports) if (!alive.has(id)) { m.remove(); labelMarkers.ports.delete(id); }
+  for (const p of state.ports) {
+    let m = labelMarkers.ports.get(p.id);
+    if (!m) {
+      const el = document.createElement('div');
+      el.className = 'lbl port';
+      m = new maplibregl.Marker({ element: el, offset: [0, 18] }).setLngLat([p.lon, p.lat]).addTo(map);
+      labelMarkers.ports.set(p.id, m);
+    }
+    m.getElement().textContent = p.name;
+  }
+}
+
+const PORT_BASE_COST = 200000;
+function portCost(year) { return Math.round(PORT_BASE_COST * era.buildIndex(year)); }
+function coastCheck(ll) {
+  let sea = 0, land = 0;
+  for (let k = 0; k < 16; k++) {
+    const a = k / 16 * 2 * Math.PI;
+    for (const r of [0.25, 0.6]) {
+      const p = [ll[0] + r * Math.cos(a) / 90.06, ll[1] + r * Math.sin(a) / 110.574];
+      const h = elevation(p[0], p[1]);
+      if (h === undefined) continue;
+      if (Number.isNaN(h)) sea++; else land++;
+    }
+  }
+  return sea >= 3 && land >= 3;
+}
+function portName(ll) {
+  let best = null, bd = Infinity;
+  for (const t of state.towns) { const d = distKm(ll, [t.lon, t.lat]); if (d < bd) { bd = d; best = t; } }
+  const used = new Set(state.ports.map((p) => p.name));
+  for (const c of [`${best.name}港`, `新${best.name}港`, `${best.name}第二港`]) if (!used.has(c)) return c;
+  return `${best.name}港${state.ports.length}`;
+}
+function placePort(lngLat) {
+  const ll = [lngLat.lng, lngLat.lat];
+  if (!terrainReady()) { log('地形を読み込み中です。少し待ってください'); return; }
+  if (!coastCheck(ll)) { log('港は海岸沿いに置いてください'); return; }
+  for (const p of state.ports) if (distKm(ll, [p.lon, p.lat]) < 3) { log('近くにすでに港があります'); return; }
+  state.ports.push({ id: `p${state.nextId++}`, name: portName(ll), lon: ll[0], lat: ll[1], status: 'plan', paid: false, tons: 0, exportPort: false });
+  refreshAll();
+}
+
 function stationName(ll) {
   let best = null, bd = Infinity;
   for (const t of state.towns) { const d = distKm(ll, [t.lon, t.lat]); if (d < bd) { bd = d; best = t; } }
@@ -301,11 +405,12 @@ function planTotal() {
   let c = 0;
   for (const s of planSegments()) c += s.cost;
   for (const st of state.stations) if (!st.paid) { const s = segById(st.seg); c += stationCost(s.opt.height, s.opt.type, y); }
+  for (const p of state.ports) if (!p.paid) c += portCost(y);
   return c;
 }
 function refreshPlan() {
   const total = planTotal();
-  const has = planSegments().length > 0 || state.stations.some((s) => !s.paid);
+  const has = planSegments().length > 0 || state.stations.some((s) => !s.paid) || state.ports.some((p) => !p.paid);
   $('planCost').textContent = yen(total);
   $('planCost').style.color = total > state.money ? 'var(--accent)' : '';
   $('buildBtn').disabled = !has || total > state.money;
@@ -332,6 +437,7 @@ function startConstruction() {
     sum += s.cost;
   }
   for (const st of state.stations) if (!st.paid) { const s = segById(st.seg); sum += stationCost(s.opt.height, s.opt.type, ctx.year); }
+  for (const p of state.ports) if (!p.paid) sum += portCost(ctx.year);
   if (sum > state.money) { log('物価が上がって予算が足りなくなりました'); refreshPlan(); return; }
   state.money -= sum;
   let n = 0;
@@ -343,8 +449,11 @@ function startConstruction() {
     n++;
   }
   for (const st of state.stations) st.paid = true;
+  let np = 0;
+  for (const p of state.ports) if (!p.paid) { p.paid = true; p.status = 'building'; p.buildEnd = state.monthIndex + 18; np++; }
   state.netVersion++;
-  log(n ? `${n}本の線路を着工しました（${yen(sum)}）` : `駅を着工しました（${yen(sum)}）`);
+  const what = [n && `線路${n}本`, np && `港${np}か所`].filter(Boolean).join('と') || '駅';
+  log(`${what}を着工しました（${yen(sum)}）`);
   refreshAll();
 }
 
@@ -352,6 +461,7 @@ function clearPlan() {
   const planIds = new Set(planSegments().map((s) => s.id));
   state.segments = state.segments.filter((s) => !planIds.has(s.id));
   state.stations = state.stations.filter((st) => st.paid && !planIds.has(st.seg));
+  state.ports = state.ports.filter((p) => p.paid);
   refreshAll();
 }
 
@@ -376,7 +486,27 @@ function placeStation(lngLat) {
   refreshAll();
 }
 
+function nearestPort(lngLat, maxPx = 12) {
+  const p = map.project(lngLat);
+  let best = null;
+  for (const port of state.ports) {
+    const q = map.project([port.lon, port.lat]);
+    const d = Math.hypot(q.x - p.x, q.y - p.y);
+    if (d < maxPx && (!best || d < best.d)) best = { d, port };
+  }
+  return best;
+}
 function deleteAt(lngLat) {
+  const ph = nearestPort(lngLat, 12);
+  if (ph) {
+    if (ph.port.initial) { log(`${ph.port.name}は撤去できません`); return; }
+    if (ph.port.paid && armedDelete !== ph.port.id) { armedDelete = ph.port.id; log('もう一度クリックすると港を撤去します（費用は戻りません）'); return; }
+    armedDelete = null;
+    state.ports = state.ports.filter((p) => p !== ph.port);
+    log(`${ph.port.name}を撤去しました`);
+    refreshAll();
+    return;
+  }
   const sh = nearestStation(lngLat, 10);
   if (sh) {
     state.stations = state.stations.filter((s) => s !== sh.st);
@@ -414,6 +544,23 @@ function refreshInfo() {
       <dt>道路</dt><dd>${pct(t.roadShare)}</dd>
       <dt>鉄道による便利さ</dt><dd>${pct(t.access)}</dd>
       </dl><p class="muted small">鉄道で人口の多い町と速く結ばれるほど、町は大きく育ちます。</p>`;
+  } else if (selected.kind === 'site') {
+    const x = state.sites[selected.id];
+    const g = GOODS[x.good];
+    const modeName = { road: '道路', rail: '鉄道', ship: '船' };
+    const rows = (x.flows || []).map((f) => `<dt>${f.dest.name}</dt><dd>${modeName[f.mode]}　${tons(f.tons)}</dd>`).join('');
+    el.innerHTML = `<h3><i class="good" style="background:${g.color}">${g.short}</i>${x.name}</h3><dl>
+      <dt>生産</dt><dd>${tons(x.prod)} / 年</dd>
+      <dt>市場に出せた割合</dt><dd>${pct(x.shipRate || 0)}</dd>
+      </dl><p class="muted small" style="margin:10px 0 4px">主な行き先</p><dl>${rows || '<dt>なし</dt><dd></dd>'}</dl>
+      <p class="muted small">${g.dest === 'export' ? '横浜港から輸出されます。' : '人口の多い町へ運ばれます。'}運ぶ費用が下がるほど多く出荷でき、産地も産地の町も育ちます。</p>`;
+  } else if (selected.kind === 'port') {
+    const p = state.ports.find((q) => q.id === selected.id);
+    if (!p) { selected = null; el.innerHTML = ''; return; }
+    el.innerHTML = `<h3>${p.name}</h3><dl>
+      <dt>状態</dt><dd>${{ plan: '計画中', building: '工事中', active: '営業中' }[p.status]}</dd>
+      <dt>取扱量</dt><dd>${tons(p.tons || 0)} / 年</dd>
+      </dl><p class="muted small">${p.initial ? '開港している港です。生糸はここから輸出されます。' : '港どうしは船で結ばれます。近くに駅があると鉄道とつながります。自分で造った港は使用料が入ります。'}</p>`;
   } else {
     const st = state.stations.find((s) => s.id === selected.id);
     if (!st) { selected = null; el.innerHTML = ''; return; }
@@ -433,7 +580,7 @@ function refreshTop() {
   $('date').textContent = `${yearOf(state)}年 ${monthOf(state)}月`;
   $('money').textContent = yen(state.money);
   const net = state.last.revenue - state.last.upkeep;
-  $('income').textContent = state.last.revenue ? `年 ${net >= 0 ? '+' : ''}${yen(net)}（収入 ${yen(state.last.revenue)}）` : '';
+  $('income').textContent = state.last.revenue ? `年 ${net >= 0 ? '+' : ''}${yen(net)}（旅客 ${yen(state.last.revenue - (state.last.freight || 0))}・貨物 ${yen(state.last.freight || 0)}）` : '';
   $('income').classList.toggle('minus', net < 0);
   const tot = state.last.trips || 1;
   const bars = document.querySelectorAll('.share .bar i');
@@ -461,13 +608,14 @@ function refreshOptions() {
     view: '町や駅をクリックすると詳しい情報が出ます。',
     track: 'クリックで点を打って線路を引きます。ダブルクリックか Enter で確定、Backspace で一つ戻す、Esc でやめる。既存の線路の近くから始めるとつながります。',
     station: '線路の上をクリックすると駅を置きます。駅から歩ける範囲の人が鉄道を使います。',
-    delete: '駅や線路をクリックすると撤去します。',
+    delete: '駅・線路・港をクリックすると撤去します。',
+    port: '海岸沿いをクリックすると港を計画します。港どうしは船で結ばれ、石炭や米を安く運べます。',
   };
   $('toolHint').textContent = hints[tool];
 }
 
 function refreshAll() {
-  refreshTowns(); refreshTracks(); refreshStations(); refreshDots(); refreshPlan(); refreshTop(); refreshOptions(); refreshInfo();
+  refreshTowns(); refreshTracks(); refreshStations(); refreshFreight(); refreshDots(); refreshPlan(); refreshTop(); refreshOptions(); refreshInfo();
 }
 
 // ---------- 引いている途中の表示 ----------
@@ -505,7 +653,7 @@ map.on('mousemove', (e) => {
   }
   map.getSource('snap')?.setData(snapLL ? fc([{ type: 'Feature', properties: {}, geometry: { type: 'Point', coordinates: snapLL } }]) : EMPTY);
   if (tool === 'view') {
-    const f = map.queryRenderedFeatures(e.point, { layers: ['stations', 'towns', 'dots'] });
+    const f = map.queryRenderedFeatures(e.point, { layers: ['stations', 'towns', 'dots', 'sites', 'ports'] });
     map.getCanvas().style.cursor = f.length ? 'pointer' : '';
   }
 });
@@ -524,7 +672,13 @@ map.on('click', (e) => {
     placeStation(e.lngLat);
   } else if (tool === 'delete') {
     deleteAt(e.lngLat);
+  } else if (tool === 'port') {
+    placePort(e.lngLat);
   } else {
+    const pt = map.queryRenderedFeatures(e.point, { layers: ['ports'] })[0];
+    if (pt) { selected = { kind: 'port', id: pt.properties.id }; refreshInfo(); return; }
+    const site = map.queryRenderedFeatures(e.point, { layers: ['sites'] })[0];
+    if (site) { selected = { kind: 'site', id: site.properties.id }; refreshInfo(); return; }
     const st = map.queryRenderedFeatures(e.point, { layers: ['stations'] })[0];
     if (st) { selected = { kind: 'station', id: st.properties.id }; refreshInfo(); return; }
     const f = map.queryRenderedFeatures(e.point, { layers: ['towns', 'dots'] })[0];
@@ -538,7 +692,7 @@ function setTool(t) {
   cancelDraft();
   armedDelete = null;
   document.querySelectorAll('.tools button').forEach((b) => b.classList.toggle('on', b.dataset.tool === t));
-  $('map').classList.toggle('cursor-draw', t === 'track' || t === 'station' || t === 'delete');
+  $('map').classList.toggle('cursor-draw', t !== 'view');
   map.getSource('snap')?.setData(EMPTY);
   refreshOptions();
 }
@@ -555,8 +709,7 @@ $('buildBtn').addEventListener('click', startConstruction);
 $('clearPlanBtn').addEventListener('click', clearPlan);
 $('newGameBtn').addEventListener('click', () => {
   if ($('newGameBtn').dataset.armed) {
-    for (const m of [...labelMarkers.stations.values()]) m.remove();
-    labelMarkers.stations.clear();
+    for (const k of ['stations', 'ports']) { for (const m of labelMarkers[k].values()) m.remove(); labelMarkers[k].clear(); }
     state = newState(); netVer = -1; dotCache.clear(); selected = null;
     $('info').innerHTML = '<p class="muted">町や駅をクリックすると、ここに詳しい情報が出ます。</p>';
     delete $('newGameBtn').dataset.armed; $('newGameBtn').textContent = '最初からやり直す';
@@ -578,6 +731,7 @@ window.addEventListener('keydown', (e) => {
   if (e.key === '1') setTool('track');
   else if (e.key === '2') setTool('station');
   else if (e.key === '3') setTool('delete');
+  else if (e.key === '4') setTool('port');
   else if (e.key === 'Escape') { if (draft.length) cancelDraft(); else setTool('view'); }
   else if (e.key === 'Enter' && tool === 'track') finishDraft();
   else if (e.key === 'Backspace' && tool === 'track' && draft.length) { draft.pop(); refreshDraft(); e.preventDefault(); }
@@ -591,7 +745,9 @@ let acc = 0, lastT = performance.now();
 let lastYear = yearOf(state);
 function computeNow() {
   const f = computeFlows(state, getNet());
-  state.last = { ...state.last, revenue: f.revenue, trips: f.trips, rail: f.rail, walk: f.walk, road: f.road };
+  const fr = computeFreight(state, getNet(), fracYear(state));
+  state.flows = fr.flows;
+  state.last = { ...state.last, revenue: f.revenue + fr.revenue, freight: fr.revenue, trips: f.trips, rail: f.rail, walk: f.walk, road: f.road };
 }
 function tickMonth() {
   const events = stepMonth(state, getNet);
@@ -602,9 +758,10 @@ function tickMonth() {
       if (y === uy) log(`${y}年：${{ elevated: '高架線', underground: '地下鉄', shinkansen: '新幹線' }[k]}がつくれるようになりました`);
     }
     lastYear = y;
-    refreshDots(); refreshTowns(); save();
+    refreshDots(); refreshTowns(); refreshFreight(); save();
   }
-  if (events.length) { refreshTracks(); refreshStations(); refreshDots(); }
+  if (events.length) { refreshTracks(); refreshStations(); refreshFreight(); refreshDots(); }
+  if (state.monthIndex % 3 === 0) refreshFreight();
   refreshTop(); refreshPlan(); refreshInfo(); refreshOptions();
 }
 

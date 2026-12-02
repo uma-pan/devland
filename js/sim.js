@@ -2,6 +2,8 @@
 import { TOWNS } from './data/towns.js';
 import { distKm } from './geo.js';
 import { era, START_YEAR } from './rules.js';
+import { SITES, INITIAL_PORTS, GOODS } from './data/goods.js';
+import { computeFreight, updateProduction, goodTrend } from './freight.js';
 
 const K_TRIPS = 0.02;      // 人の流れの強さ（年間）
 const FARE_PER_KM = 0.010; // 明治初期の運賃（円/人km）
@@ -16,8 +18,10 @@ export function newState() {
     towns: TOWNS.map((t) => ({ ...t, pop: t.p0, growth: 0, railShare: 0, walkShare: 0, roadShare: 0, access: 0 })),
     segments: [],
     stations: [],
+    sites: SITES.map((x) => ({ ...x, prod: x.base * goodTrend(x.good, START_YEAR), shipped: 0, shipRate: 0, flows: [] })),
+    ports: INITIAL_PORTS.map((p) => ({ ...p, status: 'active', paid: true, tons: 0 })),
     nextId: 1,
-    last: { revenue: 0, upkeep: 0, trips: 0, rail: 0, walk: 0, road: 0 },
+    last: { revenue: 0, freight: 0, upkeep: 0, trips: 0, rail: 0, walk: 0, road: 0 },
     netVersion: 0,
   };
 }
@@ -211,19 +215,30 @@ export function stepMonth(state, getNet) {
       events.push(`${s.label}が開業しました`);
     }
   }
+  for (const p of state.ports) {
+    if (p.status === 'building' && state.monthIndex >= p.buildEnd) {
+      p.status = 'active';
+      events.push(`${p.name}が開港しました`);
+    }
+  }
   const net = getNet();
   const f = computeFlows(state, net);
+  const fr = computeFreight(state, net, year);
+  state.flows = fr.flows;
+  updateProduction(state, year);
   const pi = era.priceIndex(year);
   let upkeep = 0;
   for (const s of state.segments) if (s.status === 'active') upkeep += s.upkeepBase * pi;
   upkeep += net.stations.length * 800 * pi;
-  state.money += (f.revenue - upkeep) / 12;
-  state.last = { revenue: f.revenue, upkeep, trips: f.trips, rail: f.rail, walk: f.walk, road: f.road };
+  upkeep += state.ports.filter((p) => p.status === 'active' && !p.initial).length * 6000 * pi;
+  state.money += (f.revenue + fr.revenue - upkeep) / 12;
+  state.last = { revenue: f.revenue + fr.revenue, freight: fr.revenue, upkeep, trips: f.trips, rail: f.rail, walk: f.walk, road: f.road };
 
   // 町の成長
   const base = era.baseCapFrac(year);
   for (const t of state.towns) {
-    const cap = t.pmax * (base + (1 - base) * t.access);
+    // 産業（近くの産地から出荷された物の値打ち）があると伸びしろが増える
+    const cap = t.pmax * (base + (1 - base) * t.access) * (1 + 0.6 * (1 - Math.exp(-(t.industry || 0))));
     const r = Math.max(-0.02, Math.min(0.06, 0.004 + 0.06 * (1 - t.pop / cap)));
     t.growth = r;
     t.pop *= Math.pow(1 + r, 1 / 12);
