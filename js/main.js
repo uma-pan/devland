@@ -21,7 +21,7 @@ let tool = 'view';
 const opt = { type: 'conv', height: 'ground', tracks: 1 };
 let draft = []; // 引いている途中のクリック点 [{ll, snap}]
 let cursorLL = null;
-let speed = 1;
+let speed = 0; // 地形を読み終えるまで止めておく
 let selected = null; // {kind:'town'|'station', id}
 let armedDelete = null;
 
@@ -144,6 +144,7 @@ map.on('load', () => {
   requestAnimationFrame(animate);
   loadTerrain(REGION, (p) => { $('loading').textContent = `地形を読み込んでいます… ${Math.round(p * 100)}%`; }).then(() => {
     $('loading').remove();
+    setSpeed(1);
     dotCache.clear();
     refreshDots();
   });
