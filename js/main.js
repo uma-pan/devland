@@ -1,5 +1,5 @@
 import { registerBasemap, BASE_SOURCES, BASE_LAYERS } from './basemap.js';
-import { distKm, rng, arcThenStraight, headingAt, setRefLat, toXY } from './geo.js';
+import { distKm, rng, arcThenStraight, headingAt, setRefLat, toXY, toLL } from './geo.js';
 import { elevation, ensureAround, ensurePath, ensureTerrain } from './terrain.js';
 import { REGION, START_YEAR, SETTLEMENTS, ZONES, CAP, WAYS, R_CAP_KM, STATION_COST, PORT_COST, START_MONEY, TECH, unlocked, era, SERVICES, NEEDS } from './city/data.js';
 import { newWorld, addRoad, removeRoad, makeLotsFor, rebuildIndex, lotsNear, nearestRoadPoint, settlementLayout, settlementFill } from './city/world.js';
@@ -297,8 +297,8 @@ function refreshOptions() {
   });
   const hints = {
     view: '区画や集落をクリックすると詳しい情報が出ます。',
-    road: 'クリックで始点を決め、クリックするごとに一区間ずつ道ができます。道の両側に区画ができ、区画を塗ると町が育ちます。Esc か右クリックで引き終わり。',
-    rail: 'クリックで一区間ずつ線路を敷きます。駅を置くと、駅のまわりの地価が上がり、離れた町どうしがつながります。',
+    road: 'クリックするごとに一区間ずつ道ができ、両側に区画ができます。「なめらか」は前の向きや既存の道に沿って曲がり、「直線」は好きな向きにまっすぐ出ます（丁字路など。Q で切り替え）。Shift を押している間は、いまの向きのまままっすぐ延ばします。Esc か右クリックで引き終わり。',
+    rail: 'クリックで一区間ずつ線路を敷きます。曲がり方と Shift は道路と同じです。駅を置くと、駅のまわりの地価が上がり、離れた町どうしがつながります。',
     station: '線路の上をクリックすると駅を置きます。近くの道とつながります。',
     zone: 'ドラッグで道沿いの区画を塗ります（R・C・I・A キーでも用途を切り替え）。上の棒が伸びている用途ほど建物が建ちます。',
     port: '海岸沿いをクリックすると港を造ります。港とつながった町には本州から人が移ってきて、工業も育ちます。',
@@ -373,7 +373,7 @@ $('info').addEventListener('click', (e) => {
 
 // ---------- 道具 ----------
 let tool = 'view';
-const opt = { road: 'road', rail: 'rail', zone: 'R', brush: 'm', build: 'school' };
+const opt = { road: 'road', rail: 'rail', zone: 'R', brush: 'm', build: 'school', curve: 'smooth' };
 function setTool(t) {
   if (!game?.ready) return;
   const b = document.querySelector(`.tools button[data-tool="${t}"]`);
@@ -407,20 +407,34 @@ function snapPoint(lngLat, px = 12) {
 function startChain(lngLat) {
   const hit = snapPoint(lngLat);
   const P = hit ? hit.ll : [lngLat.lng, lngLat.lat];
-  // 既存の道の端から始めた時だけ、その向きに沿って延ばす。途中から始めた時は好きな向きに出せる（丁字路）
-  chain = { P, h: null, fromTrack: hit && hit.atEnd ? headingAt(hit.road.path, hit.idx) : null };
+  // 既存の道から始めると、その道の向きを覚えておく（「なめらか」ならそれに沿って分かれ、「直線」なら好きな向きに出る）
+  chain = { P, h: null, fromTrack: hit ? headingAt(hit.road.path, hit.idx) : null };
 }
 let shiftHeld = false;
+function currentHeading(T) {
+  if (chain.h) return chain.h;
+  if (!chain.fromTrack) return null;
+  const f = chain.fromTrack, a = toXY(chain.P), b = toXY(T);
+  const d = [b[0] - a[0], b[1] - a[1]];
+  return f[0] * d[0] + f[1] * d[1] >= 0 ? f : [-f[0], -f[1]];
+}
 function chainPiece(T) {
-  // Shift を押している間は、向きを引き継がずに直線で引く
-  if (shiftHeld) return arcThenStraight(chain.P, null, T, R_CAP_KM[curWay()]);
-  let h = chain.h;
-  if (!h && chain.fromTrack) {
-    const f = chain.fromTrack, a = toXY(chain.P), b = toXY(T);
-    const d = [b[0] - a[0], b[1] - a[1]];
-    h = f[0] * d[0] + f[1] * d[1] >= 0 ? f : [-f[0], -f[1]];
+  const R = R_CAP_KM[curWay()];
+  const h = currentHeading(T);
+  if (shiftHeld) {
+    const a = toXY(chain.P), b = toXY(T);
+    if (h) {
+      // Shift：いまの向きのまま、まっすぐ延ばす（カーソルはその線の上に写す）
+      const t = Math.max(0.05, (b[0] - a[0]) * h[0] + (b[1] - a[1]) * h[1]);
+      return arcThenStraight(chain.P, null, toLL([a[0] + h[0] * t, a[1] + h[1] * t]), R);
+    }
+    // 向きがまだ無い時は 15 度刻みにそろえる
+    const L = Math.hypot(b[0] - a[0], b[1] - a[1]);
+    const ang = Math.round(Math.atan2(b[1] - a[1], b[0] - a[0]) / (Math.PI / 12)) * (Math.PI / 12);
+    return arcThenStraight(chain.P, null, toLL([a[0] + Math.cos(ang) * L, a[1] + Math.sin(ang) * L]), R);
   }
-  return arcThenStraight(chain.P, h, T, R_CAP_KM[curWay()]);
+  if (opt.curve === 'straight') return arcThenStraight(chain.P, null, T, R);
+  return arcThenStraight(chain.P, h, T, R);
 }
 function endChain() { chain = null; preview = null; refreshDraft(); $('tip').hidden = true; }
 function refreshDraft() {
@@ -453,8 +467,8 @@ async function commitPiece(T, endsOnWay) {
       undo: () => { removeRoad(game.world, road); game.world.lots.push(...hit); rebuildIndex(game.world); game.money += ev.cost; },
       cost: ev.cost,
     });
-    if (chain) { chain.P = T; chain.h = g.heading; chain.fromTrack = null; }
-    if (endsOnWay) endChain();
+    if (chain) { chain.P = g.path[g.path.length - 1]; chain.h = g.heading; chain.fromTrack = null; }
+    if (endsOnWay && !shiftHeld) endChain();
     refreshLots(); refreshWays(); refreshTop();
   } finally { committing = false; }
 }
@@ -742,6 +756,7 @@ window.addEventListener('keydown', (e) => {
   else if (e.key === 'Escape') { if (chain) endChain(); else setTool('view'); }
   else if (e.key === ' ') { setSpeed(speed ? 0 : 1); e.preventDefault(); }
   else if (tool === 'zone' && 'rcia'.includes(e.key.toLowerCase())) { opt.zone = e.key.toUpperCase(); refreshOptions(); }
+  else if ((tool === 'road' || tool === 'rail') && (e.key === 'q' || e.key === 'Q')) { opt.curve = opt.curve === 'smooth' ? 'straight' : 'smooth'; refreshOptions(); redrawPreview(); }
 });
 
 // ---------- 時間 ----------
