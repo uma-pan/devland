@@ -105,6 +105,7 @@ const map = new maplibregl.Map({
   attributionControl: { compact: true },
 });
 window.__map = map;
+window.__dbg = () => game; // 調べもの用
 map.addControl(new maplibregl.NavigationControl({ showCompass: false }), 'bottom-right');
 const EMPTY = { type: 'FeatureCollection', features: [] };
 const fc = (features) => ({ type: 'FeatureCollection', features });
