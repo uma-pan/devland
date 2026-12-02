@@ -22,6 +22,41 @@ function color(h) {
   return STOPS[STOPS.length - 1][1];
 }
 
+// 国土地理院「明治期の低湿地」タイルで、明治の海・川だった所（いまの埋立地など）を水に戻す
+export function isMeijiWater(r, g, b, a) {
+  if (a < 128) return false;
+  return (Math.abs(r - 147) < 8 && Math.abs(g - 200) < 8 && b > 240) || (Math.abs(r - 209) < 8 && Math.abs(g - 234) < 8 && b > 245);
+}
+
+async function tileImage(url, signal) {
+  const res = await fetch(url, { signal });
+  if (!res.ok) return null;
+  return createImageBitmap(await res.blob());
+}
+
+// 明治の水部のマスク（256×256、1=水）。z10 未満は z10 のタイルを縮めて作る
+async function meijiWaterMask(z, x, y, signal) {
+  const ctx = new OffscreenCanvas(256, 256).getContext('2d');
+  if (z >= 10) {
+    const img = await tileImage(`https://cyberjapandata.gsi.go.jp/xyz/swale/${z}/${x}/${y}.png`, signal).catch(() => null);
+    if (!img) return null;
+    ctx.drawImage(img, 0, 0);
+  } else if (z >= 8) {
+    const n = 1 << (10 - z), size = 256 / n;
+    const jobs = [];
+    for (let i = 0; i < n; i++) for (let j = 0; j < n; j++) {
+      jobs.push(tileImage(`https://cyberjapandata.gsi.go.jp/xyz/swale/10/${x * n + i}/${y * n + j}.png`, signal).catch(() => null)
+        .then((img) => { if (img) { ctx.imageSmoothingEnabled = false; ctx.drawImage(img, i * size, j * size, size, size); } }));
+    }
+    await Promise.all(jobs);
+  } else return null;
+  const d = ctx.getImageData(0, 0, 256, 256).data;
+  const m = new Uint8Array(256 * 256);
+  let any = false;
+  for (let i = 0; i < m.length; i++) if (isMeijiWater(d[i * 4], d[i * 4 + 1], d[i * 4 + 2], d[i * 4 + 3])) { m[i] = 1; any = true; }
+  return any ? m : null;
+}
+
 export function registerBasemap(maplibregl) {
   maplibregl.addProtocol('relief', async (params, abort) => {
     const [, z, x, y] = params.url.match(/relief:\/\/(\d+)\/(\d+)\/(\d+)/);
@@ -40,9 +75,10 @@ export function registerBasemap(maplibregl) {
     } catch (e) {
       if (abort.signal.aborted) throw e;
     }
+    const water = await meijiWaterMask(+z, +x, +y, abort.signal);
     for (let i = 0; i < 256 * 256; i++) {
       let c = SEA;
-      if (d) {
+      if (d && !(water && water[i])) {
         const v = d[i * 4] * 65536 + d[i * 4 + 1] * 256 + d[i * 4 + 2];
         if (v !== 8388608) c = color((v < 8388608 ? v : v - 16777216) * 0.01);
       }
@@ -56,7 +92,7 @@ export function registerBasemap(maplibregl) {
 
 export const BASE_SOURCES = {
   relief: { type: 'raster', tiles: ['relief://{z}/{x}/{y}'], tileSize: 256, minzoom: 5, maxzoom: 14,
-    attribution: '<a href="https://maps.gsi.go.jp/development/ichiran.html" target="_blank">地理院タイル（標高タイル・陰影起伏図・ベクトルタイル）を加工して作成</a>' },
+    attribution: '<a href="https://maps.gsi.go.jp/development/ichiran.html" target="_blank">地理院タイル（標高タイル・明治期の低湿地・陰影起伏図・ベクトルタイル）を加工して作成</a>' },
   hill: { type: 'raster', tiles: ['https://cyberjapandata.gsi.go.jp/xyz/hillshademap/{z}/{x}/{y}.png'], tileSize: 256, minzoom: 2, maxzoom: 16 },
   gsivt: { type: 'vector', tiles: ['https://cyberjapandata.gsi.go.jp/xyz/optimal_bvmap-v1/{z}/{x}/{y}.pbf'], minzoom: 4, maxzoom: 16 },
 };
