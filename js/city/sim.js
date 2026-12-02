@@ -69,7 +69,8 @@ export function stepMonth(game) {
   const demand = new Map();
   for (const [c, a] of agg) {
     const port = portComp.has(c);
-    const W = a.res * 0.55, J = a.C + a.I + a.A;
+    // 区画の外で働く人（漁業・自分の畑・行商など）もいるので、住む人の35%は自分で働き口を持つとみなす
+    const W = a.res * 0.5, J = a.C + a.I + a.A + a.res * 0.35;
     const food = a.A * 15 * yieldF;
     demand.set(c, {
       R: clamp((J - W) / Math.max(200, W) + imm * (port ? 1 : 0.35) + 0.05, -1, 1),
