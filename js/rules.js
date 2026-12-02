@@ -54,7 +54,11 @@ export function densityAt(pt, towns) {
 
 // 線路の評価。points はクリック点（緯度経度）
 export function evaluateTrack(points, opt, ctx) {
-  const path = smoothPath(points, 0.1);
+  return evaluatePath(smoothPath(points, 0.1), opt, ctx);
+}
+
+// 点列（緯度経度）になった線路の評価
+export function evaluatePath(path, opt, ctx) {
   const lengthKm = pathLengthKm(path);
   const radiusKm = minRadiusKm(path);
   const speed = speedFromRadius(opt.type, radiusKm, ctx.year);

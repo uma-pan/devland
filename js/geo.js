@@ -106,3 +106,76 @@ export function rng(seed) {
     return s / 4294967296;
   };
 }
+
+// trainsworld 風の引き方：前の線路の向き h（平面での単位ベクトル、無ければ null）を保ったまま
+// 円弧で曲がり、そのあと直線で目標 T まで行く。半径は rCapKm まで（それより緩く曲がれる時は円弧だけで届く）
+export function arcThenStraight(P, h, T, rCapKm) {
+  const p = toXY(P), t = toXY(T);
+  const d = [t[0] - p[0], t[1] - p[1]];
+  const L = Math.hypot(d[0], d[1]);
+  const straight = () => {
+    const n = Math.max(1, Math.ceil(L / 0.1));
+    const pts = [];
+    for (let k = 0; k <= n; k++) pts.push(toLL([p[0] + d[0] * k / n, p[1] + d[1] * k / n]));
+    return { path: pts, radiusKm: Infinity, arcLen: 0, arcPath: [], heading: L ? [d[0] / L, d[1] / L] : h };
+  };
+  if (!h || L < 1e-6) return straight();
+  const cross = h[0] * d[1] - h[1] * d[0];
+  const dot = h[0] * d[0] + h[1] * d[1];
+  const theta = Math.atan2(Math.abs(cross), dot);
+  if (theta < 0.004) return straight();
+  const s = cross > 0 ? 1 : -1; // 1 = 左に曲がる
+  const rFit = L / (2 * Math.sin(theta));
+  let R = Math.min(rFit, rCapKm);
+  const nrm = [-h[1] * s, h[0] * s];
+  const C = [p[0] + nrm[0] * R, p[1] + nrm[1] * R];
+  let Q = t;
+  if (R < rFit - 1e-9) {
+    const ct = [t[0] - C[0], t[1] - C[1]];
+    const D = Math.hypot(ct[0], ct[1]);
+    if (D <= R) { R = rFit; } else {
+      const phi = Math.atan2(ct[1], ct[0]);
+      const a = Math.acos(R / D);
+      let best = null;
+      for (const b of [phi + a, phi - a]) {
+        const q = [C[0] + R * Math.cos(b), C[1] + R * Math.sin(b)];
+        const tan = [-Math.sin(b) * s, Math.cos(b) * s]; // 進む向き
+        const ok = (t[0] - q[0]) * tan[0] + (t[1] - q[1]) * tan[1];
+        if (ok > 0 && (!best || ok > best.ok)) best = { q, ok };
+      }
+      if (best) Q = best.q; else R = rFit;
+    }
+  }
+  if (R >= rFit - 1e-9) { // 円弧だけで届く
+    C[0] = p[0] + nrm[0] * R; C[1] = p[1] + nrm[1] * R; Q = t;
+  }
+  const b0 = Math.atan2(p[1] - C[1], p[0] - C[0]);
+  const b1 = Math.atan2(Q[1] - C[1], Q[0] - C[0]);
+  let sweep = s > 0 ? b1 - b0 : b0 - b1;
+  while (sweep < 0) sweep += 2 * Math.PI;
+  while (sweep >= 2 * Math.PI) sweep -= 2 * Math.PI;
+  const arcLen = sweep * R;
+  const na = Math.max(2, Math.ceil(arcLen / 0.05));
+  const arc = [];
+  for (let k = 0; k <= na; k++) {
+    const b = b0 + s * sweep * k / na;
+    arc.push([C[0] + R * Math.cos(b), C[1] + R * Math.sin(b)]);
+  }
+  const rest = [Q[0] - t[0], Q[1] - t[1]];
+  const Ls = Math.hypot(rest[0], rest[1]);
+  const line = [];
+  if (Ls > 1e-6) {
+    const n = Math.max(1, Math.ceil(Ls / 0.1));
+    for (let k = 1; k <= n; k++) line.push([Q[0] + (t[0] - Q[0]) * k / n, Q[1] + (t[1] - Q[1]) * k / n]);
+  }
+  const bEnd = b0 + s * sweep;
+  const heading = Ls > 1e-6 ? [(t[0] - Q[0]) / Ls, (t[1] - Q[1]) / Ls] : [-Math.sin(bEnd) * s, Math.cos(bEnd) * s];
+  return { path: [...arc, ...line].map(toLL), arcPath: arc.map(toLL), radiusKm: R, arcLen, heading };
+}
+
+// 折れ線の i 番目の点での向き（平面の単位ベクトル）
+export function headingAt(path, i) {
+  const a = toXY(path[Math.max(0, i - 1)]), b = toXY(path[Math.min(path.length - 1, i + 1)]);
+  const L = Math.hypot(b[0] - a[0], b[1] - a[1]) || 1;
+  return [(b[0] - a[0]) / L, (b[1] - a[1]) / L];
+}

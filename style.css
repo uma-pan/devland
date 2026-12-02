@@ -95,3 +95,7 @@ button.ghost:disabled { opacity: .5; cursor: not-allowed; }
 .info i.good { width: 18px; height: 18px; font-size: 12px; margin-right: 6px; vertical-align: 1px; }
 .lbl.port { font-size: 11px; font-weight: 700; color: #1f3bd6; transform: none; }
 .hide-site-lbl .lbl.site { display: none; }
+.plan .undo { display: flex; gap: 2px; }
+.plan .undo button { border: 1px solid var(--line); background: var(--panel); border-radius: 6px; width: 28px; height: 24px; padding: 0; font-size: 14px; }
+.plan .undo button:disabled { color: #c9c3d6; cursor: not-allowed; }
+.speedtag { pointer-events: none; background: #23202e; color: #fff; font-size: 11px; padding: 1px 6px; border-radius: 4px; transform: translateY(-14px); white-space: nowrap; font-variant-numeric: tabular-nums; }
