@@ -1,0 +1,643 @@
+import { REGION } from './data/towns.js';
+import { distKm, rng, smoothPath } from './geo.js';
+import { loadTerrain, elevation, isSea, terrainReady } from './terrain.js';
+import { evaluateTrack, stationCost, isUnlocked, UNLOCK, era } from './rules.js';
+import { newState, buildNetwork, stepMonth, computeFlows, yearOf, monthOf, fracYear } from './sim.js';
+
+const SAVE_KEY = 'devland-save-v1';
+const $ = (id) => document.getElementById(id);
+
+// ---------- 状態 ----------
+let state = load() ?? newState();
+let net = null, netVer = -1;
+function getNet() {
+  if (netVer !== state.netVersion || !net) { net = buildNetwork(state); netVer = state.netVersion; }
+  return net;
+}
+let tool = 'view';
+const opt = { type: 'conv', height: 'ground', tracks: 1 };
+let draft = []; // 引いている途中のクリック点 [{ll, snap}]
+let cursorLL = null;
+let speed = 1;
+let selected = null; // {kind:'town'|'station', id}
+let armedDelete = null;
+
+function save() {
+  try { localStorage.setItem(SAVE_KEY, JSON.stringify(state)); } catch (e) { /* 保存できない環境 */ }
+}
+function load() {
+  try {
+    const s = JSON.parse(localStorage.getItem(SAVE_KEY));
+    return s && s.version === 1 ? s : null;
+  } catch (e) { return null; }
+}
+
+// ---------- 表示用の書式 ----------
+function yen(v) {
+  const a = Math.abs(v), sign = v < 0 ? '−' : '';
+  if (a >= 1e12) return sign + (a / 1e12).toFixed(a >= 1e13 ? 0 : 1) + '兆円';
+  if (a >= 1e8) return sign + (a / 1e8).toFixed(a >= 1e10 ? 0 : 1) + '億円';
+  if (a >= 1e4) return sign + Math.round(a / 1e4).toLocaleString() + '万円';
+  return sign + Math.round(a) + '円';
+}
+function people(v) {
+  if (v >= 1e4) return (v / 1e4).toFixed(v >= 1e6 ? 0 : 1) + '万人';
+  return Math.round(v).toLocaleString() + '人';
+}
+const pct = (x) => (x * 100).toFixed(x < 0.1 ? 1 : 0) + '%';
+function log(msg) {
+  const el = document.createElement('div');
+  el.textContent = msg;
+  $('log').appendChild(el);
+  setTimeout(() => el.remove(), 8000);
+  while ($('log').children.length > 5) $('log').firstChild.remove();
+}
+
+// ---------- 地図 ----------
+const map = new maplibregl.Map({
+  container: 'map',
+  style: {
+    version: 8,
+    sources: {
+      pale: { type: 'raster', tiles: ['https://cyberjapandata.gsi.go.jp/xyz/pale/{z}/{x}/{y}.png'], tileSize: 256, maxzoom: 18,
+        attribution: '<a href="https://maps.gsi.go.jp/development/ichiran.html" target="_blank">国土地理院</a>' },
+      hill: { type: 'raster', tiles: ['https://cyberjapandata.gsi.go.jp/xyz/hillshademap/{z}/{x}/{y}.png'], tileSize: 256, minzoom: 2, maxzoom: 16 },
+    },
+    layers: [
+      { id: 'pale', type: 'raster', source: 'pale', paint: { 'raster-saturation': -0.35 } },
+      { id: 'hill', type: 'raster', source: 'hill', paint: { 'raster-opacity': 0.16 } },
+    ],
+  },
+  center: [139.72, 35.66], zoom: 9.2, minZoom: 7.5, maxZoom: 17,
+  maxBounds: [[REGION.west - 0.6, REGION.south - 0.4], [REGION.east + 0.6, REGION.north + 0.4]],
+  doubleClickZoom: false,
+  attributionControl: { compact: true },
+});
+map.addControl(new maplibregl.NavigationControl({ showCompass: false }), 'bottom-right');
+
+const EMPTY = { type: 'FeatureCollection', features: [] };
+const fc = (features) => ({ type: 'FeatureCollection', features });
+
+map.on('load', () => {
+  for (const id of ['towns', 'dots', 'tracks', 'draft', 'stations', 'trains', 'snap']) map.addSource(id, { type: 'geojson', data: EMPTY });
+
+  map.addLayer({ id: 'towns', type: 'circle', source: 'towns', maxzoom: 11.5, paint: {
+    'circle-radius': ['interpolate', ['linear'], ['zoom'], 7.5, ['*', 0.012, ['sqrt', ['get', 'pop']]], 11, ['*', 0.04, ['sqrt', ['get', 'pop']]]],
+    'circle-color': ['interpolate', ['linear'], ['get', 'rail'], 0, '#b9b2cc', 0.3, '#4757ff'],
+    'circle-opacity': ['interpolate', ['linear'], ['zoom'], 9.5, 0.55, 11.5, 0],
+    'circle-stroke-width': 1, 'circle-stroke-color': '#ffffff', 'circle-stroke-opacity': ['interpolate', ['linear'], ['zoom'], 9.5, 0.8, 11.5, 0],
+  } });
+  map.addLayer({ id: 'dots', type: 'circle', source: 'dots', minzoom: 9.5, paint: {
+    'circle-radius': ['interpolate', ['linear'], ['zoom'], 9.5, 1.2, 12, 2.6, 15, 4.5],
+    'circle-color': ['match', ['get', 'm'], 2, '#4757ff', 1, '#f08a9b', '#9cc5a1'],
+    'circle-opacity': ['interpolate', ['linear'], ['zoom'], 9.5, 0, 10.5, 0.85],
+  } });
+  map.addLayer({ id: 'tracks-casing', type: 'line', source: 'tracks', layout: { 'line-cap': 'round', 'line-join': 'round' }, paint: {
+    'line-color': '#ffffff', 'line-width': ['interpolate', ['linear'], ['zoom'], 8, 4, 14, 9],
+    'line-opacity': ['match', ['get', 'status'], 'active', 1, 0.7],
+  } });
+  map.addLayer({ id: 'tracks', type: 'line', source: 'tracks', layout: { 'line-cap': 'round', 'line-join': 'round' }, paint: {
+    'line-color': ['case', ['==', ['get', 'status'], 'plan'], '#5b6cff', ['==', ['get', 'status'], 'building'], '#9a93ad', ['==', ['get', 'type'], 'shinkansen'], '#ff5c39', '#2a2540'],
+    'line-width': ['interpolate', ['linear'], ['zoom'], 8, ['case', ['==', ['get', 'tracks'], 2], 2.6, 1.8], 14, ['case', ['==', ['get', 'tracks'], 2], 6, 4]],
+    'line-dasharray': ['case', ['==', ['get', 'status'], 'active'], ['literal', [1, 0]], ['literal', [2, 1.5]]],
+  } });
+  map.addLayer({ id: 'tracks-under', type: 'line', source: 'tracks', filter: ['==', ['get', 'height'], 'underground'], paint: {
+    'line-color': '#ffffff', 'line-width': ['interpolate', ['linear'], ['zoom'], 8, 0.6, 14, 1.6], 'line-dasharray': [1, 1.5],
+  } });
+  map.addLayer({ id: 'draft', type: 'line', source: 'draft', layout: { 'line-cap': 'round' }, paint: {
+    'line-color': '#5b6cff', 'line-width': 3, 'line-opacity': 0.9,
+  } });
+  map.addLayer({ id: 'stations', type: 'circle', source: 'stations', paint: {
+    'circle-radius': ['interpolate', ['linear'], ['zoom'], 8, ['+', 2.5, ['*', 0.0004, ['sqrt', ['get', 'b']]]], 14, ['+', 6, ['*', 0.001, ['sqrt', ['get', 'b']]]]],
+    'circle-color': '#ffffff', 'circle-stroke-color': ['case', ['get', 'active'], '#2a2540', '#9a93ad'], 'circle-stroke-width': 2,
+  } });
+  map.addLayer({ id: 'trains', type: 'circle', source: 'trains', paint: {
+    'circle-radius': ['interpolate', ['linear'], ['zoom'], 8, 2, 14, 5], 'circle-color': ['match', ['get', 'type'], 'shinkansen', '#ff5c39', '#4757ff'],
+    'circle-stroke-color': '#fff', 'circle-stroke-width': 1,
+  } });
+  map.addLayer({ id: 'snap', type: 'circle', source: 'snap', paint: {
+    'circle-radius': 6, 'circle-color': 'rgba(0,0,0,0)', 'circle-stroke-color': '#ff5c39', 'circle-stroke-width': 2,
+  } });
+
+  refreshAll();
+  requestAnimationFrame(animate);
+  loadTerrain(REGION, (p) => { $('loading').textContent = `地形を読み込んでいます… ${Math.round(p * 100)}%`; }).then(() => {
+    $('loading').remove();
+    dotCache.clear();
+    refreshDots();
+  });
+});
+
+map.on('zoom', updateLabelVisibility);
+
+// ---------- 町と人の点 ----------
+const labelMarkers = { towns: new Map(), stations: new Map() };
+function updateLabelVisibility() {
+  const z = map.getZoom();
+  document.body.classList.toggle('hide-town-lbl', z < 8.6);
+  document.body.classList.toggle('hide-st-lbl', z < 10.3);
+}
+function refreshTowns() {
+  map.getSource('towns')?.setData(fc(state.towns.map((t) => ({
+    type: 'Feature', id: t.id, properties: { id: t.id, pop: t.pop, rail: t.railShare },
+    geometry: { type: 'Point', coordinates: [t.lon, t.lat] },
+  }))));
+  for (const t of state.towns) {
+    let m = labelMarkers.towns.get(t.id);
+    if (!m) {
+      const el = document.createElement('div');
+      el.className = 'lbl town';
+      m = new maplibregl.Marker({ element: el }).setLngLat([t.lon, t.lat]).addTo(map);
+      labelMarkers.towns.set(t.id, m);
+    }
+    m.getElement().innerHTML = `${t.name}<small>${people(t.pop)}</small>`;
+  }
+  updateLabelVisibility();
+}
+
+// 人の点：1点がおよそ PER_DOT 人。位置は町ごとに決まった乱数で作るので、増えても前の点は動かない
+const PER_DOT = 1500;
+const dotCache = new Map(); // townId -> {gen, pts: [[lon,lat,u]]}
+function townDots(t) {
+  let c = dotCache.get(t.id);
+  if (!c) { c = { gen: rng(9973 * (t.id + 1)), pts: [] }; dotCache.set(t.id, c); }
+  const want = Math.round(t.pop / PER_DOT);
+  let guard = 0;
+  while (c.pts.length < want && guard < want * 4) {
+    guard++;
+    const r = c.gen, u1 = Math.max(1e-9, r()), u2 = r(), u = r();
+    const rad = t.s * Math.sqrt(-2 * Math.log(u1));
+    const ll = [t.lon + rad * Math.cos(2 * Math.PI * u2) / 90.06, t.lat + rad * Math.sin(2 * Math.PI * u2) / 110.574];
+    if (terrainReady() && isSea(ll[0], ll[1])) continue;
+    c.pts.push([ll[0], ll[1], u]);
+  }
+  return c.pts.slice(0, want);
+}
+function refreshDots() {
+  if (!map.getSource('dots')) return;
+  const n = getNet();
+  const catchKm = era.catchKm(fracYear(state)) * 1.2;
+  const feats = [];
+  for (const t of state.towns) {
+    const pts = townDots(t);
+    const nearSt = n.stations.filter((st) => distKm([t.lon, t.lat], [st.lon, st.lat]) < t.s * 4 + catchKm);
+    const near = pts.map((p) => nearSt.some((st) => distKm(p, [st.lon, st.lat]) < catchKm));
+    const covered = near.filter(Boolean).length / Math.max(1, pts.length);
+    const pRail = covered > 0 ? Math.min(0.95, t.railShare / covered) : 0;
+    const other = t.walkShare + t.roadShare || 1;
+    pts.forEach((p, k) => {
+      const u = p[2];
+      let m;
+      if (near[k] && u < pRail) m = 2;
+      else {
+        const v = near[k] ? (u - pRail) / Math.max(1e-6, 1 - pRail) : u;
+        m = v < t.walkShare / other ? 0 : 1;
+      }
+      feats.push({ type: 'Feature', properties: { m, t: t.id }, geometry: { type: 'Point', coordinates: [p[0], p[1]] } });
+    });
+  }
+  map.getSource('dots').setData(fc(feats));
+}
+
+// ---------- 線路と駅 ----------
+function refreshTracks() {
+  map.getSource('tracks')?.setData(fc(state.segments.map((s) => ({
+    type: 'Feature', properties: { id: s.id, status: s.status, type: s.opt.type, tracks: s.opt.type === 'shinkansen' ? 2 : s.opt.tracks, height: s.opt.height },
+    geometry: { type: 'LineString', coordinates: s.path },
+  }))));
+}
+function segById(id) { return state.segments.find((s) => s.id === id); }
+function refreshStations() {
+  const n = getNet();
+  const bmap = new Map(n.stations.map((st) => [st.id, st.boardings ?? 0]));
+  map.getSource('stations')?.setData(fc(state.stations.map((st) => ({
+    type: 'Feature', properties: { id: st.id, b: bmap.get(st.id) ?? 0, active: segById(st.seg)?.status === 'active' },
+    geometry: { type: 'Point', coordinates: [st.lon, st.lat] },
+  }))));
+  const alive = new Set(state.stations.map((s) => s.id));
+  for (const [id, m] of labelMarkers.stations) if (!alive.has(id)) { m.remove(); labelMarkers.stations.delete(id); }
+  for (const st of state.stations) {
+    let m = labelMarkers.stations.get(st.id);
+    if (!m) {
+      const el = document.createElement('div');
+      el.className = 'lbl st';
+      m = new maplibregl.Marker({ element: el }).setLngLat([st.lon, st.lat]).addTo(map);
+      labelMarkers.stations.set(st.id, m);
+    }
+    m.getElement().textContent = st.name;
+  }
+  updateLabelVisibility();
+}
+
+function stationName(ll) {
+  let best = null, bd = Infinity;
+  for (const t of state.towns) { const d = distKm(ll, [t.lon, t.lat]); if (d < bd) { bd = d; best = t; } }
+  const used = new Set(state.stations.map((s) => s.name));
+  if (!used.has(best.name)) return best.name;
+  const dx = ll[0] - best.lon, dy = ll[1] - best.lat;
+  const dir = Math.abs(dx) * 0.81 > Math.abs(dy) ? (dx > 0 ? '東' : '西') : (dy > 0 ? '北' : '南');
+  for (const cand of [`${dir}${best.name}`, `新${best.name}`]) if (!used.has(cand)) return cand;
+  for (let k = 2; ; k++) if (!used.has(`${best.name}${k}`)) return `${best.name}${k}`;
+}
+
+// 画面上で近い線路の点を探す
+function nearestTrackPoint(lngLat, maxPx = 12, filter = () => true) {
+  const p = map.project(lngLat);
+  let best = null;
+  for (const s of state.segments) {
+    if (!filter(s)) continue;
+    for (let i = 0; i < s.path.length; i++) {
+      const q = map.project(s.path[i]);
+      const d = Math.hypot(q.x - p.x, q.y - p.y);
+      if (d < maxPx && (!best || d < best.d)) best = { d, seg: s, idx: i, ll: s.path[i] };
+    }
+  }
+  return best;
+}
+function nearestStation(lngLat, maxPx = 12) {
+  const p = map.project(lngLat);
+  let best = null;
+  for (const st of state.stations) {
+    const q = map.project([st.lon, st.lat]);
+    const d = Math.hypot(q.x - p.x, q.y - p.y);
+    if (d < maxPx && (!best || d < best.d)) best = { d, st };
+  }
+  return best;
+}
+
+function evalCtx() {
+  return { year: fracYear(state), towns: state.towns, elevation };
+}
+
+function finishDraft() {
+  if (draft.length < 2) { cancelDraft(); return; }
+  const pts = draft.map((d) => d.ll);
+  const ev = evaluateTrack(pts, opt, evalCtx());
+  if (ev.lengthKm < 0.3) { cancelDraft(); return; }
+  const id = state.nextId++;
+  state.segments.push({
+    id, label: '', points: pts, path: ev.path, opt: { ...opt, tracks: opt.type === 'shinkansen' ? 2 : opt.tracks },
+    speed: ev.speed, lengthKm: ev.lengthKm, cost: ev.cost, upkeepBase: ev.upkeepBase, status: 'plan',
+  });
+  draft = [];
+  refreshTracks(); refreshDraft(); refreshPlan();
+  $('tip').hidden = true;
+}
+function cancelDraft() {
+  draft = [];
+  refreshDraft();
+  $('tip').hidden = true;
+}
+
+function refreshDraft() {
+  const src = map.getSource('draft');
+  if (!src) return;
+  const pts = draft.map((d) => d.ll);
+  if (cursorLL && tool === 'track' && pts.length) pts.push(cursorLL);
+  src.setData(pts.length >= 2 ? fc([{ type: 'Feature', properties: {}, geometry: { type: 'LineString', coordinates: smoothPath(pts, 0.1) } }]) : EMPTY);
+}
+
+function planSegments() { return state.segments.filter((s) => s.status === 'plan'); }
+function planTotal() {
+  const y = fracYear(state);
+  let c = 0;
+  for (const s of planSegments()) c += s.cost;
+  for (const st of state.stations) if (!st.paid) { const s = segById(st.seg); c += stationCost(s.opt.height, s.opt.type, y); }
+  return c;
+}
+function refreshPlan() {
+  const total = planTotal();
+  const has = planSegments().length > 0 || state.stations.some((s) => !s.paid);
+  $('planCost').textContent = yen(total);
+  $('planCost').style.color = total > state.money ? 'var(--accent)' : '';
+  $('buildBtn').disabled = !has || total > state.money;
+  $('clearPlanBtn').disabled = !has;
+}
+
+function lineLabel(seg) {
+  const sts = state.stations.filter((st) => st.seg === seg.id).sort((a, b) => a.idx - b.idx);
+  const kind = seg.opt.type === 'shinkansen' ? '新幹線' : '線';
+  if (sts.length >= 2) return `${sts[0].name}〜${sts[sts.length - 1].name}間の${kind}`;
+  if (sts.length === 1) return `${sts[0].name}を通る${kind}`;
+  return `${seg.lengthKm.toFixed(1)}kmの${kind}`;
+}
+
+function startConstruction() {
+  const total = planTotal();
+  if (total > state.money || $('buildBtn').disabled) return;
+  // 費用は着工した時点の物価で計算し直す
+  const ctx = evalCtx();
+  let sum = 0;
+  for (const s of planSegments()) {
+    const ev = evaluateTrack(s.points, s.opt, ctx);
+    s.cost = ev.cost; s.upkeepBase = ev.upkeepBase; s.speed = ev.speed;
+    sum += s.cost;
+  }
+  for (const st of state.stations) if (!st.paid) { const s = segById(st.seg); sum += stationCost(s.opt.height, s.opt.type, ctx.year); }
+  if (sum > state.money) { log('物価が上がって予算が足りなくなりました'); refreshPlan(); return; }
+  state.money -= sum;
+  let n = 0;
+  for (const s of planSegments()) {
+    s.status = 'building';
+    s.label = lineLabel(s);
+    const months = Math.ceil(6 + s.lengthKm / 4 * (s.opt.height === 'underground' ? 2.5 : s.opt.height === 'elevated' ? 1.5 : 1));
+    s.buildEnd = state.monthIndex + months;
+    n++;
+  }
+  for (const st of state.stations) st.paid = true;
+  state.netVersion++;
+  log(n ? `${n}本の線路を着工しました（${yen(sum)}）` : `駅を着工しました（${yen(sum)}）`);
+  refreshAll();
+}
+
+function clearPlan() {
+  const planIds = new Set(planSegments().map((s) => s.id));
+  state.segments = state.segments.filter((s) => !planIds.has(s.id));
+  state.stations = state.stations.filter((st) => st.paid && !planIds.has(st.seg));
+  refreshAll();
+}
+
+function placeStation(lngLat) {
+  const hit = nearestTrackPoint(lngLat, 14);
+  if (!hit) { log('駅は線路の上に置いてください'); return; }
+  const ll = hit.ll;
+  // 同じ線路の近すぎる駅を避ける
+  for (const st of state.stations) {
+    if (distKm(ll, [st.lon, st.lat]) < 0.4) { log('近くにすでに駅があります'); return; }
+  }
+  const st = { id: state.nextId++, seg: hit.seg.id, idx: hit.idx, lon: ll[0], lat: ll[1], name: stationName(ll), paid: false };
+  if (hit.seg.status !== 'plan') {
+    const c = stationCost(hit.seg.opt.height, hit.seg.opt.type, fracYear(state));
+    if (c > state.money) { log(`お金が足りません（駅 ${yen(c)}）`); return; }
+    state.money -= c; st.paid = true;
+    log(`${st.name}駅をつくりました（${yen(c)}）`);
+  }
+  state.stations.push(st);
+  // 駅が加わったら、どの線路の網でも作り直す
+  state.netVersion++;
+  refreshAll();
+}
+
+function deleteAt(lngLat) {
+  const sh = nearestStation(lngLat, 10);
+  if (sh) {
+    state.stations = state.stations.filter((s) => s !== sh.st);
+    state.netVersion++;
+    log(`${sh.st.name}駅を撤去しました`);
+    refreshAll();
+    return;
+  }
+  const hit = nearestTrackPoint(lngLat, 10);
+  if (!hit) return;
+  const s = hit.seg;
+  if (s.status !== 'plan' && armedDelete !== s.id) {
+    armedDelete = s.id;
+    log('使っている線路です。もう一度クリックすると撤去します（費用は戻りません）');
+    return;
+  }
+  armedDelete = null;
+  state.segments = state.segments.filter((x) => x !== s);
+  state.stations = state.stations.filter((st) => st.seg !== s.id);
+  state.netVersion++;
+  refreshAll();
+}
+
+// ---------- 情報欄 ----------
+function refreshInfo() {
+  const el = $('info');
+  if (!selected) return;
+  if (selected.kind === 'town') {
+    const t = state.towns[selected.id];
+    el.innerHTML = `<h3>${t.name}</h3><dl>
+      <dt>人口</dt><dd>${people(t.pop)}</dd>
+      <dt>伸び</dt><dd>${(t.growth * 100).toFixed(1)}% / 年</dd>
+      <dt>鉄道で出かける割合</dt><dd>${pct(t.railShare)}</dd>
+      <dt>徒歩</dt><dd>${pct(t.walkShare)}</dd>
+      <dt>道路</dt><dd>${pct(t.roadShare)}</dd>
+      <dt>鉄道による便利さ</dt><dd>${pct(t.access)}</dd>
+      </dl><p class="muted small">鉄道で人口の多い町と速く結ばれるほど、町は大きく育ちます。</p>`;
+  } else {
+    const st = state.stations.find((s) => s.id === selected.id);
+    if (!st) { selected = null; el.innerHTML = ''; return; }
+    const s = segById(st.seg);
+    const nst = getNet().stations.find((x) => x.id === st.id);
+    el.innerHTML = `<h3>${st.name}駅</h3><dl>
+      <dt>状態</dt><dd>${{ plan: '計画中', building: '工事中', active: '営業中' }[s.status]}</dd>
+      <dt>乗る人</dt><dd>${nst ? people((nst.boardings ?? 0) / 365) + ' / 日' : '—'}</dd>
+      <dt>線路</dt><dd>${s.opt.type === 'shinkansen' ? '新幹線' : '在来線'}・${{ ground: '地上', elevated: '高架', underground: '地下' }[s.opt.height]}</dd>
+      <dt>最高速度</dt><dd>${Math.round(s.speed)} km/h</dd>
+      </dl>`;
+  }
+}
+
+// ---------- 上の帯 ----------
+function refreshTop() {
+  $('date').textContent = `${yearOf(state)}年 ${monthOf(state)}月`;
+  $('money').textContent = yen(state.money);
+  const net = state.last.revenue - state.last.upkeep;
+  $('income').textContent = state.last.revenue ? `年 ${net >= 0 ? '+' : ''}${yen(net)}（収入 ${yen(state.last.revenue)}）` : '';
+  $('income').classList.toggle('minus', net < 0);
+  const tot = state.last.trips || 1;
+  const bars = document.querySelectorAll('.share .bar i');
+  bars[0].style.width = pct(state.last.walk / tot); bars[1].style.width = pct(state.last.road / tot); bars[2].style.width = pct(state.last.rail / tot);
+  $('share').title = `徒歩 ${pct(state.last.walk / tot)}　道路 ${pct(state.last.road / tot)}　鉄道 ${pct(state.last.rail / tot)}`;
+  $('pop').textContent = `人口 ${people(state.towns.reduce((a, t) => a + t.pop, 0))}`;
+}
+
+function refreshOptions() {
+  const y = fracYear(state);
+  document.querySelectorAll('.seg').forEach((g) => {
+    const key = g.dataset.opt;
+    g.querySelectorAll('button').forEach((b) => {
+      let v = b.dataset.v;
+      if (key === 'tracks') v = Number(v);
+      b.classList.toggle('on', opt[key] === v);
+      if (key === 'height' && v !== 'ground') b.disabled = !isUnlocked(v, y);
+      if (key === 'type' && v === 'shinkansen') b.disabled = !isUnlocked('shinkansen', y);
+      if (key === 'tracks') b.disabled = opt.type === 'shinkansen';
+      const lock = UNLOCK[v];
+      b.title = b.disabled && lock ? `${lock}年から使えます` : '';
+    });
+  });
+  const hints = {
+    view: '町や駅をクリックすると詳しい情報が出ます。',
+    track: 'クリックで点を打って線路を引きます。ダブルクリックか Enter で確定、Backspace で一つ戻す、Esc でやめる。既存の線路の近くから始めるとつながります。',
+    station: '線路の上をクリックすると駅を置きます。駅から歩ける範囲の人が鉄道を使います。',
+    delete: '駅や線路をクリックすると撤去します。',
+  };
+  $('toolHint').textContent = hints[tool];
+}
+
+function refreshAll() {
+  refreshTowns(); refreshTracks(); refreshStations(); refreshDots(); refreshPlan(); refreshTop(); refreshOptions(); refreshInfo();
+}
+
+// ---------- 引いている途中の表示 ----------
+function showTip(point) {
+  const tip = $('tip');
+  if (tool !== 'track' || !draft.length || !cursorLL) { tip.hidden = true; return; }
+  const pts = [...draft.map((d) => d.ll), cursorLL];
+  const ev = evaluateTrack(pts, opt, evalCtx());
+  const a = ev.adds;
+  const radius = isFinite(ev.radiusKm) ? `${Math.round(ev.radiusKm * 1000).toLocaleString()} m` : '直線';
+  const over = ev.cost + planTotal() > state.money;
+  tip.innerHTML = `<b>${ev.lengthKm.toFixed(1)} km　${yen(ev.cost)}</b>　費用 ${ev.mult.toFixed(2)}倍<br>
+    最高 ${Math.round(ev.speed)} km/h（最小半径 ${radius}）${ev.terrainKnown ? `　最急勾配 ${Math.round(ev.maxGrade)}‰` : ''}<br>
+    <span class="adds"><span>起伏 +${a.hill.toFixed(2)}</span><span>海 +${a.water.toFixed(2)}</span><span>市街地 +${a.urban.toFixed(2)}</span></span>
+    ${!ev.terrainKnown ? '<br><span class="warn">地形を読み込み中のため、起伏は未計算</span>' : ''}
+    ${over ? '<br><span class="warn">計画と合わせると予算を超えます</span>' : ''}`;
+  const rect = $('map').getBoundingClientRect();
+  tip.style.left = `${rect.left + point.x + 16}px`;
+  tip.style.top = `${rect.top + point.y + 16}px`;
+  tip.hidden = false;
+}
+
+// ---------- 地図の操作 ----------
+map.on('mousemove', (e) => {
+  cursorLL = [e.lngLat.lng, e.lngLat.lat];
+  let snapLL = null;
+  if (tool === 'track') {
+    const hit = nearestTrackPoint(e.lngLat, 12);
+    if (hit) { snapLL = hit.ll; cursorLL = hit.ll; }
+    refreshDraft();
+    showTip(e.point);
+  } else if (tool === 'station') {
+    const hit = nearestTrackPoint(e.lngLat, 14);
+    if (hit) snapLL = hit.ll;
+  }
+  map.getSource('snap')?.setData(snapLL ? fc([{ type: 'Feature', properties: {}, geometry: { type: 'Point', coordinates: snapLL } }]) : EMPTY);
+  if (tool === 'view') {
+    const f = map.queryRenderedFeatures(e.point, { layers: ['stations', 'towns', 'dots'] });
+    map.getCanvas().style.cursor = f.length ? 'pointer' : '';
+  }
+});
+
+map.on('click', (e) => {
+  if (tool === 'track') {
+    const hit = nearestTrackPoint(e.lngLat, 12);
+    const ll = hit ? hit.ll : [e.lngLat.lng, e.lngLat.lat];
+    const last = draft[draft.length - 1];
+    if (last && distKm(last.ll, ll) < 0.05) return;
+    draft.push({ ll, snap: !!hit });
+    // 既存の線路につないだら、2点目以降はそこで確定
+    if (hit && draft.length >= 2) finishDraft();
+    else refreshDraft();
+  } else if (tool === 'station') {
+    placeStation(e.lngLat);
+  } else if (tool === 'delete') {
+    deleteAt(e.lngLat);
+  } else {
+    const st = map.queryRenderedFeatures(e.point, { layers: ['stations'] })[0];
+    if (st) { selected = { kind: 'station', id: st.properties.id }; refreshInfo(); return; }
+    const f = map.queryRenderedFeatures(e.point, { layers: ['towns', 'dots'] })[0];
+    if (f) { selected = { kind: 'town', id: f.properties.id ?? f.properties.t }; refreshInfo(); }
+  }
+});
+map.on('dblclick', (e) => { if (tool === 'track') { e.preventDefault(); finishDraft(); } });
+
+function setTool(t) {
+  tool = t;
+  cancelDraft();
+  armedDelete = null;
+  document.querySelectorAll('.tools button').forEach((b) => b.classList.toggle('on', b.dataset.tool === t));
+  $('map').classList.toggle('cursor-draw', t === 'track' || t === 'station' || t === 'delete');
+  map.getSource('snap')?.setData(EMPTY);
+  refreshOptions();
+}
+document.querySelectorAll('.tools button').forEach((b) => b.addEventListener('click', () => setTool(b.dataset.tool)));
+document.querySelectorAll('.seg').forEach((g) => g.addEventListener('click', (e) => {
+  const b = e.target.closest('button');
+  if (!b || b.disabled) return;
+  const key = g.dataset.opt;
+  opt[key] = key === 'tracks' ? Number(b.dataset.v) : b.dataset.v;
+  if (key === 'type' && opt.type === 'shinkansen') opt.tracks = 2;
+  refreshOptions();
+}));
+$('buildBtn').addEventListener('click', startConstruction);
+$('clearPlanBtn').addEventListener('click', clearPlan);
+$('newGameBtn').addEventListener('click', () => {
+  if ($('newGameBtn').dataset.armed) {
+    for (const m of [...labelMarkers.stations.values()]) m.remove();
+    labelMarkers.stations.clear();
+    state = newState(); netVer = -1; dotCache.clear(); selected = null;
+    $('info').innerHTML = '<p class="muted">町や駅をクリックすると、ここに詳しい情報が出ます。</p>';
+    delete $('newGameBtn').dataset.armed; $('newGameBtn').textContent = '最初からやり直す';
+    computeNow(); refreshAll(); save();
+  } else {
+    $('newGameBtn').dataset.armed = '1';
+    $('newGameBtn').textContent = 'もう一度押すと消えます';
+    setTimeout(() => { delete $('newGameBtn').dataset.armed; $('newGameBtn').textContent = '最初からやり直す'; }, 3000);
+  }
+});
+document.querySelectorAll('#speed button').forEach((b) => b.addEventListener('click', () => setSpeed(Number(b.dataset.speed))));
+function setSpeed(s) {
+  speed = s;
+  document.querySelectorAll('#speed button').forEach((b) => b.classList.toggle('on', Number(b.dataset.speed) === s));
+}
+
+window.addEventListener('keydown', (e) => {
+  if (e.target.closest('input, textarea')) return;
+  if (e.key === '1') setTool('track');
+  else if (e.key === '2') setTool('station');
+  else if (e.key === '3') setTool('delete');
+  else if (e.key === 'Escape') { if (draft.length) cancelDraft(); else setTool('view'); }
+  else if (e.key === 'Enter' && tool === 'track') finishDraft();
+  else if (e.key === 'Backspace' && tool === 'track' && draft.length) { draft.pop(); refreshDraft(); e.preventDefault(); }
+  else if (e.key === 'c' || e.key === 'C') startConstruction();
+  else if (e.key === ' ') { setSpeed(speed ? 0 : 1); e.preventDefault(); }
+});
+
+// ---------- 時間の進行 ----------
+const MONTH_MS = 1500;
+let acc = 0, lastT = performance.now();
+let lastYear = yearOf(state);
+function computeNow() {
+  const f = computeFlows(state, getNet());
+  state.last = { ...state.last, revenue: f.revenue, trips: f.trips, rail: f.rail, walk: f.walk, road: f.road };
+}
+function tickMonth() {
+  const events = stepMonth(state, getNet);
+  events.forEach(log);
+  const y = yearOf(state);
+  if (y !== lastYear) {
+    for (const [k, uy] of Object.entries(UNLOCK)) {
+      if (y === uy) log(`${y}年：${{ elevated: '高架線', underground: '地下鉄', shinkansen: '新幹線' }[k]}がつくれるようになりました`);
+    }
+    lastYear = y;
+    refreshDots(); refreshTowns(); save();
+  }
+  if (events.length) { refreshTracks(); refreshStations(); refreshDots(); }
+  refreshTop(); refreshPlan(); refreshInfo(); refreshOptions();
+}
+
+// 列車の動き（見た目だけ）
+function animate(now) {
+  const dt = Math.min(200, now - lastT); lastT = now;
+  if (speed) {
+    acc += dt * speed;
+    while (acc >= MONTH_MS) { acc -= MONTH_MS; tickMonth(); }
+  }
+  const src = map.getSource('trains');
+  if (src) {
+    const feats = [];
+    const tt = now / 1000;
+    for (const s of state.segments) {
+      if (s.status !== 'active') continue;
+      if (!state.stations.some((st) => st.seg === s.id)) continue;
+      const count = Math.max(1, Math.round(s.lengthKm / 12));
+      const period = Math.max(8, s.lengthKm / s.speed * 60 * 0.5); // 秒
+      for (let k = 0; k < count; k++) {
+        let ph = ((tt / period) + k / count) % 2;
+        if (ph > 1) ph = 2 - ph;
+        const i = Math.min(s.path.length - 1, Math.floor(ph * (s.path.length - 1)));
+        feats.push({ type: 'Feature', properties: { type: s.opt.type }, geometry: { type: 'Point', coordinates: s.path[i] } });
+      }
+    }
+    src.setData(fc(feats));
+  }
+  requestAnimationFrame(animate);
+}
+
+computeNow();
+refreshTop(); refreshOptions(); refreshPlan();
+window.addEventListener('beforeunload', save);

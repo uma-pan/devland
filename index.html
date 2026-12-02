@@ -1,0 +1,82 @@
+<!doctype html>
+<html lang="ja">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>devland（試作）</title>
+  <link rel="stylesheet" href="https://unpkg.com/maplibre-gl@4.7.1/dist/maplibre-gl.css">
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <header id="top">
+    <div class="date" id="date">1872年 1月</div>
+    <div class="money"><span id="money">0円</span><small id="income"></small></div>
+    <div class="share" id="share" title="関東全体の移動手段の割合">
+      <div class="bar"><i class="walk"></i><i class="road"></i><i class="rail"></i></div>
+      <div class="legend"><span class="walk">徒歩</span><span class="road">道路</span><span class="rail">鉄道</span></div>
+    </div>
+    <div class="pop" id="pop"></div>
+    <div class="speed" id="speed">
+      <button data-speed="0" title="一時停止（Space）">❚❚</button>
+      <button data-speed="1" class="on">▶</button>
+      <button data-speed="4">▶▶</button>
+      <button data-speed="16">16倍</button>
+    </div>
+  </header>
+
+  <aside id="side">
+    <section class="tools">
+      <button data-tool="view" class="on">見る<kbd>Esc</kbd></button>
+      <button data-tool="track">線路<kbd>1</kbd></button>
+      <button data-tool="station">駅<kbd>2</kbd></button>
+      <button data-tool="delete">撤去<kbd>3</kbd></button>
+    </section>
+
+    <section class="opts" id="trackOpts">
+      <div class="row"><label>種別</label>
+        <div class="seg" data-opt="type">
+          <button data-v="conv" class="on">在来線</button>
+          <button data-v="shinkansen">新幹線</button>
+        </div>
+      </div>
+      <div class="row"><label>高さ</label>
+        <div class="seg" data-opt="height">
+          <button data-v="ground" class="on">地上</button>
+          <button data-v="elevated">高架</button>
+          <button data-v="underground">地下</button>
+        </div>
+      </div>
+      <div class="row"><label>本数</label>
+        <div class="seg" data-opt="tracks">
+          <button data-v="1" class="on">単線</button>
+          <button data-v="2">複線</button>
+        </div>
+      </div>
+      <p class="hint" id="toolHint"></p>
+    </section>
+
+    <section class="plan">
+      <div class="row"><span>計画の費用</span><b id="planCost">0円</b></div>
+      <button id="buildBtn" disabled>計画を着工<kbd>C</kbd></button>
+      <button id="clearPlanBtn" class="ghost" disabled>計画を消す</button>
+    </section>
+
+    <section class="info" id="info">
+      <p class="muted">町や駅をクリックすると、ここに詳しい情報が出ます。</p>
+    </section>
+
+    <section class="foot">
+      <button id="newGameBtn" class="ghost">最初からやり直す</button>
+      <p class="muted small">地図・標高：国土地理院。町の人口は試作用の推定値です。</p>
+    </section>
+  </aside>
+
+  <main id="map"></main>
+  <div id="tip" hidden></div>
+  <div id="log"></div>
+  <div id="loading">地形を読み込んでいます…</div>
+
+  <script src="https://unpkg.com/maplibre-gl@4.7.1/dist/maplibre-gl.js"></script>
+  <script type="module" src="js/main.js"></script>
+</body>
+</html>
