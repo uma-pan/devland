@@ -2,7 +2,7 @@
 const Z = 10;
 const URL = (x, y) => `https://cyberjapandata.gsi.go.jp/xyz/dem_png/${Z}/${x}/${y}.png`;
 
-import { isMeijiWater } from './basemap.js';
+import { isMeijiWater, isReclaimed, pixelLonLat } from './basemap.js';
 
 const tiles = new Map(); // "x/y" -> Float32Array(256*256) | null（読み込み失敗）
 let ready = false;
@@ -45,7 +45,13 @@ export async function loadTerrain(region, onProgress) {
             const c2 = new OffscreenCanvas(256, 256).getContext('2d');
             c2.drawImage(b2, 0, 0);
             const w = c2.getImageData(0, 0, 256, 256).data;
-            for (let i = 0; i < h.length; i++) if (isMeijiWater(w[i * 4], w[i * 4 + 1], w[i * 4 + 2], w[i * 4 + 3])) h[i] = NaN;
+            for (let i = 0; i < h.length; i++) {
+              if (isMeijiWater(w[i * 4], w[i * 4 + 1], w[i * 4 + 2], w[i * 4 + 3])) h[i] = NaN;
+              else if (w[i * 4 + 3] < 20) {
+                const [lon, lat] = pixelLonLat(Z, x, y, i % 256 + 0.5, Math.floor(i / 256) + 0.5);
+                if (isReclaimed(lon, lat, h[i])) h[i] = NaN;
+              }
+            }
           }
         } catch (e) { /* 低湿地タイルが無い所はそのまま */ }
         tiles.set(`${x}/${y}`, h);

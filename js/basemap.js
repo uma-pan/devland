@@ -28,6 +28,27 @@ export function isMeijiWater(r, g, b, a) {
   return (Math.abs(r - 147) < 8 && Math.abs(g - 200) < 8 && b > 240) || (Math.abs(r - 209) < 8 && Math.abs(g - 234) < 8 && b > 245);
 }
 
+// 明治期の低湿地タイルは沖合の埋立地（台場・有明・羽田沖・京葉の埋立地など）を覆っていない。
+// 東京湾岸の決まった範囲で、低湿地タイルに何も描かれておらず、低い土地は埋立地とみなす
+const BAY_BOXES = [
+  [139.755, 35.595, 139.875, 35.648], // 芝浦・台場・有明・豊洲・夢の島
+  [139.735, 35.525, 139.810, 35.598], // 品川沖・大井・羽田
+  [139.640, 35.440, 139.790, 35.525], // 川崎・横浜の臨海部
+  [139.865, 35.600, 139.950, 35.650], // 浦安・葛西沖
+  [139.940, 35.540, 140.110, 35.660], // 船橋〜千葉の臨海部
+];
+export function isReclaimed(lon, lat, h) {
+  if (!(h < 8)) return false;
+  for (const [w, s, e, n] of BAY_BOXES) if (lon >= w && lon <= e && lat >= s && lat <= n) return true;
+  return false;
+}
+export function pixelLonLat(z, x, y, px, py) {
+  const n = 1 << z;
+  const lon = (x + px / 256) / n * 360 - 180;
+  const yy = Math.PI * (1 - 2 * (y + py / 256) / n);
+  return [lon, Math.atan(Math.sinh(yy)) * 180 / Math.PI];
+}
+
 async function tileImage(url, signal) {
   const res = await fetch(url, { signal });
   if (!res.ok) return null;
@@ -53,8 +74,12 @@ async function meijiWaterMask(z, x, y, signal) {
   const d = ctx.getImageData(0, 0, 256, 256).data;
   const m = new Uint8Array(256 * 256);
   let any = false;
-  for (let i = 0; i < m.length; i++) if (isMeijiWater(d[i * 4], d[i * 4 + 1], d[i * 4 + 2], d[i * 4 + 3])) { m[i] = 1; any = true; }
-  return any ? m : null;
+  // 1 = 明治の水部、2 = 何も描かれていない所
+  for (let i = 0; i < m.length; i++) {
+    if (isMeijiWater(d[i * 4], d[i * 4 + 1], d[i * 4 + 2], d[i * 4 + 3])) { m[i] = 1; any = true; }
+    else if (d[i * 4 + 3] < 20) m[i] = 2;
+  }
+  return m;
 }
 
 export function registerBasemap(maplibregl) {
@@ -80,9 +105,15 @@ export function registerBasemap(maplibregl) {
     const H = new Float32Array(256 * 256).fill(NaN);
     if (d) {
       for (let i = 0; i < H.length; i++) {
-        if (water && water[i]) continue;
+        if (water && water[i] === 1) continue;
         const v = d[i * 4] * 65536 + d[i * 4 + 1] * 256 + d[i * 4 + 2];
-        if (v !== 8388608) H[i] = (v < 8388608 ? v : v - 16777216) * 0.01;
+        if (v === 8388608) continue;
+        const h = (v < 8388608 ? v : v - 16777216) * 0.01;
+        if ((!water || water[i] === 2) && +z >= 9) {
+          const [lon, lat] = pixelLonLat(+z, +x, +y, i % 256 + 0.5, Math.floor(i / 256) + 0.5);
+          if (isReclaimed(lon, lat, h)) continue;
+        }
+        H[i] = h;
       }
     }
     // 陰影も標高から自前で付ける（地理院の陰影起伏図だと埋立地の起伏が出てしまうため）
