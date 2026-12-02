@@ -1,0 +1,72 @@
+// 時代に左右されない下地の地図。標高タイルから陸と海、高さの色分けを自前で描く。
+// 道路や建物は描かないので、明治から始めても現代の街並みが出てこない。
+const STOPS = [
+  [0, [241, 239, 230]],
+  [20, [234, 236, 222]],
+  [100, [223, 228, 210]],
+  [400, [214, 216, 200]],
+  [1000, [204, 202, 192]],
+  [2000, [196, 190, 186]],
+];
+const SEA = [214, 220, 239];
+
+function color(h) {
+  if (h <= STOPS[0][0]) return STOPS[0][1];
+  for (let i = 1; i < STOPS.length; i++) {
+    if (h <= STOPS[i][0]) {
+      const [h0, c0] = STOPS[i - 1], [h1, c1] = STOPS[i];
+      const w = (h - h0) / (h1 - h0);
+      return [0, 1, 2].map((k) => c0[k] + (c1[k] - c0[k]) * w);
+    }
+  }
+  return STOPS[STOPS.length - 1][1];
+}
+
+export function registerBasemap(maplibregl) {
+  maplibregl.addProtocol('relief', async (params, abort) => {
+    const [, z, x, y] = params.url.match(/relief:\/\/(\d+)\/(\d+)\/(\d+)/);
+    const cv = new OffscreenCanvas(256, 256);
+    const ctx = cv.getContext('2d');
+    const out = ctx.createImageData(256, 256);
+    let d = null;
+    try {
+      const res = await fetch(`https://cyberjapandata.gsi.go.jp/xyz/dem_png/${z}/${x}/${y}.png`, { signal: abort.signal });
+      if (res.ok) {
+        const bmp = await createImageBitmap(await res.blob());
+        const c2 = new OffscreenCanvas(256, 256).getContext('2d');
+        c2.drawImage(bmp, 0, 0);
+        d = c2.getImageData(0, 0, 256, 256).data;
+      }
+    } catch (e) {
+      if (abort.signal.aborted) throw e;
+    }
+    for (let i = 0; i < 256 * 256; i++) {
+      let c = SEA;
+      if (d) {
+        const v = d[i * 4] * 65536 + d[i * 4 + 1] * 256 + d[i * 4 + 2];
+        if (v !== 8388608) c = color((v < 8388608 ? v : v - 16777216) * 0.01);
+      }
+      out.data[i * 4] = c[0]; out.data[i * 4 + 1] = c[1]; out.data[i * 4 + 2] = c[2]; out.data[i * 4 + 3] = 255;
+    }
+    ctx.putImageData(out, 0, 0);
+    const blob = await cv.convertToBlob({ type: 'image/png' });
+    return { data: await blob.arrayBuffer() };
+  });
+}
+
+export const BASE_SOURCES = {
+  relief: { type: 'raster', tiles: ['relief://{z}/{x}/{y}'], tileSize: 256, minzoom: 5, maxzoom: 14,
+    attribution: '<a href="https://maps.gsi.go.jp/development/ichiran.html" target="_blank">地理院タイル（標高タイル・陰影起伏図・ベクトルタイル）を加工して作成</a>' },
+  hill: { type: 'raster', tiles: ['https://cyberjapandata.gsi.go.jp/xyz/hillshademap/{z}/{x}/{y}.png'], tileSize: 256, minzoom: 2, maxzoom: 16 },
+  gsivt: { type: 'vector', tiles: ['https://cyberjapandata.gsi.go.jp/xyz/optimal_bvmap-v1/{z}/{x}/{y}.pbf'], minzoom: 4, maxzoom: 16 },
+};
+
+export const BASE_LAYERS = [
+  { id: 'relief', type: 'raster', source: 'relief' },
+  { id: 'hill', type: 'raster', source: 'hill', paint: { 'raster-opacity': 0.32 } },
+  // 川と湖だけを描く（道路・建物・地名は描かない）
+  { id: 'water-area', type: 'fill', source: 'gsivt', 'source-layer': 'WA', paint: { 'fill-color': 'rgb(214,220,239)' } },
+  { id: 'river', type: 'line', source: 'gsivt', 'source-layer': 'RvrCL', paint: {
+    'line-color': 'rgb(170,184,226)', 'line-width': ['interpolate', ['linear'], ['zoom'], 8, 0.4, 12, 1, 16, 2.5],
+  } },
+];

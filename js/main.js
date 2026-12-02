@@ -1,4 +1,5 @@
 import { REGION } from './data/towns.js';
+import { registerBasemap, BASE_SOURCES, BASE_LAYERS } from './basemap.js';
 import { distKm, rng, smoothPath } from './geo.js';
 import { loadTerrain, elevation, isSea, terrainReady } from './terrain.js';
 import { evaluateTrack, stationCost, isUnlocked, UNLOCK, era } from './rules.js';
@@ -54,25 +55,20 @@ function log(msg) {
 }
 
 // ---------- 地図 ----------
+registerBasemap(maplibregl);
 const map = new maplibregl.Map({
   container: 'map',
   style: {
     version: 8,
-    sources: {
-      pale: { type: 'raster', tiles: ['https://cyberjapandata.gsi.go.jp/xyz/pale/{z}/{x}/{y}.png'], tileSize: 256, maxzoom: 18,
-        attribution: '<a href="https://maps.gsi.go.jp/development/ichiran.html" target="_blank">国土地理院</a>' },
-      hill: { type: 'raster', tiles: ['https://cyberjapandata.gsi.go.jp/xyz/hillshademap/{z}/{x}/{y}.png'], tileSize: 256, minzoom: 2, maxzoom: 16 },
-    },
-    layers: [
-      { id: 'pale', type: 'raster', source: 'pale', paint: { 'raster-saturation': -0.35 } },
-      { id: 'hill', type: 'raster', source: 'hill', paint: { 'raster-opacity': 0.16 } },
-    ],
+    sources: BASE_SOURCES,
+    layers: BASE_LAYERS,
   },
   center: [139.72, 35.66], zoom: 9.2, minZoom: 7.5, maxZoom: 17,
   maxBounds: [[REGION.west - 0.6, REGION.south - 0.4], [REGION.east + 0.6, REGION.north + 0.4]],
   doubleClickZoom: false,
   attributionControl: { compact: true },
 });
+window.__map = map; // 調べもの用
 map.addControl(new maplibregl.NavigationControl({ showCompass: false }), 'bottom-right');
 
 const EMPTY = { type: 'FeatureCollection', features: [] };
