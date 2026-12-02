@@ -96,10 +96,12 @@ map.on('load', () => {
     'line-color': '#ffffff', 'line-width': ['interpolate', ['linear'], ['zoom'], 8, 4, 14, 9],
     'line-opacity': ['match', ['get', 'status'], 'active', 1, 0.7],
   } });
-  map.addLayer({ id: 'tracks', type: 'line', source: 'tracks', layout: { 'line-cap': 'round', 'line-join': 'round' }, paint: {
-    'line-color': ['case', ['==', ['get', 'status'], 'plan'], '#5b6cff', ['==', ['get', 'status'], 'building'], '#9a93ad', ['==', ['get', 'type'], 'shinkansen'], '#ff5c39', '#2a2540'],
-    'line-width': ['interpolate', ['linear'], ['zoom'], 8, ['case', ['==', ['get', 'tracks'], 2], 2.6, 1.8], 14, ['case', ['==', ['get', 'tracks'], 2], 6, 4]],
-    'line-dasharray': ['case', ['==', ['get', 'status'], 'active'], ['literal', [1, 0]], ['literal', [2, 1.5]]],
+  const trackWidth = ['interpolate', ['linear'], ['zoom'], 8, ['case', ['==', ['get', 'tracks'], 2], 2.6, 1.8], 14, ['case', ['==', ['get', 'tracks'], 2], 6, 4]];
+  map.addLayer({ id: 'tracks', type: 'line', source: 'tracks', filter: ['==', ['get', 'status'], 'active'], layout: { 'line-cap': 'round', 'line-join': 'round' }, paint: {
+    'line-color': ['case', ['==', ['get', 'type'], 'shinkansen'], '#ff5c39', '#2a2540'], 'line-width': trackWidth,
+  } });
+  map.addLayer({ id: 'tracks-plan', type: 'line', source: 'tracks', filter: ['!=', ['get', 'status'], 'active'], layout: { 'line-join': 'round' }, paint: {
+    'line-color': ['case', ['==', ['get', 'status'], 'plan'], '#5b6cff', '#9a93ad'], 'line-width': trackWidth, 'line-dasharray': [2, 1.5],
   } });
   map.addLayer({ id: 'tracks-under', type: 'line', source: 'tracks', filter: ['==', ['get', 'height'], 'underground'], paint: {
     'line-color': '#ffffff', 'line-width': ['interpolate', ['linear'], ['zoom'], 8, 0.6, 14, 1.6], 'line-dasharray': [1, 1.5],
