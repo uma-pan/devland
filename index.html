@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>devland（試作）</title>
+  <title>devland</title>
   <link rel="stylesheet" href="https://unpkg.com/maplibre-gl@4.7.1/dist/maplibre-gl.css">
   <link rel="stylesheet" href="style.css">
 </head>
@@ -11,9 +11,10 @@
   <header id="top">
     <div class="date" id="date">2026年 1月</div>
     <div class="money"><span id="money">0円</span><small id="income"></small></div>
-    <div class="rci" title="需要（上に伸びるほど、その用途の区画に建物が建ちやすい）">
+    <div class="rci" title="用途別需要（上に伸びるほど成長しやすい）">
       <div data-z="R"><span><i></i></span><b>住</b></div>
       <div data-z="C"><span><i></i></span><b>商</b></div>
+      <div data-z="O"><span><i></i></span><b>業</b></div>
       <div data-z="I"><span><i></i></span><b>工</b></div>
       <div data-z="A"><span><i></i></span><b>農</b></div>
     </div>
@@ -31,22 +32,22 @@
       <button data-tool="view" class="on">見る<kbd>Esc</kbd></button>
       <button data-tool="road">道路<kbd>1</kbd></button>
       <button data-tool="rail">鉄道<kbd>2</kbd></button>
-      <button data-tool="station">駅<kbd>3</kbd></button>
-      <button data-tool="zone">区画<kbd>4</kbd></button>
-      <button data-tool="build">建物<kbd>5</kbd></button>
-      <button data-tool="port">港<kbd>6</kbd></button>
-      <button data-tool="remove">撤去<kbd>7</kbd></button>
+      <button data-tool="facility">駅・IC<kbd>3</kbd></button>
+      <button data-tool="hub">港・空港<kbd>4</kbd></button>
+      <button data-tool="zone">ゾーニング<kbd>5</kbd></button>
+      <button data-tool="remove">撤去<kbd>6</kbd></button>
     </section>
 
     <section class="opts">
       <div id="roadOpts" hidden>
         <div class="seg" data-opt="road">
-          <button data-v="road">道</button><button data-v="paved">舗装道路</button><button data-v="highway">高速道路</button>
+          <button data-v="arterial">主要幹線</button><button data-v="highway">高速道路</button>
         </div>
         <div class="row"><label>曲線</label>
           <div class="seg" data-opt="curve"><button data-v="smooth">なめらか</button><button data-v="straight">直線</button></div>
         </div>
       </div>
+
       <div id="railOpts" hidden>
         <div class="seg" data-opt="rail">
           <button data-v="rail">鉄道</button><button data-v="shinkansen">新幹線</button>
@@ -55,19 +56,36 @@
           <div class="seg" data-opt="curve"><button data-v="smooth">なめらか</button><button data-v="straight">直線</button></div>
         </div>
       </div>
+
+      <div id="facilityOpts" hidden>
+        <div class="seg" data-opt="facility">
+          <button data-v="station">鉄道駅</button><button data-v="shinkansen_station">新幹線駅</button><button data-v="ic">高速IC</button>
+        </div>
+      </div>
+
+      <div id="hubOpts" hidden>
+        <div class="seg" data-opt="hub">
+          <button data-v="port">港湾</button><button data-v="airport">空港</button>
+        </div>
+      </div>
+
       <div id="zoneOpts" hidden>
         <div class="seg zones" data-opt="zone">
-          <button data-v="R" class="z-R">住宅</button><button data-v="C" class="z-C">商業</button><button data-v="I" class="z-I">工業</button><button data-v="A" class="z-A">農地</button><button data-v="X">解除</button>
+          <button data-v="R_LOW" class="z-R">低住</button>
+          <button data-v="R_HIGH" class="z-R">高住</button>
+          <button data-v="C_LOW" class="z-C">低商</button>
+          <button data-v="C_HIGH" class="z-C">高商</button>
+          <button data-v="O_HIGH" class="z-O">業務</button>
+          <button data-v="I_LIGHT" class="z-I">軽工</button>
+          <button data-v="I_HEAVY" class="z-I">重工</button>
+          <button data-v="A" class="z-A">農林</button>
+          <button data-v="X">解除</button>
         </div>
         <div class="row"><label>筆</label>
           <div class="seg" data-opt="brush"><button data-v="s">小</button><button data-v="m">中</button><button data-v="l">大</button></div>
         </div>
       </div>
-      <div id="buildOpts" hidden>
-        <div class="seg svcs" data-opt="build">
-          <button data-v="park">公園</button><button data-v="school">学校</button><button data-v="office">役場</button><button data-v="hospital">病院</button><button data-v="power">発電所</button>
-        </div>
-      </div>
+
       <p class="hint" id="toolHint"></p>
       <div class="undo"><button id="undoBtn" title="元に戻す（Ctrl+Z）" disabled>↶ 元に戻す</button><button id="redoBtn" title="やり直す（Ctrl+Y）" disabled>↷ やり直す</button></div>
     </section>

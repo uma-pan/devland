@@ -92,8 +92,8 @@ export const TRANSFER_RULES = [
   { kindsA: ['airport'],            kindsB: ['station', 'shinkansen_station', 'ic', 'junction'], maxKm: 1.5, timeMin: 12 },
 ];
 
-// 白紙スタート用の初期資金（最初のゲートウェイから骨格と街を立ち上げるための暫定値）
-export const START_MONEY = 300000;
+// 白紙スタート用の初期資金（5,000億円：現代の広域インフラを自由に計画できる水準）
+export const START_MONEY = 5e11;
 
 // 暫定シミュレーション固定値（Phase 2 の空間経済モデル導入まで使用）
 export const MAX_LEVEL = 5;

@@ -1,0 +1,664 @@
+// 現代インフラ敷設・駅/IC/港/空港配置・250mメッシュゾーニング・撤去・Undo/Redo
+import { distKm, arcThenStraight, headingAt, toXY, toLL } from '../geo.js';
+import { elevation, sampleTerrain, ensureAround, ensurePath } from '../terrain.js';
+import { INFRA_EDGES, INFRA_NODES, MESH_ZONES } from '../config/constants.js';
+import { evaluateInfraEdge } from '../model/cost.js';
+import { edgeKindsCompatible } from '../model/graph.js';
+import { parseCellKey } from '../model/grid.js';
+
+const EMPTY = { type: 'FeatureCollection', features: [] };
+const fc = (features) => ({ type: 'FeatureCollection', features });
+const BRUSH_KM = { s: 0.25, m: 0.6, l: 1.2 };
+
+function brushCircle(ll, rKm) {
+  const pts = [];
+  const cosLat = Math.max(0.2, Math.cos(ll[1] * Math.PI / 180));
+  for (let k = 0; k <= 32; k++) {
+    const a = (k / 32) * 2 * Math.PI;
+    pts.push([ll[0] + (rKm * Math.cos(a)) / (111.32 * cosLat), ll[1] + (rKm * Math.sin(a)) / 110.574]);
+  }
+  return fc([{ type: 'Feature', properties: {}, geometry: { type: 'Polygon', coordinates: [pts] } }]);
+}
+
+function findCoast(ll, kmPerPx) {
+  const maxKm = Math.max(1.5, kmPerPx * 25);
+  const step = Math.max(0.1, maxKm / 15);
+  const cosLat = Math.max(0.2, Math.cos(ll[1] * Math.PI / 180));
+  const seaAt = (p) => { const h = elevation(p[0], p[1]); return h !== undefined && Number.isNaN(h); };
+  const off = (p, dx, dy) => [p[0] + dx / (111.32 * cosLat), p[1] + dy / 110.574];
+  let best = null;
+  for (let dx = -maxKm; dx <= maxKm; dx += step) {
+    for (let dy = -maxKm; dy <= maxKm; dy += step) {
+      const d = Math.hypot(dx, dy);
+      if (d > maxKm || (best && d >= best.d)) continue;
+      const p = off(ll, dx, dy);
+      const h = elevation(p[0], p[1]);
+      if (h === undefined || Number.isNaN(h)) continue;
+      const r = Math.max(0.15, step);
+      if ([[r, 0], [-r, 0], [0, r], [0, -r]].some(([a, b]) => seaAt(off(p, a, b)))) best = { d, p };
+    }
+  }
+  return best ? best.p : null;
+}
+
+export function createToolController({
+  map,
+  maplibregl,
+  getGame,
+  formatYen,
+  log,
+  onInspect,
+  onChanged,
+  onUIUpdate,
+}) {
+  let tool = 'view';
+  const opt = {
+    road: 'arterial',
+    rail: 'rail',
+    facility: 'station',
+    hub: 'port',
+    zone: 'R_LOW',
+    brush: 'm',
+    curve: 'smooth',
+  };
+
+  let history = [];
+  let future = [];
+  let chain = null;
+  let preview = null;
+  let shiftHeld = false;
+  let lastMouse = null;
+  let committing = false;
+  let painting = null;
+  let paintTimer = null;
+
+  const speedTag = (() => {
+    const el = document.createElement('div');
+    el.className = 'speedtag';
+    return new maplibregl.Marker({ element: el });
+  })();
+
+  const kmPerPx = (lat) => (40075 * Math.cos(lat * Math.PI / 180)) / (512 * Math.pow(2, map.getZoom()));
+  const curEdgeKind = () => (tool === 'rail' ? opt.rail : opt.road);
+  const tipEl = () => document.getElementById('tip');
+  const mapEl = () => document.getElementById('map');
+
+  // ---------- Undo / Redo ----------
+  function doAction(a) {
+    if (!a.already) a.do();
+    history.push(a);
+    if (history.length > 100) history.shift();
+    future = [];
+    onUIUpdate();
+  }
+
+  function undo() {
+    const a = history.pop();
+    if (!a) return;
+    a.undo();
+    future.push(a);
+    if (chain) endChain();
+    onChanged({ mesh: true, graph: true, top: true, info: true });
+    onUIUpdate();
+  }
+
+  function redo() {
+    const game = getGame();
+    const a = future.pop();
+    if (!a || !game) return;
+    if ((a.cost || 0) > game.money) {
+      log('資金が不足しているためやり直せません');
+      future.push(a);
+      return;
+    }
+    a.do();
+    history.push(a);
+    onChanged({ mesh: true, graph: true, top: true, info: true });
+    onUIUpdate();
+  }
+
+  function clearHistory() {
+    history = [];
+    future = [];
+    endChain();
+    onUIUpdate();
+  }
+
+  // グラフ変更をスナップショットで完全可逆にするラッパー
+  function commitGraphAction(mutateFn, cost = 0) {
+    const game = getGame();
+    const g = game.world.graph;
+    const before = g.serialize();
+    const result = mutateFn(g);
+    if (!result) return null;
+    const after = g.serialize();
+    game.money -= cost;
+    doAction({
+      already: true,
+      cost,
+      do: () => {
+        game.world.graph.deserialize(after);
+        game.money -= cost;
+      },
+      undo: () => {
+        game.world.graph.deserialize(before);
+        game.money += cost;
+      },
+    });
+    return result;
+  }
+
+  // ---------- スナップ・命名 ----------
+  function snapEdgeOrNode(lngLat, edgeKind, px = 14) {
+    const g = getGame()?.world?.graph;
+    if (!g) return null;
+    const ll = [lngLat.lng, lngLat.lat];
+    const rKm = kmPerPx(lngLat.lat) * px;
+    const mode = INFRA_EDGES[edgeKind].mode;
+
+    const nHit = g.findNearestNode(ll, rKm, (n) => {
+      if (n.mode !== mode) return false;
+      const inc = g.edgesOf(n.id);
+      return !inc.length || inc.some((e) => edgeKindsCompatible(e.kind, edgeKind));
+    });
+    if (nHit) {
+      const inc = g.edgesOf(nHit.node.id).find((e) => edgeKindsCompatible(e.kind, edgeKind));
+      let heading = null;
+      if (inc) {
+        heading = inc.from === nHit.node.id ? headingAt(inc.path, 0) : headingAt(inc.path, inc.path.length - 1);
+      }
+      return { ll: nHit.node.ll, nodeId: nHit.node.id, heading, isSnap: true };
+    }
+
+    const eHit = g.findNearestEdgePoint(ll, rKm, (e) => edgeKindsCompatible(e.kind, edgeKind));
+    if (eHit) {
+      return { ll: eHit.ll, nodeId: null, heading: headingAt(eHit.edge.path, eHit.segIdx), isSnap: true };
+    }
+    return null;
+  }
+
+  function autoFacilityName(ll, kind) {
+    const g = getGame().world.graph;
+    const used = new Set([...g.nodes.values()].map((n) => n.name).filter(Boolean));
+    const hubs = [...g.nodes.values()].filter((n) => n.kind === 'port' || n.kind === 'airport');
+    let bestHub = null;
+    let bestD = Infinity;
+    for (const h of hubs) {
+      const d = distKm(ll, h.ll);
+      if (d < bestD) { bestD = d; bestHub = h; }
+    }
+    const suffix =
+      kind === 'station' ? '駅' :
+      kind === 'shinkansen_station' ? '新幹線駅' :
+      kind === 'ic' ? 'IC' :
+      kind === 'port' ? '港' :
+      kind === 'airport' ? '空港' : '';
+
+    let base;
+    if (bestHub && bestD < 15 && kind !== 'port' && kind !== 'airport') {
+      const root = bestHub.name.replace(/(港|空港)$/, '');
+      if (bestD < 4) base = `${root}${suffix}`;
+      else {
+        const a = toXY(ll), b = toXY(bestHub.ll);
+        const dx = a[0] - b[0], dy = a[1] - b[1];
+        const dir = Math.abs(dx) > Math.abs(dy) ? (dx > 0 ? '東' : '西') : (dy > 0 ? '北' : '南');
+        base = `${dir}${root}${suffix}`;
+      }
+    } else {
+      base = `新${suffix}`;
+    }
+    if (!used.has(base)) return base;
+    for (let k = 2; ; k++) {
+      const cand = `${base}${k}`;
+      if (!used.has(cand)) return cand;
+    }
+  }
+
+  // ---------- 骨格敷設（円弧＋直線） ----------
+  function startChain(lngLat) {
+    const kind = curEdgeKind();
+    const hit = snapEdgeOrNode(lngLat, kind);
+    const P = hit ? hit.ll : [lngLat.lng, lngLat.lat];
+    chain = { P, h: null, fromTrack: hit ? hit.heading : null, fromNodeId: hit ? hit.nodeId : null };
+  }
+
+  function currentHeading(T) {
+    if (chain.h) return chain.h;
+    if (!chain.fromTrack) return null;
+    const f = chain.fromTrack;
+    const a = toXY(chain.P), b = toXY(T);
+    const d = [b[0] - a[0], b[1] - a[1]];
+    return f[0] * d[0] + f[1] * d[1] >= 0 ? f : [-f[0], -f[1]];
+  }
+
+  function chainPiece(T) {
+    const R = INFRA_EDGES[curEdgeKind()].rCapKm;
+    const h = currentHeading(T);
+    if (shiftHeld) {
+      const a = toXY(chain.P), b = toXY(T);
+      if (h) {
+        const t = Math.max(0.05, (b[0] - a[0]) * h[0] + (b[1] - a[1]) * h[1]);
+        return arcThenStraight(chain.P, null, toLL([a[0] + h[0] * t, a[1] + h[1] * t]), R);
+      }
+      const L = Math.hypot(b[0] - a[0], b[1] - a[1]);
+      const ang = Math.round(Math.atan2(b[1] - a[1], b[0] - a[0]) / (Math.PI / 12)) * (Math.PI / 12);
+      return arcThenStraight(chain.P, null, toLL([a[0] + Math.cos(ang) * L, a[1] + Math.sin(ang) * L]), R);
+    }
+    if (opt.curve === 'straight') return arcThenStraight(chain.P, null, T, R);
+    return arcThenStraight(chain.P, h, T, R);
+  }
+
+  function endChain() {
+    chain = null;
+    preview = null;
+    refreshDraft();
+    const tip = tipEl();
+    if (tip) tip.hidden = true;
+  }
+
+  function refreshDraft() {
+    const src = map.getSource('draft');
+    if (!src) return;
+    if (!chain || !preview) {
+      src.setData(EMPTY);
+      speedTag.remove();
+      return;
+    }
+    const feats = [{ type: 'Feature', properties: { arc: false }, geometry: { type: 'LineString', coordinates: preview.path } }];
+    if (preview.arcPath.length >= 2 && Number.isFinite(preview.radiusKm)) {
+      feats.push({ type: 'Feature', properties: { arc: true }, geometry: { type: 'LineString', coordinates: preview.arcPath } });
+      speedTag.getElement().textContent = `${Math.round(preview.ev.designSpeedKmh)} km/h`;
+      speedTag.setLngLat(preview.arcPath[Math.floor(preview.arcPath.length / 2)]).addTo(map);
+    } else {
+      speedTag.remove();
+    }
+    src.setData(fc(feats));
+  }
+
+  function showTip(point) {
+    const tip = tipEl();
+    const game = getGame();
+    if (!tip || !game) return;
+    if (!chain || !preview) { tip.hidden = true; return; }
+    const ev = preview.ev;
+    tip.innerHTML = `<b>${ev.lengthKm.toFixed(2)} km　${formatYen(ev.cost)}</b>　倍率 ${ev.mult.toFixed(2)}x<br>
+      最高 ${Math.round(ev.designSpeedKmh)} km/h・所要 ${ev.freeFlowTimeMin.toFixed(1)}分<br>
+      <span class="adds"><span>起伏 +${ev.adds.hill.toFixed(2)}</span><span>海上 +${ev.adds.water.toFixed(2)}</span></span>
+      ${!ev.terrainKnown ? '<br><span class="warn">地形を読み込み中</span>' : ''}${ev.cost > game.money ? '<br><span class="warn">資金が足りません</span>' : ''}`;
+    const rect = mapEl().getBoundingClientRect();
+    tip.hidden = false;
+    const w = tip.offsetWidth, hgt = tip.offsetHeight;
+    let x = rect.left + point.x + 16, y = rect.top + point.y + 16;
+    if (x + w > window.innerWidth - 8) x = rect.left + point.x - w - 16;
+    if (y + hgt > window.innerHeight - 8) y = rect.top + point.y - hgt - 16;
+    tip.style.left = `${Math.max(8, x)}px`;
+    tip.style.top = `${Math.max(8, y)}px`;
+  }
+
+  function redrawPreview() {
+    if (!chain || !lastMouse) return;
+    const g = chainPiece(lastMouse.T);
+    preview = { ...g, ev: evaluateInfraEdge(g.path, curEdgeKind()) };
+    refreshDraft();
+    showTip(lastMouse.point);
+  }
+
+  async function commitPiece(T, snapHit) {
+    if (committing) return;
+    const game = getGame();
+    if (!game) return;
+    committing = true;
+    try {
+      const kind = curEdgeKind();
+      const geom = chainPiece(T);
+      await ensurePath(geom.path, 0.3);
+      const ev = evaluateInfraEdge(geom.path, kind);
+      if (ev.lengthKm < 0.05) return;
+      if (ev.cost > game.money) {
+        log(`資金が足りません（${formatYen(ev.cost)}）`);
+        return;
+      }
+      const res = commitGraphAction(
+        (g) => g.addEdgePath(geom.path, kind, {
+          snapKm: Math.max(0.08, kmPerPx(T[1]) * 14),
+          fromNodeId: chain.fromNodeId,
+          toNodeId: snapHit?.nodeId || null,
+        }),
+        ev.cost,
+      );
+      if (!res) return;
+      if (chain) {
+        chain.P = res.toNode.ll;
+        chain.h = geom.heading;
+        chain.fromTrack = null;
+        chain.fromNodeId = res.toNode.id;
+      }
+      if (snapHit?.isSnap && !shiftHeld) endChain();
+      onChanged({ graph: true, top: true, info: true });
+    } finally {
+      committing = false;
+    }
+  }
+
+  // ---------- 駅・新幹線駅・IC 配置 ----------
+  function facilityTargetEdgeKind(kind) {
+    if (kind === 'ic') return 'highway';
+    if (kind === 'shinkansen_station') return 'shinkansen';
+    return 'rail';
+  }
+
+  function placeFacility(lngLat) {
+    const game = getGame();
+    const kind = opt.facility;
+    const def = INFRA_NODES[kind];
+    if (def.cost > game.money) {
+      log(`資金が足りません（${formatYen(def.cost)}）`);
+      return;
+    }
+    const ll = [lngLat.lng, lngLat.lat];
+    const snapKm = Math.max(0.25, kmPerPx(lngLat.lat) * 16);
+    const name = autoFacilityName(ll, kind);
+    let failReason = null;
+    const res = commitGraphAction((g) => {
+      const r = g.placeFacilityOnEdge(ll, kind, { snapKm, name });
+      if (!r.ok) { failReason = r.reason; return null; }
+      return r;
+    }, def.cost);
+
+    if (!res) {
+      const targetName = INFRA_EDGES[facilityTargetEdgeKind(kind)].name;
+      if (failReason === 'duplicate' || failReason === 'occupied') log(`近くにすでに${def.name}があります`);
+      else log(`${def.name}は${targetName}の上に配置してください`);
+      return;
+    }
+    log(`${res.node.name}を建設しました`);
+    onChanged({ graph: true, top: true, info: true });
+  }
+
+  // ---------- 港湾・空港 配置 ----------
+  async function placeHub(lngLat) {
+    const game = getGame();
+    const kind = opt.hub;
+    const def = INFRA_NODES[kind];
+    if (def.cost > game.money) {
+      log(`資金が足りません（${formatYen(def.cost)}）`);
+      return;
+    }
+    await ensureAround(lngLat.lng, lngLat.lat, 3);
+    let ll = [lngLat.lng, lngLat.lat];
+    if (kind === 'port') {
+      ll = findCoast(ll, kmPerPx(lngLat.lat));
+      if (!ll) { log('港湾は海岸沿いに配置してください'); return; }
+      if (game.world.graph.findNearestNode(ll, 3, (n) => n.kind === 'port')) {
+        log('近くにすでに港湾があります');
+        return;
+      }
+    } else if (kind === 'airport') {
+      const t = sampleTerrain(ll[0], ll[1]);
+      if (!t || t.isWater || t.buildable < 0.45) {
+        log('空港は平坦な陸地に配置してください');
+        return;
+      }
+      if (game.world.graph.findNearestNode(ll, 8, (n) => n.kind === 'airport')) {
+        log('近くにすでに空港があります');
+        return;
+      }
+    }
+    const name = autoFacilityName(ll, kind);
+    const node = commitGraphAction((g) => g.addNode({ kind, ll, name }), def.cost);
+    if (!node) return;
+    log(`${node.name}を建設しました`);
+    onChanged({ graph: true, top: true, info: true });
+  }
+
+  // ---------- 250m メッシュゾーニング ----------
+  function throttleMeshPaint() {
+    if (paintTimer) return;
+    paintTimer = setTimeout(() => {
+      paintTimer = null;
+      onChanged({ mesh: true });
+    }, 100);
+  }
+
+  function paintMeshAt(ll) {
+    const game = getGame();
+    const mesh = game.world.mesh;
+    const targetZone = opt.zone === 'X' ? null : opt.zone;
+    const coords = mesh.gridCoordsInRadius(ll, BRUSH_KM[opt.brush]);
+    for (const [gx, gy] of coords) {
+      const existing = mesh.get(gx, gy);
+      const prevZone = existing ? existing.zone : null;
+      const prevDev = existing ? existing.dev : 0;
+      if (prevZone === targetZone) continue;
+
+      const key = `${gx},${gy}`;
+      const ok = mesh.setZone(gx, gy, targetZone);
+      if (!ok) continue;
+      if (!painting.changes.has(key)) {
+        painting.changes.set(key, { gx, gy, prevZone, prevDev, nextZone: targetZone });
+      } else {
+        painting.changes.get(key).nextZone = targetZone;
+      }
+      painting.dirty = true;
+    }
+  }
+
+  // ---------- 撤去 ----------
+  function removeAt(lngLat) {
+    const game = getGame();
+    const g = game.world.graph;
+    const ll = [lngLat.lng, lngLat.lat];
+    const rKm = Math.max(0.15, kmPerPx(lngLat.lat) * 12);
+
+    const nHit = g.findNearestNode(ll, rKm, (n) => INFRA_NODES[n.kind].isFacility);
+    if (nHit) {
+      if (nHit.node.fixed) { log(`${nHit.node.name}は初期ゲートウェイのため撤去できません`); return; }
+      const name = nHit.node.name || INFRA_NODES[nHit.node.kind].name;
+      commitGraphAction((gr) => gr.removeNode(nHit.node.id), 0);
+      log(`${name}を撤去しました`);
+      onChanged({ graph: true, top: true, info: true });
+      return;
+    }
+
+    const eHit = g.findNearestEdgePoint(ll, rKm);
+    if (eHit) {
+      commitGraphAction((gr) => gr.removeEdge(eHit.edge.id), 0);
+      log(`${INFRA_EDGES[eHit.edge.kind].name}を撤去しました`);
+      onChanged({ graph: true, top: true, info: true });
+    }
+  }
+
+  // ---------- ツール切替・状態 ----------
+  function setTool(t) {
+    const game = getGame();
+    if (!game?.ready) return;
+    tool = t;
+    endChain();
+    map.getSource('snap')?.setData(EMPTY);
+    map.getSource('brush')?.setData(EMPTY);
+    mapEl()?.classList.toggle('cursor-draw', t !== 'view');
+    onUIUpdate();
+  }
+
+  function setOption(key, val) {
+    opt[key] = val;
+    if (chain) redrawPreview();
+    onUIUpdate();
+  }
+
+  // ---------- MapLibre & DOM イベント結線 ----------
+  map.on('mousedown', async (e) => {
+    const game = getGame();
+    if (!game?.ready || tool !== 'zone' || e.originalEvent.button !== 0) return;
+    map.dragPan.disable();
+    painting = { changes: new Map(), dirty: false };
+    const ll = [e.lngLat.lng, e.lngLat.lat];
+    await ensureAround(ll[0], ll[1], BRUSH_KM[opt.brush] + 0.5);
+    if (!painting) return;
+    paintMeshAt(ll);
+    onChanged({ mesh: true });
+  });
+
+  window.addEventListener('mouseup', () => {
+    if (!painting) return;
+    map.dragPan.enable();
+    const p = painting;
+    painting = null;
+    if (!p.changes.size) return;
+    const game = getGame();
+    const entries = [...p.changes.values()];
+    doAction({
+      already: true,
+      cost: 0,
+      do: () => {
+        for (const it of entries) game.world.mesh.setZone(it.gx, it.gy, it.nextZone);
+      },
+      undo: () => {
+        for (const it of entries) {
+          game.world.mesh.setZone(it.gx, it.gy, it.prevZone);
+          if (it.prevZone) {
+            const c = game.world.mesh.get(it.gx, it.gy);
+            if (c) c.dev = it.prevDev;
+          }
+        }
+      },
+    });
+    onChanged({ mesh: true, info: true });
+  });
+
+  map.on('mousemove', (e) => {
+    const game = getGame();
+    if (!game?.ready) return;
+    shiftHeld = e.originalEvent.shiftKey;
+    const ll = [e.lngLat.lng, e.lngLat.lat];
+    let snap = null;
+
+    if (tool === 'road' || tool === 'rail') {
+      const hit = snapEdgeOrNode(e.lngLat, curEdgeKind());
+      const T = hit ? hit.ll : ll;
+      if (hit) snap = hit.ll;
+      lastMouse = { T, point: e.point };
+      if (chain) {
+        const g = chainPiece(T);
+        preview = { ...g, ev: evaluateInfraEdge(g.path, curEdgeKind()) };
+        refreshDraft();
+        showTip(e.point);
+      }
+      map.getSource('brush')?.setData(EMPTY);
+    } else if (tool === 'zone') {
+      map.getSource('brush')?.setData(brushCircle(ll, BRUSH_KM[opt.brush]));
+      if (painting) {
+        paintMeshAt(ll);
+        if (painting.dirty) { painting.dirty = false; throttleMeshPaint(); }
+      }
+    } else if (tool === 'facility') {
+      const targetKind = facilityTargetEdgeKind(opt.facility);
+      const hit = game.world.graph.findNearestEdgePoint(ll, Math.max(0.25, kmPerPx(e.lngLat.lat) * 16), (ed) => ed.kind === targetKind);
+      if (hit) snap = hit.ll;
+      map.getSource('brush')?.setData(EMPTY);
+    } else {
+      map.getSource('brush')?.setData(EMPTY);
+    }
+
+    map.getSource('snap')?.setData(snap ? fc([{ type: 'Feature', properties: {}, geometry: { type: 'Point', coordinates: snap } }]) : EMPTY);
+
+    if (tool === 'view') {
+      const f = map.queryRenderedFeatures(e.point, { layers: ['infra-nodes', 'mesh-fill'] });
+      map.getCanvas().style.cursor = f.length ? 'pointer' : '';
+    }
+  });
+
+  map.on('click', (e) => {
+    const game = getGame();
+    if (!game?.ready) return;
+    shiftHeld = e.originalEvent.shiftKey;
+    const ll = [e.lngLat.lng, e.lngLat.lat];
+
+    if (tool === 'road' || tool === 'rail') {
+      const hit = snapEdgeOrNode(e.lngLat, curEdgeKind());
+      if (!chain) { startChain(e.lngLat); return; }
+      const T = hit ? hit.ll : ll;
+      if (distKm(chain.P, T) < 0.05) return;
+      commitPiece(T, hit);
+    } else if (tool === 'facility') {
+      placeFacility(e.lngLat);
+    } else if (tool === 'hub') {
+      placeHub(e.lngLat);
+    } else if (tool === 'remove') {
+      removeAt(e.lngLat);
+    } else if (tool === 'view') {
+      const nodeFeat = map.queryRenderedFeatures(e.point, { layers: ['infra-nodes'] })[0];
+      if (nodeFeat) { onInspect({ kind: 'node', id: nodeFeat.properties.id }); return; }
+      const nearNode = game.world.graph.findNearestNode(ll, Math.max(0.6, kmPerPx(ll[1]) * 16), (n) => INFRA_NODES[n.kind].isFacility);
+      if (nearNode) { onInspect({ kind: 'node', id: nearNode.node.id }); return; }
+      const cellFeat = map.queryRenderedFeatures(e.point, { layers: ['mesh-fill'] })[0];
+      if (cellFeat && !cellFeat.properties.macro) {
+        const [gx, gy] = parseCellKey(cellFeat.properties.k);
+        onInspect({ kind: 'cell', gx, gy });
+        return;
+      }
+      onInspect({ kind: 'point', ll });
+    }
+  });
+
+  map.on('dblclick', (e) => { if (chain) { e.preventDefault(); endChain(); } });
+  map.on('contextmenu', (e) => { if (chain) { e.preventDefault(); endChain(); } });
+  window.addEventListener('keyup', (e) => { if (e.key === 'Shift') { shiftHeld = false; redrawPreview(); } });
+
+  const ZONE_SHORTCUTS = {
+    r: ['R_LOW', 'R_HIGH'],
+    c: ['C_LOW', 'C_HIGH'],
+    o: ['O_HIGH'],
+    i: ['I_LIGHT', 'I_HEAVY'],
+    a: ['A'],
+    x: ['X'],
+  };
+
+  window.addEventListener('keydown', (e) => {
+    if (e.key === 'Shift' && !shiftHeld) { shiftHeld = true; redrawPreview(); }
+    if (e.target.closest('input, textarea')) return;
+    if ((e.ctrlKey || e.metaKey) && (e.key === 'z' || e.key === 'Z')) {
+      e.preventDefault();
+      if (e.shiftKey) redo(); else undo();
+      return;
+    }
+    if ((e.ctrlKey || e.metaKey) && (e.key === 'y' || e.key === 'Y')) {
+      e.preventDefault();
+      redo();
+      return;
+    }
+    if (e.ctrlKey || e.metaKey) return;
+
+    const keys = { 1: 'road', 2: 'rail', 3: 'facility', 4: 'hub', 5: 'zone', 6: 'remove' };
+    if (keys[e.key]) setTool(keys[e.key]);
+    else if (e.key === 'Escape') {
+      if (chain) endChain();
+      else if (tool !== 'view') setTool('view');
+      else onInspect(null);
+    }
+    else if (tool === 'zone' && ZONE_SHORTCUTS[e.key.toLowerCase()]) {
+      const cycle = ZONE_SHORTCUTS[e.key.toLowerCase()];
+      const idx = cycle.indexOf(opt.zone);
+      opt.zone = cycle[(idx + 1) % cycle.length];
+      onUIUpdate();
+    } else if ((tool === 'road' || tool === 'rail') && (e.key === 'q' || e.key === 'Q')) {
+      opt.curve = opt.curve === 'smooth' ? 'straight' : 'smooth';
+      onUIUpdate();
+      redrawPreview();
+    }
+  });
+
+  return {
+    getTool: () => tool,
+    getOpt: () => opt,
+    isPainting: () => !!painting,
+    canUndo: () => history.length > 0,
+    canRedo: () => future.length > 0,
+    setTool,
+    setOption,
+    undo,
+    redo,
+    clearHistory,
+    endChain,
+  };
+}
