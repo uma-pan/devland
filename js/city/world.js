@@ -112,7 +112,7 @@ function makeLots(w, road) {
       const corner = (along, out) => toLL([p[0] + d[0] * along + n[0] * out, p[1] + d[1] * along + n[1] * out]);
       const poly = [corner(-h2, a0), corner(h2, a0), corner(h2, a1), corner(-h2, a1), corner(-h2, a0)];
       const key = `${road.id}:${side}:${k}`;
-      const lot = { id: key, key, road: road.id, xy: c, c: cLL, poly, zone: null, level: 0, auto: !!road.auto, settlement: road.settlement ?? null, value: 0 };
+      const lot = { id: key, key, road: road.id, xy: c, c: cLL, poly, zone: null, level: 0, auto: false, value: 0 };
       w.lots.push(lot);
       w.lotByKey.set(key, lot);
       w.lotGrid.add(c, lot);
@@ -153,68 +153,3 @@ export function nearestRoadPoint(w, ll, rKm, filter = () => true) {
 export { segDist };
 
 export function lotCapacity(l) { return l.zone ? CAP[l.zone][l.level] : 0; }
-
-// ---- 集落の最初の形：道を格子に並べ、人口に合わせて区画を埋める ----
-export function settlementLayout(st) {
-  const n = Math.max(1, Math.min(7, Math.round(Math.sqrt(st.pop / 600))));
-  const spacing = 0.2;
-  const half = ((n - 1) * spacing) / 2 + 0.25;
-  const c = toXY([st.lon, st.lat]);
-  // 陸が一番多く入る向きを選ぶ
-  let bestAng = 0, bestLand = -1;
-  for (let a = 0; a < 90; a += 15) {
-    const r = a * Math.PI / 180;
-    let land = 0;
-    for (let i = 0; i < n; i++) for (const t of [-1, -0.5, 0, 0.5, 1]) {
-      for (const dir of [0, 1]) {
-        const off = (i - (n - 1) / 2) * spacing;
-        const ux = dir ? [Math.cos(r), Math.sin(r)] : [-Math.sin(r), Math.cos(r)];
-        const vx = dir ? [-Math.sin(r), Math.cos(r)] : [Math.cos(r), Math.sin(r)];
-        const p = toLL([c[0] + ux[0] * t * half + vx[0] * off, c[1] + ux[1] * t * half + vx[1] * off]);
-        const h = elevation(p[0], p[1]);
-        if (h !== undefined && !Number.isNaN(h) && h < 200) land++;
-      }
-    }
-    if (land > bestLand) { bestLand = land; bestAng = r; }
-  }
-  const roads = [];
-  for (const dir of [0, 1]) {
-    const ux = dir ? [Math.cos(bestAng), Math.sin(bestAng)] : [-Math.sin(bestAng), Math.cos(bestAng)];
-    const vx = dir ? [-Math.sin(bestAng), Math.cos(bestAng)] : [Math.cos(bestAng), Math.sin(bestAng)];
-    for (let i = 0; i < n; i++) {
-      const off = (i - (n - 1) / 2) * spacing;
-      // 中心から両側へ伸ばし、海に出たところで止める
-      const pts = [];
-      for (const sgn of [-1, 1]) {
-        const arm = [];
-        for (let t = 0; t <= half + 1e-9; t += 0.05) {
-          const p = toLL([c[0] + ux[0] * t * sgn + vx[0] * off, c[1] + ux[1] * t * sgn + vx[1] * off]);
-          const h = elevation(p[0], p[1]);
-          if (h === undefined || Number.isNaN(h)) break;
-          arm.push(p);
-        }
-        if (sgn < 0) pts.push(...arm.reverse()); else pts.push(...arm.slice(1));
-      }
-      if (pts.length >= 3 && pathLengthKm(pts) > 0.15) roads.push(pts);
-    }
-  }
-  return roads;
-}
-
-export function settlementFill(w, st, lots) {
-  // 中心に近い区画から、住宅・商業・農地で人口を埋める
-  const c = [st.lon, st.lat];
-  const sorted = lots.slice().sort((a, b) => distKm(a.c, c) - distKm(b.c, c));
-  const lv = st.pop >= 10000 ? 3 : st.pop >= 2500 ? 2 : 1;
-  let need = st.pop * 0.85;
-  const R = rng(st.id * 7919 + 13);
-  let i = 0;
-  for (; i < sorted.length && need > 0; i++) {
-    const l = sorted[i];
-    if (R() < 0.1) { l.zone = 'C'; l.level = Math.max(1, lv - 1); }
-    else { l.zone = 'R'; l.level = lv; need -= CAP.R[lv]; }
-  }
-  // 外側は農地
-  const farms = Math.min(sorted.length - i, Math.ceil(st.pop * 0.15 / CAP.A[1]));
-  for (let k = 0; k < farms; k++, i++) { sorted[i].zone = 'A'; sorted[i].level = 1; }
-}

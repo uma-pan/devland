@@ -1,13 +1,15 @@
 import { registerBasemap, BASE_SOURCES, BASE_LAYERS } from './basemap.js';
-import { distKm, rng, arcThenStraight, headingAt, setRefLat, toXY, toLL } from './geo.js';
+import { distKm, arcThenStraight, headingAt, setRefLat, toXY, toLL } from './geo.js';
 import { elevation, ensureAround, ensurePath, ensureTerrain } from './terrain.js';
-import { REGION, START_YEAR, SETTLEMENTS, ZONES, CAP, WAYS, R_CAP_KM, STATION_COST, PORT_COST, START_MONEY, MAX_LEVEL, SERVICES, NEEDS } from './city/data.js';
-import { newWorld, addRoad, removeRoad, makeLotsFor, rebuildIndex, lotsNear, nearestRoadPoint, settlementLayout, settlementFill } from './city/world.js';
-import { stepMonth, autoRoadPath } from './city/sim.js';
+import { getRegion, DEFAULT_REGION_ID } from './config/regions.js';
+import { START_YEAR, ZONES, CAP, WAYS, R_CAP_KM, STATION_COST, PORT_COST, START_MONEY, MAX_LEVEL, SERVICES, NEEDS } from './city/data.js';
+import { newWorld, addRoad, removeRoad, rebuildIndex, lotsNear, nearestRoadPoint } from './city/world.js';
+import { stepMonth } from './city/sim.js';
 import { evaluateWay } from './city/cost.js';
 
-setRefLat(REGION.refLat);
-const SAVE_KEY = 'devland-city-v2';
+const ACTIVE_REGION = getRegion(DEFAULT_REGION_ID);
+setRefLat(ACTIVE_REGION.refLat);
+const SAVE_KEY = 'devland-blank-v1';
 const $ = (id) => document.getElementById(id);
 
 // ---------- 書式 ----------
@@ -29,8 +31,8 @@ function log(msg) {
 
 // ---------- ゲームの状態 ----------
 let game = null;
-function newGameState() {
-  return { version: 2, monthIndex: 0, money: START_MONEY, world: newWorld(), settlements: SETTLEMENTS.map((s) => ({ ...s })), stats: null, ready: false, capital: null };
+function newGameState(region = ACTIVE_REGION) {
+  return { version: 2, regionId: region.id, monthIndex: 0, money: START_MONEY, world: newWorld(), stats: null, ready: false };
 }
 const yearOf = () => START_YEAR + Math.floor(game.monthIndex / 12);
 
@@ -41,10 +43,10 @@ function save() {
     const w = game.world;
     const round = (p) => [Math.round(p[0] * 1e5) / 1e5, Math.round(p[1] * 1e5) / 1e5];
     const data = {
-      version: 2, monthIndex: game.monthIndex, money: game.money, nextId: w.nextId, capital: game.capital,
-      roads: w.roads.map((r) => ({ id: r.id, way: r.way, path: r.path.map(round), auto: r.auto || false, settlement: r.settlement ?? null, init: r.init || false, cost: r.cost || 0 })),
+      version: 2, regionId: game.regionId, monthIndex: game.monthIndex, money: game.money, nextId: w.nextId,
+      roads: w.roads.map((r) => ({ id: r.id, way: r.way, path: r.path.map(round), cost: r.cost || 0 })),
       stations: w.stations, ports: w.ports,
-      lots: w.lots.filter((l) => l.zone || l.service).map((l) => [l.key, l.zone, l.level, l.auto ? 1 : 0, l.service || 0]),
+      lots: w.lots.filter((l) => l.zone || l.service).map((l) => [l.key, l.zone, l.level, l.service || 0]),
     };
     localStorage.setItem(SAVE_KEY, JSON.stringify(data));
   } catch (e) { /* 保存できない環境 */ }
@@ -54,43 +56,39 @@ function loadSaved() {
 }
 
 async function restoreGame(d) {
-  const g = newGameState();
-  g.monthIndex = d.monthIndex; g.money = d.money; g.capital = d.capital ?? null;
+  const region = getRegion(d.regionId || DEFAULT_REGION_ID);
+  const g = newGameState(region);
+  g.monthIndex = d.monthIndex; g.money = d.money;
   const w = g.world;
   w.nextId = d.nextId;
   setLoading('地形を読み込んでいます…');
-  await Promise.all(d.roads.map((r) => ensurePath(r.path, 0.3)));
-  // 作ったときと同じ順番で区画を作り直す（最初の集落の道はまとめて加えてから区画を作る）
-  const roads = d.roads.map((r) => ({ ...r }));
-  for (const r of roads.filter((x) => x.init)) addRoad(w, r, { lots: false });
-  for (const r of w.roads.slice()) makeLotsFor(w, r);
-  for (const r of roads.filter((x) => !x.init)) addRoad(w, r);
+  await Promise.all([
+    ...d.roads.map((r) => ensurePath(r.path, 0.3)),
+    ...(d.ports || []).map((p) => ensureAround(p.lon, p.lat, 2)),
+  ]);
+  for (const r of d.roads) addRoad(w, { ...r });
   w.stations = d.stations || []; w.ports = d.ports || [];
-  for (const [key, z, lv, auto, svc] of d.lots) { const l = w.lotByKey.get(key); if (l) { l.zone = z; l.level = lv; l.auto = !!auto; l.service = svc || null; } }
+  for (const [key, z, lv, svc] of d.lots) { const l = w.lotByKey.get(key); if (l) { l.zone = z; l.level = lv; l.service = svc || null; } }
   g.ready = true;
   return g;
 }
 
-async function createNewGame() {
-  const g = newGameState();
+async function createNewGame(region = ACTIVE_REGION) {
+  const g = newGameState(region);
   const w = g.world;
-  setLoading('集落を用意しています…');
-  await Promise.all(g.settlements.map((st) => ensureAround(st.lon, st.lat, 3)));
-  for (const st of g.settlements) {
-    const paths = settlementLayout(st);
-    for (const path of paths) addRoad(w, { id: w.nextId++, way: 'road', path, auto: true, settlement: st.id, init: true, cost: 0 }, { lots: false });
+  setLoading('初期ゲートウェイを用意しています…');
+  await Promise.all(region.gateways.map((gw) => ensureAround(gw.lon, gw.lat, 3)));
+  for (const gw of region.gateways) {
+    w.ports.push({
+      id: gw.id,
+      name: gw.name,
+      lon: gw.lon,
+      lat: gw.lat,
+      initial: true,
+      fixed: !!gw.fixed,
+      description: gw.description || '',
+    });
   }
-  for (const r of w.roads.slice()) makeLotsFor(w, r);
-  for (const st of g.settlements) {
-    const mine = w.lots.filter((l) => l.settlement === st.id);
-    settlementFill(w, st, mine);
-    // 大きめの集落には、初めから役場と学校がある
-    const near = mine.filter((l) => !l.service).sort((a, b) => distKm(a.c, [st.lon, st.lat]) - distKm(b.c, [st.lon, st.lat]));
-    const put = (k) => { const l = near.shift(); if (l) { l.service = k; l.zone = null; l.level = 0; l.auto = false; } };
-    if (st.pop >= 3000) put('office');
-    if (st.pop >= 1500) put('school');
-  }
-  for (const st of g.settlements) if (st.port) w.ports.push({ id: `p${w.nextId++}`, name: `${st.name}港`, lon: st.lon, lat: st.lat, initial: true });
   g.ready = true;
   return g;
 }
@@ -103,11 +101,12 @@ function setLoading(t) {
 
 // ---------- 地図 ----------
 registerBasemap(maplibregl);
+const B = ACTIVE_REGION.bounds;
 const map = new maplibregl.Map({
   container: 'map',
   style: { version: 8, sources: BASE_SOURCES, layers: BASE_LAYERS },
-  center: [141.35, 43.06], zoom: 11, minZoom: 6, maxZoom: 17,
-  maxBounds: [[REGION.west - 1, REGION.south - 0.8], [REGION.east + 1, REGION.north + 0.8]],
+  center: ACTIVE_REGION.initialCamera.center, zoom: ACTIVE_REGION.initialCamera.zoom, minZoom: 6, maxZoom: 17,
+  maxBounds: [[B.west - 1, B.south - 0.8], [B.east + 1, B.north + 0.8]],
   doubleClickZoom: false,
   boxZoom: false, // Shift は直線を引くのに使う
   attributionControl: { compact: true },
@@ -119,13 +118,9 @@ const EMPTY = { type: 'FeatureCollection', features: [] };
 const fc = (features) => ({ type: 'FeatureCollection', features });
 
 map.on('load', async () => {
-  for (const id of ['lots', 'ways', 'stations', 'ports', 'draft', 'snap', 'brush', 'towns']) map.addSource(id, { type: 'geojson', data: EMPTY });
+  for (const id of ['lots', 'ways', 'stations', 'ports', 'draft', 'snap', 'brush']) map.addSource(id, { type: 'geojson', data: EMPTY });
   const zoneColor = ['match', ['get', 'z'], 'R', ZONES.R.color, 'C', ZONES.C.color, 'I', ZONES.I.color, 'A', ZONES.A.color, '#ffffff'];
   const zoneDark = ['match', ['get', 'z'], 'R', ZONES.R.dark, 'C', ZONES.C.dark, 'I', ZONES.I.dark, 'A', ZONES.A.dark, '#8f88a3'];
-  map.addLayer({ id: 'towns', type: 'circle', source: 'towns', maxzoom: 10, paint: {
-    'circle-radius': ['interpolate', ['linear'], ['zoom'], 6, ['+', 2, ['*', 0.02, ['sqrt', ['get', 'pop']]]], 10, ['+', 4, ['*', 0.05, ['sqrt', ['get', 'pop']]]]],
-    'circle-color': ZONES.R.color, 'circle-opacity': ['interpolate', ['linear'], ['zoom'], 8.5, 0.85, 10, 0], 'circle-stroke-color': '#fff', 'circle-stroke-width': 1,
-  } });
   map.addLayer({ id: 'lots', type: 'fill', source: 'lots', minzoom: 8.5, paint: {
     'fill-color': ['case', ['!=', ['get', 's'], ''], ['get', 'sc'], ['>', ['get', 'lv'], 1], ['interpolate', ['linear'], ['get', 'lv'], 1, zoneColor, 5, zoneDark], zoneColor],
     'fill-opacity': ['case', ['!=', ['get', 's'], ''], 0.95, ['==', ['get', 'z'], ''], 0.0, ['==', ['get', 'lv'], 0], 0.22, 0.92],
@@ -207,34 +202,13 @@ function refreshWays() {
   refreshLabels();
 }
 
-// 集落の名前と人口（中心から3km以内の住む人）
-const townMarkers = new Map(), labelMarkers = new Map();
-function townPop(st) {
-  let p = 0;
-  for (const l of lotsNear(game.world, [st.lon, st.lat], 3)) if (l.zone === 'R') p += CAP.R[l.level];
-  return p;
-}
-function refreshTowns() {
-  if (!game) return;
-  const feats = [];
-  for (const st of game.settlements) {
-    st.cur = townPop(st);
-    feats.push({ type: 'Feature', properties: { pop: st.cur }, geometry: { type: 'Point', coordinates: [st.lon, st.lat] } });
-    let m = townMarkers.get(st.id);
-    if (!m) {
-      const el = document.createElement('div');
-      el.className = 'lbl town';
-      m = new maplibregl.Marker({ element: el }).setLngLat([st.lon, st.lat]).addTo(map);
-      townMarkers.set(st.id, m);
-    }
-    m.getElement().innerHTML = `${st.name}${game.capital === st.id ? '<em>首都</em>' : ''}<small>${people(st.cur)}</small>`;
-  }
-  map.getSource('towns')?.setData(fc(feats));
-}
-// 駅と自分で造った港の名前
+// 駅と港（初期ゲートウェイ含む）の名前ラベル
+const labelMarkers = new Map();
 function refreshLabels() {
-  const items = [...game.world.stations.map((s) => ({ id: `s${s.id}`, ll: [s.lon, s.lat], text: s.name, cls: 'st' })),
-    ...game.world.ports.filter((p) => !p.initial).map((p) => ({ id: p.id, ll: [p.lon, p.lat], text: p.name, cls: 'port' }))];
+  const items = [
+    ...game.world.stations.map((s) => ({ id: `s${s.id}`, ll: [s.lon, s.lat], text: s.name, cls: 'st' })),
+    ...game.world.ports.map((p) => ({ id: p.id, ll: [p.lon, p.lat], text: p.name, cls: 'port' })),
+  ];
   const alive = new Set(items.map((i) => i.id));
   for (const [id, m] of labelMarkers) if (!alive.has(id)) { m.remove(); labelMarkers.delete(id); }
   for (const it of items) {
@@ -245,7 +219,6 @@ function refreshLabels() {
 }
 map.on('zoom', () => {
   const z = map.getZoom();
-  document.body.classList.toggle('hide-small-lbl', z < 9.5);
   document.body.classList.toggle('hide-st-lbl', z < 11);
   document.body.classList.toggle('hide-svc', z < 12);
 });
@@ -292,35 +265,41 @@ function refreshOptions() {
     b.title = '';
   });
   const hints = {
-    view: '区画や集落をクリックすると詳しい情報が出ます。',
+    view: '区画や港をクリックすると詳しい情報が出ます。',
     road: 'クリックするごとに一区間ずつ道ができ、両側に区画ができます。「なめらか」は前の向きや既存の道に沿って曲がり、「直線」は好きな向きにまっすぐ出ます（丁字路など。Q で切り替え）。Shift を押している間は、いまの向きのまままっすぐ延ばします。Esc か右クリックで引き終わり。',
     rail: 'クリックで一区間ずつ線路を敷きます。曲がり方と Shift は道路と同じです。駅を置くと、駅のまわりの地価が上がり、離れた町どうしがつながります。',
     station: '線路の上をクリックすると駅を置きます。近くの道とつながります。',
     zone: 'ドラッグで道沿いの区画を塗ります（R・C・I・A キーでも用途を切り替え）。上の棒が伸びている用途ほど建物が建ちます。',
-    port: '海岸沿いをクリックすると港を造ります。港とつながった町には本州から人が移ってきて、工業も育ちます。',
+    port: '海岸沿いをクリックすると港を造ります。港とつながったエリアは移住と工業の需要が高まります。',
     remove: '道・線路・駅・港・公共の建物をクリックすると撤去します。',
     build: '道沿いの区画をクリックすると建てます。まわりの地価が上がり、住宅は学校・病院・公園、商業は役場・発電所、工業は発電所が届いていないと大きく育ちません。',
   };
   $('toolHint').textContent = hints[tool];
 }
 
-function refreshAll() { refreshLots(); refreshWays(); refreshTowns(); refreshTop(); refreshOptions(); refreshInfo(); refreshUndo(); }
+function refreshAll() { refreshLots(); refreshWays(); refreshTop(); refreshOptions(); refreshInfo(); refreshUndo(); }
 
 // ---------- 情報欄 ----------
 let selected = null;
+function areaPop(ll, rKm = 3) {
+  let p = 0;
+  for (const l of lotsNear(game.world, ll, rKm)) if (l.zone === 'R') p += CAP.R[l.level];
+  return p;
+}
 function refreshInfo() {
   if (!game) return;
   const el = $('info');
   const s = game.stats;
+  const region = getRegion(game.regionId);
   if (!selected) {
-    const top = game.settlements.slice().sort((a, b) => (b.cur || 0) - (a.cur || 0)).slice(0, 6);
-    el.innerHTML = `<h3>北海道</h3><dl>
+    const ports = game.world.ports;
+    el.innerHTML = `<h3>${region.name}</h3><dl>
       <dt>人口</dt><dd>${people(s?.pop || 0)}</dd>
       <dt>働き口</dt><dd>${people(s?.jobs || 0)}</dd>
       <dt>道路</dt><dd>${game.world.roads.filter((r) => WAYS[r.way].kind === 'road').reduce((a, r) => a + r.lengthKm, 0).toFixed(0)} km</dd>
       <dt>鉄道</dt><dd>${game.world.roads.filter((r) => WAYS[r.way].kind === 'rail').reduce((a, r) => a + r.lengthKm, 0).toFixed(0)} km</dd>
-      </dl><p class="muted small" style="margin:10px 0 4px">大きな町</p><ol class="rank">${top.map((t) => `<li data-town="${t.id}"><span>${t.name}</span><b>${people(t.cur || 0)}</b></li>`).join('')}</ol>
-      <p class="muted small">上の棒は、住宅・商業・工業・農地それぞれの需要です。伸びている用途の区画を塗ると建物が建ちます。</p>`;
+      </dl><p class="muted small" style="margin:10px 0 4px">拠点・ゲートウェイ港</p><ol class="rank">${ports.map((p) => `<li data-port="${p.id}"><span>${p.name}</span><b>${people(areaPop([p.lon, p.lat], 5))}</b></li>`).join('')}</ol>
+      <p class="muted small">白紙の地形からスタートします。ゲートウェイ港の近くから道路・鉄道を伸ばし、区画を塗って街を育ててください。</p>`;
     return;
   }
   if (selected.kind === 'lot') {
@@ -342,28 +321,25 @@ function refreshInfo() {
       <dt>届いている建物</dt><dd>${l.cover ? [...l.cover].map((k) => SERVICES[k].name).join('・') : 'なし'}</dd>
       </dl>${l.blocked ? `<p class="warn-box">${SERVICES[l.blocked].name}が近くにないので、これ以上大きく育ちません。</p>` : ''}
       <p class="muted small">地価はまわりのにぎわい・駅の近さ・公共の建物で決まります。地価が高いほど大きな建物に育ちます。</p>`;
-  } else if (selected.kind === 'town') {
-    const st = game.settlements.find((t) => t.id === selected.id);
-    el.innerHTML = `<h3>${st.name}</h3><dl>
-      <dt>人口</dt><dd>${people(st.cur || 0)}</dd>
-      <dt>港</dt><dd>${game.world.ports.some((p) => distKm([p.lon, p.lat], [st.lon, st.lat]) < 5) ? 'あり' : 'なし'}</dd>
-      </dl>
-      <button id="capitalBtn" class="ghost">${game.capital === st.id ? '首都です' : 'ここを首都にする'}</button>
-      <p class="muted small">首都にすると、まわりの地価と、住宅・商業の需要が上がります。</p>`;
-    $('capitalBtn').onclick = () => {
-      if (game.capital === st.id) return;
-      game.capital = st.id;
-      log(`${st.name}を首都にしました`);
-      refreshTowns(); refreshInfo();
-    };
+  } else if (selected.kind === 'port') {
+    const p = game.world.ports.find((x) => x.id === selected.id);
+    if (!p) { selected = null; refreshInfo(); return; }
+    const connected = !!nearestRoadPoint(game.world, [p.lon, p.lat], 0.6, (r) => WAYS[r.way].kind === 'road');
+    el.innerHTML = `<h3>${p.name}</h3><dl>
+      <dt>種別</dt><dd>${p.initial ? '初期ゲートウェイ' : '建設港湾'}</dd>
+      <dt>周辺5km人口</dt><dd>${people(areaPop([p.lon, p.lat], 5))}</dd>
+      <dt>道路接続</dt><dd>${connected ? '接続済み' : '未接続'}</dd>
+      </dl>${p.description ? `<p class="muted small">${p.description}</p>` : ''}
+      <p class="muted small">${connected ? '道路網と接続されており、移住・工業需要が発生します。' : '港から 600m 以内に道路を引くと接続され、開発が進みやすくなります。'}</p>`;
   }
 }
 $('info').addEventListener('click', (e) => {
-  const li = e.target.closest('[data-town]');
+  const li = e.target.closest('[data-port]');
   if (!li) return;
-  const st = game.settlements.find((t) => t.id === Number(li.dataset.town));
-  selected = { kind: 'town', id: st.id };
-  map.easeTo({ center: [st.lon, st.lat], zoom: Math.max(map.getZoom(), 12.5) });
+  const p = game.world.ports.find((x) => x.id === li.dataset.port);
+  if (!p) return;
+  selected = { kind: 'port', id: p.id };
+  map.easeTo({ center: [p.lon, p.lat], zoom: Math.max(map.getZoom(), 11.5) });
   refreshInfo();
 });
 
@@ -527,19 +503,23 @@ window.addEventListener('mouseup', () => {
 });
 
 // ---------- 駅・港 ----------
-function nearestSettlement(ll) {
+function nearestPort(ll) {
   let best = null, bd = Infinity;
-  for (const st of game.settlements) { const d = distKm(ll, [st.lon, st.lat]); if (d < bd) { bd = d; best = st; } }
+  for (const p of game.world.ports) { const d = distKm(ll, [p.lon, p.lat]); if (d < bd) { bd = d; best = p; } }
   return [best, bd];
 }
 function stationName(ll) {
-  const [best, bd] = nearestSettlement(ll);
+  const [best, bd] = nearestPort(ll);
   const used = new Set(game.world.stations.map((s) => s.name));
-  let base = best.name;
-  if (bd >= 4) {
-    const a = toXY(ll), b = toXY([best.lon, best.lat]);
-    const dx = a[0] - b[0], dy = a[1] - b[1];
-    base = `${Math.abs(dx) > Math.abs(dy) ? (dx > 0 ? '東' : '西') : (dy > 0 ? '北' : '南')}${best.name}`;
+  let base = '新駅';
+  if (best && bd < 15) {
+    const root = best.name.replace(/港$/, '');
+    if (bd < 4) base = root;
+    else {
+      const a = toXY(ll), b = toXY([best.lon, best.lat]);
+      const dx = a[0] - b[0], dy = a[1] - b[1];
+      base = `${Math.abs(dx) > Math.abs(dy) ? (dx > 0 ? '東' : '西') : (dy > 0 ? '北' : '南')}${root}`;
+    }
   }
   if (!used.has(base)) return base;
   for (let k = 2; ; k++) if (!used.has(`${base}${k}`)) return `${base}${k}`;
@@ -580,8 +560,10 @@ async function placePort(lngLat) {
   if (!ll) { log('港は海岸沿いに置いてください'); return; }
   if (game.world.ports.some((p) => distKm(ll, [p.lon, p.lat]) < 3)) { log('近くにすでに港があります'); return; }
   if (PORT_COST > game.money) { log(`お金が足りません（${yen(PORT_COST)}）`); return; }
-  const [best, bd] = nearestSettlement(ll);
-  const port = { id: `p${game.world.nextId++}`, name: `${bd < 5 ? best.name : '新'}港`, lon: ll[0], lat: ll[1] };
+  const used = new Set(game.world.ports.map((p) => p.name));
+  let name = '新港';
+  for (let k = 2; used.has(name); k++) name = `新港${k}`;
+  const port = { id: `p${game.world.nextId++}`, name, lon: ll[0], lat: ll[1] };
   doAction({
     do: () => { game.world.ports.push(port); game.money -= PORT_COST; },
     undo: () => { game.world.ports = game.world.ports.filter((p) => p !== port); game.money += PORT_COST; },
@@ -589,7 +571,7 @@ async function placePort(lngLat) {
   });
   if (!nearestRoadPoint(game.world, ll, 0.6, (r) => WAYS[r.way].kind === 'road')) log(`${port.name}の近くに道がありません。道とつなぐと港が使えます`);
   else log(`${port.name}を造りました`);
-  refreshWays(); refreshTop();
+  refreshWays(); refreshTop(); refreshInfo();
 }
 
 // ---------- 公共の建物 ----------
@@ -703,7 +685,7 @@ map.on('mousemove', (e) => {
   }
   map.getSource('snap')?.setData(snap ? fc([{ type: 'Feature', properties: {}, geometry: { type: 'Point', coordinates: snap } }]) : EMPTY);
   if (tool === 'view') {
-    const f = map.queryRenderedFeatures(e.point, { layers: ['lots', 'towns', 'ports'] });
+    const f = map.queryRenderedFeatures(e.point, { layers: ['lots', 'ports'] });
     map.getCanvas().style.cursor = f.length ? 'pointer' : '';
   }
 });
@@ -725,8 +707,10 @@ map.on('click', (e) => {
   else if (tool === 'view') {
     const lot = map.queryRenderedFeatures(e.point, { layers: ['lots'] })[0];
     if (lot && lot.properties.z) { selected = { kind: 'lot', id: lot.properties.k }; refreshInfo(); return; }
-    const [near, d] = nearestSettlement(ll);
-    if (d < Math.max(1.5, kmPerPx(ll[1]) * 20)) { selected = { kind: 'town', id: near.id }; refreshInfo(); return; }
+    const portFeat = map.queryRenderedFeatures(e.point, { layers: ['ports'] })[0];
+    if (portFeat) { selected = { kind: 'port', id: portFeat.properties.id }; refreshInfo(); return; }
+    const [near, d] = nearestPort(ll);
+    if (near && d < Math.max(1.5, kmPerPx(ll[1]) * 20)) { selected = { kind: 'port', id: near.id }; refreshInfo(); return; }
     selected = null; refreshInfo();
   }
 });
@@ -763,32 +747,12 @@ function setSpeed(s) {
   document.querySelectorAll('#speed button').forEach((b) => b.classList.toggle('on', Number(b.dataset.speed) === s));
 }
 const MONTH_MS = 1500;
-let acc = 0, lastT = performance.now(), growing = false;
+let acc = 0, lastT = performance.now();
 function stepMonthNow(silent) {
   const y0 = yearOf();
   stepMonth(game);
   const y = yearOf();
   if (!silent && y !== y0) save();
-  if (!silent && game.monthIndex % 3 === 0) growSettlements();
-}
-// 集落が手狭になったら、自然に道を伸ばす
-async function growSettlements() {
-  if (growing) return;
-  growing = true;
-  try {
-    const R = rng(game.monthIndex * 31 + 7);
-    let any = false;
-    for (const st of game.settlements) {
-      if (!st.needRoad) continue;
-      await ensureAround(st.lon, st.lat, 4);
-      const path = autoRoadPath(game.world, st, R);
-      st.needRoad = false;
-      if (!path) continue;
-      addRoad(game.world, { id: game.world.nextId++, way: 'road', path, auto: true, settlement: st.id, cost: 0 });
-      any = true;
-    }
-    if (any) { refreshWays(); refreshLots(); }
-  } finally { growing = false; }
 }
 function animate(now) {
   const dt = Math.min(200, now - lastT); lastT = now;
@@ -798,7 +762,7 @@ function animate(now) {
     while (acc >= MONTH_MS) { acc -= MONTH_MS; stepMonthNow(false); ticked = true; }
     if (ticked) {
       refreshTop(); refreshOptions();
-      if (game.monthIndex % 2 === 0) { refreshLots(); refreshTowns(); refreshInfo(); }
+      if (game.monthIndex % 2 === 0) { refreshLots(); refreshInfo(); }
     }
   }
   requestAnimationFrame(animate);
@@ -815,7 +779,6 @@ $('newGameBtn').addEventListener('click', async () => {
   setSpeed(0);
   game.ready = false;
   try { localStorage.removeItem(SAVE_KEY); } catch (e) { /* なし */ }
-  for (const m of townMarkers.values()) m.remove(); townMarkers.clear();
   for (const m of labelMarkers.values()) m.remove(); labelMarkers.clear();
   for (const m of svcMarkers.values()) m.remove(); svcMarkers.clear();
   game = await createNewGame();

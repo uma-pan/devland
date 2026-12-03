@@ -1,37 +1,8 @@
-// 北海道版の初期データと決まりごと
+// 現行の区画・インフラ定義（Phase 1〜2 でメッシュ／インフラグラフ定義へ順次移行）
+import { getRegion } from '../config/regions.js';
 
-export const REGION = { west: 139.3, east: 145.9, south: 41.3, north: 45.6, refLat: 43.2 };
-export const START_YEAR = 2026;
-
-// 集落の暫定初期データ（#03 で白紙＋最小ゲートウェイ構成へ置換予定）
-export const SETTLEMENTS = [
-  ['函館', 140.729, 41.768, 25000, true],
-  ['松前', 140.108, 41.430, 6000, true],
-  ['江差', 140.127, 41.869, 7000, true],
-  ['森', 140.574, 42.108, 1500, false],
-  ['八雲', 140.267, 42.253, 300, false],
-  ['寿都', 140.232, 42.790, 3000, false],
-  ['岩内', 140.512, 42.980, 3000, false],
-  ['小樽', 140.995, 43.192, 3000, true],
-  ['札幌', 141.350, 43.062, 1000, false],
-  ['石狩', 141.318, 43.172, 1500, false],
-  ['厚田', 141.432, 43.398, 800, false],
-  ['増毛', 141.522, 43.852, 2000, false],
-  ['留萌', 141.640, 43.940, 800, false],
-  ['苫前', 141.650, 44.307, 500, false],
-  ['宗谷', 141.680, 45.410, 400, false],
-  ['室蘭', 140.973, 42.316, 800, true],
-  ['勇払', 141.700, 42.620, 500, false],
-  ['千歳', 141.652, 42.821, 300, false],
-  ['浦河', 142.770, 42.168, 1500, false],
-  ['様似', 142.930, 42.127, 500, false],
-  ['広尾', 143.312, 42.285, 500, false],
-  ['釧路', 144.382, 42.984, 1500, true],
-  ['厚岸', 144.848, 43.049, 1500, false],
-  ['根室', 145.585, 43.330, 3000, true],
-  ['網走', 144.270, 44.020, 500, false],
-  ['紋別', 143.355, 44.357, 300, false],
-].map(([name, lon, lat, pop, port], id) => ({ id, name, lon, lat, pop, port }));
+export { START_YEAR, START_MONEY, MAX_LEVEL, IMMIGRATION_BASE, FARM_YIELD } from '../config/constants.js';
+export const REGION = { ...getRegion().bounds, refLat: getRegion().refLat };
 
 // 区画の種類
 export const ZONES = {
@@ -48,11 +19,6 @@ export const CAP = {
   A: [0, 3, 4, 5, 6, 7],
 };
 
-// 時代進行を廃止し、最初から現代水準の固定値で動作させる（Phase 2 で新シミュレーションへ移行）
-export const MAX_LEVEL = 5;
-export const IMMIGRATION_BASE = 0.35;
-export const FARM_YIELD = 1.2;
-
 // 道と線路の種類（最初からすべて使用可能）
 export const WAYS = {
   road:       { name: '道',       kind: 'road', perKm: 6000,   speed: 6,   color: '#a39587', width: 2,   frontage: true },
@@ -67,7 +33,6 @@ export const R_CAP_KM = { road: 0.15, paved: 0.3, highway: 1.0, rail: 0.6, shink
 
 // 税（1人・1年あたりの円）
 export const TAX = { R: 2, C: 4, I: 4, A: 1 };
-export const START_MONEY = 60000;
 
 // 公共の建物。区画一つに建てる。radius の内側の地価を上げ、建物が大きく育つための条件にもなる
 export const SERVICES = {

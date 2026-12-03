@@ -99,8 +99,6 @@ ol.rank li:hover span { color: #2b2fb3; text-decoration: underline; }
 .opts .undo { display: flex; gap: 6px; margin-top: 8px; }
 .opts .undo button { flex: 1; border: 1px solid var(--line); background: var(--panel); border-radius: 7px; padding: 5px 0; font-size: 12px; }
 .opts .undo button:disabled { color: #c9c3d6; cursor: not-allowed; }
-.lbl.town em { font-style: normal; font-size: 10px; color: #fff; background: #d43b8f; border-radius: 3px; padding: 0 4px; margin-left: 4px; vertical-align: 1px; }
-.hide-small-lbl .lbl.town small { display: none; }
 #loading[hidden] { display: none; }
 
 .svc { pointer-events: none; width: 18px; height: 18px; border-radius: 4px; background: #23202e; color: #fff; font-size: 11px; font-weight: 700; display: flex; align-items: center; justify-content: center; box-shadow: 0 1px 3px rgba(0,0,0,.3); }
