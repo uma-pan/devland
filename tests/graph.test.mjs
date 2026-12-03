@@ -1,0 +1,148 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { setRefLat, toLL, toXY, arcThenStraight } from '../js/geo.js';
+import { _setTileForTest, _clearTilesForTest, _tileCoordsForTest } from '../js/terrain.js';
+import { evaluateInfraEdge } from '../js/model/cost.js';
+import { InfraGraph } from '../js/model/graph.js';
+
+setRefLat(43.2);
+const ORIGIN = [141.35, 43.06];
+
+function offsetLL(base, dxKm, dyKm) {
+  const [x, y] = toXY(base);
+  return toLL([x + dxKm, y + dyKm]);
+}
+
+function seedFlatLand(lon, lat, elev = 20) {
+  _clearTilesForTest();
+  const { tx, ty } = _tileCoordsForTest(lon, lat);
+  for (let dx = -2; dx <= 2; dx++) {
+    for (let dy = -2; dy <= 2; dy++) {
+      _setTileForTest(tx + dx, ty + dy, new Float32Array(256 * 256).fill(elev));
+    }
+  }
+}
+
+test('evaluateInfraEdge computes realistic speed, free-flow time, and terrain multipliers', () => {
+  seedFlatLand(...ORIGIN, 20);
+  const p0 = ORIGIN;
+  const p1 = offsetLL(ORIGIN, 10, 0);
+  const straight = [p0, offsetLL(ORIGIN, 5, 0), p1];
+
+  const evRail = evaluateInfraEdge(straight, 'rail');
+  assert.ok(Math.abs(evRail.lengthKm - 10) < 0.01);
+  assert.equal(evRail.designSpeedKmh, 120);
+  assert.ok(Math.abs(evRail.freeFlowTimeMin - 5.0) < 0.05);
+  assert.ok(evRail.cost > 0 && Number.isFinite(evRail.cost));
+  assert.equal(evRail.mult, 1);
+
+  // Over sea should increase cost significantly via water multiplier
+  _clearTilesForTest();
+  const { tx, ty } = _tileCoordsForTest(...ORIGIN);
+  for (let dx = -2; dx <= 2; dx++) for (let dy = -2; dy <= 2; dy++) _setTileForTest(tx + dx, ty + dy, 'sea');
+  const evSea = evaluateInfraEdge(straight, 'rail');
+  assert.ok(evSea.cost > evRail.cost * 4, `expected sea bridge/tunnel premium: ${evSea.cost} vs ${evRail.cost}`);
+});
+
+test('addEdgePath snaps endpoints and splits existing edge on T-junction', () => {
+  seedFlatLand(...ORIGIN, 20);
+  const g = new InfraGraph();
+
+  // Horizontal arterial from (0,0) to (4,0)
+  const a = ORIGIN;
+  const b = offsetLL(ORIGIN, 4, 0);
+  const r1 = g.addEdgePath([a, offsetLL(ORIGIN, 2, 0), b], 'arterial');
+  assert.equal(g.nodes.size, 2);
+  assert.equal(g.edges.size, 1);
+
+  // Continue from endpoint b to (6, 0) -> shares node b (no split)
+  const c = offsetLL(ORIGIN, 6, 0);
+  const r2 = g.addEdgePath([b, c], 'arterial');
+  assert.equal(r2.fromNode.id, r1.toNode.id);
+  assert.equal(r2.splitEvents.length, 0);
+  assert.equal(g.nodes.size, 3);
+  assert.equal(g.edges.size, 2);
+  assert.equal(g.degree(r1.toNode.id), 2);
+
+  // Branch north from midpoint (2, 0) to (2, 3) -> splits edge r1 into 2 edges!
+  const mid = offsetLL(ORIGIN, 2, 0.01);
+  const north = offsetLL(ORIGIN, 2, 3);
+  const r3 = g.addEdgePath([mid, north], 'arterial');
+  assert.equal(r3.splitEvents.length, 1);
+  assert.equal(g.nodes.size, 5); // a, b, c, mid, north
+  assert.equal(g.edges.size, 4); // (a-mid), (mid-b), (b-c), (mid-north)
+  assert.equal(g.degree(r3.fromNode.id), 3);
+});
+
+test('placeFacilityOnEdge creates stations on rail and ICs on highway, and keeps fixed gateways safe', () => {
+  seedFlatLand(...ORIGIN, 20);
+  const g = new InfraGraph();
+
+  const railPath = arcThenStraight(ORIGIN, [1, 0], offsetLL(ORIGIN, 8, 1), 0.6).path;
+  g.addEdgePath(railPath, 'rail');
+  assert.equal(g.edges.size, 1);
+
+  // Place station near middle of rail
+  const stRes = g.placeFacilityOnEdge(offsetLL(ORIGIN, 4, 0.4), 'station', { snapKm: 0.8, name: '札幌駅' });
+  assert.equal(stRes.ok, true);
+  assert.equal(stRes.node.kind, 'station');
+  assert.equal(stRes.node.name, '札幌駅');
+  assert.equal(g.edges.size, 2); // rail was split into 2 edges at station
+
+  // Reject duplicate station too close
+  const dup = g.placeFacilityOnEdge(offsetLL(ORIGIN, 4.1, 0.4), 'station', { snapKm: 0.8, name: '重複駅' });
+  assert.equal(dup.ok, false);
+  assert.equal(dup.reason, 'duplicate');
+
+  // Fixed gateway port cannot be removed without force
+  const port = g.addNode({ id: 'gw-1', kind: 'port', ll: offsetLL(ORIGIN, 4, 0.7), name: '小樽港', fixed: true });
+  assert.equal(g.removeNode(port.id), null);
+  assert.ok(g.getNode(port.id));
+});
+
+test('getTransferLinks connects nearby intermodal nodes and removeEdge prunes orphan junctions', () => {
+  seedFlatLand(...ORIGIN, 20);
+  const g = new InfraGraph();
+
+  // Rail with station
+  g.addEdgePath([ORIGIN, offsetLL(ORIGIN, 6, 0)], 'rail');
+  const st = g.placeFacilityOnEdge(offsetLL(ORIGIN, 3, 0), 'station', { name: '中央駅' }).node;
+
+  // Arterial road passing within 0.3km of station
+  const roadRes = g.addEdgePath([offsetLL(ORIGIN, 3, 0.3), offsetLL(ORIGIN, 3, 2.3)], 'arterial');
+  // Port within 0.6km of station & road junction
+  const port = g.addNode({ kind: 'port', ll: offsetLL(ORIGIN, 3.2, 0.4), name: '中央港' });
+
+  const links = g.getTransferLinks();
+  assert.ok(links.some((l) => (l.from === st.id && l.to === roadRes.fromNode.id) || (l.to === st.id && l.from === roadRes.fromNode.id)));
+  assert.ok(links.some((l) => (l.from === port.id && l.to === st.id) || (l.to === port.id && l.from === st.id)));
+
+  // Remove road edge -> both orphan road junctions should be pruned, station & port stay
+  g.removeEdge(roadRes.edge.id);
+  assert.equal(g.getNode(roadRes.fromNode.id), null);
+  assert.equal(g.getNode(roadRes.toNode.id), null);
+  assert.ok(g.getNode(st.id));
+  assert.ok(g.getNode(port.id));
+});
+
+test('InfraGraph serialize / deserialize and toGeoJSON preserve topology', () => {
+  seedFlatLand(...ORIGIN, 20);
+  const g = new InfraGraph();
+  g.addNode({ id: 'gw-tomakomai', kind: 'port', ll: ORIGIN, name: '苫小牧港', fixed: true });
+  g.addEdgePath([offsetLL(ORIGIN, 0.5, 0), offsetLL(ORIGIN, 5, 0)], 'highway');
+  g.placeFacilityOnEdge(offsetLL(ORIGIN, 2.5, 0), 'ic', { name: '苫小牧IC' });
+
+  const gj = g.toGeoJSON();
+  assert.equal(gj.edges.features.length, 2);
+  assert.equal(gj.nodes.features.length, 4);
+
+  const saved = g.serialize();
+  const g2 = new InfraGraph();
+  g2.deserialize(saved);
+  assert.equal(g2.nodes.size, g.nodes.size);
+  assert.equal(g2.edges.size, g.edges.size);
+  assert.equal(g2.getNode('gw-tomakomai').fixed, true);
+  for (const [id, n] of g.nodes) {
+    assert.equal(g2.degree(id), g.degree(id), `degree mismatch for ${n.id}`);
+  }
+});
