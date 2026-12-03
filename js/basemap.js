@@ -48,8 +48,10 @@ export function registerBasemap(maplibregl) {
         H[i] = (v < 8388608 ? v : v - 16777216) * 0.01;
       }
     }
-    // 陰影も標高から自前で付ける
-    const px = 40075016 * Math.cos(36 * Math.PI / 180) / (256 * (1 << z));
+    // 陰影も標高から自前で付ける（タイル中央の緯度から1pxの実距離を算出）
+    const nTiles = 1 << +z;
+    const latRad = Math.atan(Math.sinh(Math.PI * (1 - 2 * (+y + 0.5) / nTiles)));
+    const px = 40075016 * Math.cos(latRad) / (256 * nTiles);
     const exag = 1 + Math.max(0, 12 - z) * 0.35;
     const zen = Math.PI / 4, az = 315 * Math.PI / 180;
     const at = (xx, yy) => {
