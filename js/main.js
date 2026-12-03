@@ -11,10 +11,11 @@ import {
   deserializeGame,
   computeBasicStats,
 } from './model/world.js';
-import { llToGrid, totalJobs } from './model/grid.js';
+import { llToGrid, parseCellKey, totalJobs } from './model/grid.js';
 import { stepSimulation } from './sim/step.js';
 import { OVERLAY_MODES, initWorldLayers, setOverlayMode, updateMeshLayer, updateLocalStreetsLayer, updateGraphLayers } from './view/mapLayers.js';
 import { createToolController } from './view/tools.js';
+import { createDashboardController } from './view/dashboard.js';
 
 const ACTIVE_REGION = getRegion(DEFAULT_REGION_ID);
 setRefLat(ACTIVE_REGION.refLat);
@@ -172,6 +173,7 @@ function refreshTop() {
     $('income').textContent = `年 ${net >= 0 ? '+' : ''}${yen(net)}（維持費 ${yen(s.upkeep)}）`;
     $('income').classList.toggle('minus', net < 0);
     $('pop').textContent = `人口 ${people(s.pop)}`;
+    if ($('gdp')) $('gdp').textContent = `GDP ${yen(s.gdp || 0)}`;
     for (const z of ['R', 'C', 'O', 'I', 'A']) {
       const v = s.demand[z] || 0;
       const bar = document.querySelector(`.rci [data-z="${z}"] i`);
@@ -420,6 +422,24 @@ map.on('zoom', () => {
   if (game?.world?.mesh?.size && (z < 9.5) !== lastMeshMacro) refreshMesh();
 });
 
+// ---------- 統計ダッシュボード ----------
+const dashboard = createDashboardController({
+  containerEl: $('dashboard'),
+  toggleBtnEl: $('statsBtn'),
+  getGame: () => game,
+  formatYen: yen,
+  formatPeople: people,
+  onFocusLocation: (ll, kind, id) => {
+    map.easeTo({ center: ll, zoom: Math.max(map.getZoom(), kind === 'cell' ? 13 : 11.5) });
+    if (kind === 'node') { selected = { kind: 'node', id }; refreshInfo(); }
+    else if (kind === 'cell') {
+      const [gx, gy] = parseCellKey(id);
+      selected = { kind: 'cell', gx, gy };
+      refreshInfo();
+    }
+  },
+});
+
 // ---------- 時間進行 ----------
 let speed = 0;
 function setSpeed(s) {
@@ -433,6 +453,10 @@ window.addEventListener('keydown', (e) => {
   else if (e.key === 'v' || e.key === 'V') {
     const idx = OVERLAY_MODES.findIndex((m) => m.id === activeOverlay);
     selectOverlay(OVERLAY_MODES[(idx + 1) % OVERLAY_MODES.length].id);
+  } else if (e.key === 'd' || e.key === 'D') {
+    dashboard.toggle();
+  } else if (e.key === 'Escape' && dashboard.isOpen()) {
+    dashboard.setOpen(false);
   }
 });
 
@@ -455,6 +479,7 @@ function animate(now) {
     while (acc >= MONTH_MS) { acc -= MONTH_MS; stepMonthNow(); ticked = true; }
     if (ticked) {
       refreshTop();
+      if (dashboard.isOpen()) dashboard.render();
       if (game.monthIndex % 2 === 0) {
         refreshMesh();
         refreshGraph();
