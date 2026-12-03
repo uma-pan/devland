@@ -66,3 +66,29 @@ test('serializeGame / deserializeGame round-trip preserves graph, mesh cells, an
   const statsAfter = computeBasicStats(restored.world);
   assert.equal(statsAfter.upkeep, statsBefore.upkeep);
 });
+
+test('v3 serialize -> deserialize -> recomputeDerivedState restores live stats without advancing month or money', async () => {
+  const { stepSimulation, recomputeDerivedState } = await import('../js/sim/step.js');
+  const origin = [141.635, 42.632];
+  seedFlat(...origin);
+  const g = createGameState(region);
+  const [x, y] = toXY(origin);
+
+  g.world.graph.addEdgePath([toLL([x + 0.2, y + 0.2]), toLL([x + 0.2, y + 5.2])], 'arterial');
+  g.world.graph.addEdgePath([toLL([x + 0.4, y + 0.3]), toLL([x + 0.4, y + 5.3])], 'rail');
+  g.world.graph.placeFacilityOnEdge(toLL([x + 0.4, y + 0.3]), 'station', { snapKm: 0.6, name: '港駅' });
+  g.world.graph.placeFacilityOnEdge(toLL([x + 0.4, y + 5.3]), 'station', { snapKm: 0.6, name: '新駅' });
+  for (const [gx, gy] of g.world.mesh.gridCoordsInRadius(toLL([x + 0.5, y + 0.5]), 0.6)) g.world.mesh.setZone(gx, gy, 'R_HIGH');
+  for (const [gx, gy] of g.world.mesh.gridCoordsInRadius(toLL([x + 0.5, y + 5.3]), 0.6)) g.world.mesh.setZone(gx, gy, 'O_HIGH');
+
+  for (let m = 0; m < 24; m++) stepSimulation(g);
+  const saved = serializeGame(g);
+  const restored = deserializeGame(saved, { sampleTerrain: true });
+  recomputeDerivedState(restored);
+
+  assert.equal(restored.monthIndex, g.monthIndex);
+  assert.equal(restored.money, Math.round(g.money));
+  assert.equal(restored.history.length, g.history.length);
+  assert.ok(restored.stats.pop > 0 && Math.abs(restored.stats.pop - g.stats.pop) / g.stats.pop < 0.02);
+  assert.ok(restored.stats.gdp > 0);
+});

@@ -141,7 +141,7 @@ function zoneSuitability(cell, zDef, landValue, pollution) {
   }
 }
 
-export function stepLandUse(world, accessInfo) {
+export function stepLandUse(world, accessInfo, { freezeDev = false } = {}) {
   const { mesh } = world;
   const tazCtx = computeTazContext(accessInfo.tazMap);
   const demand = computeDemand(world);
@@ -172,20 +172,22 @@ export function stepLandUse(world, accessInfo) {
     cell.landValue = clamp(Math.round(Number.isFinite(rawLV) ? rawLV : BASE_LAND_VALUE), 5000, 15000000);
 
     // 2. セル連続成長（dev: 0..1）
-    const d = demand[zDef.group] ?? 0;
-    const suit = zoneSuitability(cell, zDef, cell.landValue, isPollSensitive ? ctx.pollution : 0);
-    const targetDev = clamp(suit * (0.55 + 0.45 * Math.max(0, d)), 0, 1);
+    if (!freezeDev) {
+      const d = demand[zDef.group] ?? 0;
+      const suit = zoneSuitability(cell, zDef, cell.landValue, isPollSensitive ? ctx.pollution : 0);
+      const targetDev = clamp(suit * (0.55 + 0.45 * Math.max(0, d)), 0, 1);
 
-    if (d >= -0.25) {
-      if (targetDev > cell.dev) {
-        const rate = 0.045 + 0.085 * Math.max(0, d);
-        cell.dev = clamp(cell.dev + (targetDev - cell.dev) * rate, 0, 1);
+      if (d >= -0.25) {
+        if (targetDev > cell.dev) {
+          const rate = 0.045 + 0.085 * Math.max(0, d);
+          cell.dev = clamp(cell.dev + (targetDev - cell.dev) * rate, 0, 1);
+        } else {
+          // 目標が現在開発度より低い場合は緩やかに調整
+          cell.dev = clamp(cell.dev + (targetDev - cell.dev) * 0.02, 0, 1);
+        }
       } else {
-        // 目標が現在開発度より低い場合は緩やかに調整
-        cell.dev = clamp(cell.dev + (targetDev - cell.dev) * 0.02, 0, 1);
+        cell.dev = clamp(cell.dev * 0.985, 0, 1);
       }
-    } else {
-      cell.dev = clamp(cell.dev * 0.985, 0, 1);
     }
 
     // 3. 人口・従業者・自動生活道路密度を更新

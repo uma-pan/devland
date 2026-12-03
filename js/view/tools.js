@@ -563,7 +563,7 @@ export function createToolController({
     map.getSource('snap')?.setData(snap ? fc([{ type: 'Feature', properties: {}, geometry: { type: 'Point', coordinates: snap } }]) : EMPTY);
 
     if (tool === 'view') {
-      const f = map.queryRenderedFeatures(e.point, { layers: ['infra-nodes', 'mesh-fill'] });
+      const f = map.queryRenderedFeatures(e.point, { layers: ['infra-nodes', 'infra-edges', 'mesh-fill'] });
       map.getCanvas().style.cursor = f.length ? 'pointer' : '';
     }
   });
@@ -589,8 +589,12 @@ export function createToolController({
     } else if (tool === 'view') {
       const nodeFeat = map.queryRenderedFeatures(e.point, { layers: ['infra-nodes'] })[0];
       if (nodeFeat) { onInspect({ kind: 'node', id: nodeFeat.properties.id }); return; }
-      const nearNode = game.world.graph.findNearestNode(ll, Math.max(0.6, kmPerPx(ll[1]) * 16), (n) => INFRA_NODES[n.kind].isFacility);
+      const nearNode = game.world.graph.findNearestNode(ll, Math.max(0.45, kmPerPx(ll[1]) * 14), (n) => INFRA_NODES[n.kind].isFacility);
       if (nearNode) { onInspect({ kind: 'node', id: nearNode.node.id }); return; }
+      const edgeFeat = map.queryRenderedFeatures(e.point, { layers: ['infra-edges'] })[0];
+      if (edgeFeat) { onInspect({ kind: 'edge', id: edgeFeat.properties.id }); return; }
+      const nearEdge = game.world.graph.findNearestEdgePoint(ll, Math.max(0.15, kmPerPx(ll[1]) * 10));
+      if (nearEdge) { onInspect({ kind: 'edge', id: nearEdge.edge.id }); return; }
       const cellFeat = map.queryRenderedFeatures(e.point, { layers: ['mesh-fill'] })[0];
       if (cellFeat && !cellFeat.properties.macro) {
         const [gx, gy] = parseCellKey(cellFeat.properties.k);

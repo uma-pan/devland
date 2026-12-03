@@ -1,21 +1,28 @@
-// devland エントリーポイント：地図・ツール・描画・インスペクタ・ゲームループの結線
+// devland エントリーポイント：地図・ツール・GISオーバーレイ・統計ダッシュボード・インスペクタの結線
 import { registerBasemap, BASE_SOURCES, BASE_LAYERS } from './basemap.js';
 import { setRefLat } from './geo.js';
-import { sampleTerrain, ensureAround, ensurePath, ensureTerrain } from './terrain.js';
+import { ensureAround, ensurePath, ensureTerrain } from './terrain.js';
 import { getRegion, DEFAULT_REGION_ID } from './config/regions.js';
-import { START_YEAR, INFRA_EDGES, INFRA_NODES, MESH_ZONES } from './config/constants.js';
+import { START_YEAR, INFRA_EDGES, INFRA_NODES } from './config/constants.js';
 import {
   SAVE_KEY,
   createGameState,
   serializeGame,
   deserializeGame,
-  computeBasicStats,
 } from './model/world.js';
-import { llToGrid, parseCellKey, totalJobs } from './model/grid.js';
-import { stepSimulation } from './sim/step.js';
-import { OVERLAY_MODES, initWorldLayers, setOverlayMode, updateMeshLayer, updateLocalStreetsLayer, updateGraphLayers } from './view/mapLayers.js';
+import { parseCellKey } from './model/grid.js';
+import { stepSimulation, recomputeDerivedState } from './sim/step.js';
+import {
+  OVERLAY_MODES,
+  initWorldLayers,
+  setOverlayMode,
+  updateMeshLayer,
+  updateLocalStreetsLayer,
+  updateGraphLayers,
+} from './view/mapLayers.js';
 import { createToolController } from './view/tools.js';
 import { createDashboardController } from './view/dashboard.js';
+import { renderInspector } from './view/inspector.js';
 
 const ACTIVE_REGION = getRegion(DEFAULT_REGION_ID);
 setRefLat(ACTIVE_REGION.refLat);
@@ -33,7 +40,6 @@ function people(v) {
   if (v >= 1e4) return (v / 1e4).toFixed(v >= 1e6 ? 0 : 1) + '万人';
   return Math.round(v).toLocaleString() + '人';
 }
-const pct = (x) => Math.round(x * 100) + '%';
 
 function log(msg) {
   const el = document.createElement('div');
@@ -49,7 +55,7 @@ function setLoading(t) {
   if (t) { el.hidden = false; el.textContent = t; } else el.hidden = true;
 }
 
-// ---------- ゲーム状態・永続化 ----------
+// ---------- ゲーム状態・永続化 (v3) ----------
 let game = null;
 const yearOf = () => START_YEAR + Math.floor(game.monthIndex / 12);
 
@@ -72,7 +78,7 @@ function loadSaved() {
 async function restoreGame(data) {
   const g = deserializeGame(data, { sampleTerrain: false });
   if (!g) return null;
-  setLoading('地形を読み込んでいます…');
+  setLoading('地形とセーブデータを復元しています…');
   const jobs = [];
   for (const e of g.world.graph.edges.values()) jobs.push(ensurePath(e.path, 0.3));
   for (const n of g.world.graph.nodes.values()) {
@@ -80,7 +86,7 @@ async function restoreGame(data) {
   }
   await Promise.all(jobs);
   g.world.mesh.refreshAllTerrain();
-  g.stats = computeBasicStats(g.world);
+  recomputeDerivedState(g);
   g.ready = true;
   return g;
 }
@@ -89,7 +95,7 @@ async function createNewGame(region = ACTIVE_REGION) {
   const g = createGameState(region);
   setLoading('初期ゲートウェイを用意しています…');
   await Promise.all(region.gateways.map((gw) => ensureAround(gw.lon, gw.lat, 3)));
-  g.stats = computeBasicStats(g.world);
+  recomputeDerivedState(g);
   g.ready = true;
   return g;
 }
@@ -170,7 +176,7 @@ function refreshTop() {
   const s = game.stats;
   if (s) {
     const net = s.tax - s.upkeep;
-    $('income').textContent = `年 ${net >= 0 ? '+' : ''}${yen(net)}（維持費 ${yen(s.upkeep)}）`;
+    $('income').textContent = `年 ${net >= 0 ? '+' : ''}${yen(net)}（税 ${yen(s.tax)}）`;
     $('income').classList.toggle('minus', net < 0);
     $('pop').textContent = `人口 ${people(s.pop)}`;
     if ($('gdp')) $('gdp').textContent = `GDP ${yen(s.gdp || 0)}`;
@@ -188,83 +194,17 @@ function refreshTop() {
 // ---------- インスペクタ ----------
 let selected = null;
 function refreshInfo() {
-  if (!game) return;
-  const el = $('info');
-  const s = game.stats;
-  const g = game.world.graph;
-  const mesh = game.world.mesh;
-  const region = getRegion(game.regionId);
-
-  if (!selected) {
-    let roadKm = 0, railKm = 0;
-    for (const e of g.edges.values()) {
-      if (e.mode === 'road') roadKm += e.lengthKm;
-      else if (e.mode === 'rail') railKm += e.lengthKm;
-    }
-    const hubs = [...g.nodes.values()].filter((n) => n.kind === 'port' || n.kind === 'airport');
-    el.innerHTML = `<h3>${region.name}</h3><dl>
-      <dt>人口</dt><dd>${people(s.pop)}</dd>
-      <dt>従業者</dt><dd>${people(s.jobs)}</dd>
-      <dt>道路骨格</dt><dd>${roadKm.toFixed(1)} km</dd>
-      <dt>鉄道骨格</dt><dd>${railKm.toFixed(1)} km</dd>
-      <dt>ゾーニング</dt><dd>${mesh.size.toLocaleString()} セル</dd>
-      </dl><p class="muted small" style="margin:10px 0 4px">広域拠点（港湾・空港）</p>
-      <ol class="rank">${hubs.map((h) => `<li data-node="${h.id}"><span>${h.name}</span><b>${INFRA_NODES[h.kind].name}</b></li>`).join('')}</ol>
-      <p class="muted small">骨格インフラ（幹線・高速・鉄道・新幹線）を引き、250mメッシュにゾーニングして国土を開発します。</p>`;
-    return;
-  }
-
-  const backBtn = `<button class="ghost" data-back="1">← ${region.name}全体へ戻る</button>`;
-
-  if (selected.kind === 'node') {
-    const n = g.getNode(selected.id);
-    if (!n) { selected = null; refreshInfo(); return; }
-    const def = INFRA_NODES[n.kind];
-    const deg = g.degree(n.id);
-    const transfers = g.getTransferLinks().filter((l) => l.from === n.id || l.to === n.id).length;
-    el.innerHTML = `<h3>${n.name || def.name}</h3><dl>
-      <dt>種別</dt><dd>${n.fixed ? '初期ゲートウェイ' : def.name}</dd>
-      <dt>処理容量</dt><dd>${people(n.capacity)}/日</dd>
-      <dt>接続路線</dt><dd>${deg} 本（乗換 ${transfers}）</dd>
-      <dt>年間維持費</dt><dd>${yen(n.upkeep)}</dd>
-      </dl>${n.description ? `<p class="muted small">${n.description}</p>` : ''}${backBtn}`;
-    return;
-  }
-
-  if (selected.kind === 'cell') {
-    const cell = mesh.get(selected.gx, selected.gy);
-    if (!cell) { selected = null; refreshInfo(); return; }
-    const zDef = cell.zone ? MESH_ZONES[cell.zone] : null;
-    const t = cell.terrain;
-    el.innerHTML = `<h3>${zDef ? zDef.name : '未指定セル'}（250m）</h3><dl>
-      <dt>開発度</dt><dd>${pct(cell.dev)}</dd>
-      <dt>地価</dt><dd>${cell.landValue ? `${Math.round(cell.landValue / 10000).toLocaleString()}万円/m²` : '—'}</dd>
-      <dt>夜間人口</dt><dd>${people(cell.pop)}</dd>
-      <dt>従業者</dt><dd>${people(totalJobs(cell))}</dd>
-      <dt>到達性(職/商/物)</dt><dd>${pct(cell.access.job)} / ${pct(cell.access.market)} / ${pct(cell.access.freight)}</dd>
-      <dt>標高 / 傾斜</dt><dd>${t && !t.isWater ? `${t.elev.toFixed(0)}m / ${(t.slope * 100).toFixed(1)}%` : '—'}</dd>
-      <dt>水辺 / 適性</dt><dd>${t ? `${pct(t.waterfront)} / ${pct(t.buildable)}` : '読込中'}</dd>
-      </dl>${backBtn}`;
-    return;
-  }
-
-  if (selected.kind === 'point') {
-    const [lon, lat] = selected.ll;
-    const [gx, gy] = llToGrid(lon, lat);
-    const cell = mesh.get(gx, gy);
-    if (cell) { selected = { kind: 'cell', gx, gy }; refreshInfo(); return; }
-    const t = sampleTerrain(lon, lat);
-    if (!t) {
-      el.innerHTML = `<h3>地形データ読込中</h3><p class="muted small">拡大すると標高・傾斜・開発適性を確認できます。</p>${backBtn}`;
-      return;
-    }
-    el.innerHTML = `<h3>${t.isWater ? '水域' : '未開発地'}（250mセル）</h3><dl>
-      <dt>標高</dt><dd>${t.isWater ? '海・水域' : `${t.elev.toFixed(1)} m`}</dd>
-      <dt>傾斜</dt><dd>${t.isWater ? '—' : `${(t.slope * 100).toFixed(1)} %`}</dd>
-      <dt>水辺近接</dt><dd>${pct(t.waterfront)}</dd>
-      <dt>開発適性</dt><dd>${pct(t.buildable)}</dd>
-      </dl><p class="muted small">${t.isWater ? '水域にはゾーニングできません。' : (t.buildable > 0 ? 'ゾーニングツール（5）で用途を指定できます。' : '急傾斜または高標高のため開発不可です。')}</p>${backBtn}`;
-  }
+  renderInspector({
+    el: $('info'),
+    game,
+    selected,
+    formatYen: yen,
+    formatPeople: people,
+    onClearSelection: () => {
+      selected = null;
+      refreshInfo();
+    },
+  });
 }
 
 $('info').addEventListener('click', (e) => {
@@ -284,7 +224,7 @@ $('info').addEventListener('click', (e) => {
 
 // ---------- ツール連携 ----------
 const HINTS = {
-  view: 'セル・駅・港湾・空港・地形をクリックすると詳細を確認できます。',
+  view: 'セル・駅・路線・港湾・空港・地形をクリックすると詳細を確認できます。Esc で地域全体へ戻ります。',
   road: 'クリックごとに骨格道路を敷設します。既存路線に繋ぐと自動で分岐・結合します。Q で曲線/直線切替、Shift で直線ロック、Esc/右クリックで終了。',
   rail: 'クリックごとに鉄道・新幹線を敷設します。曲線半径が緩いほど最高速度が上がります。Q で曲線/直線切替、Shift で直線ロック。',
   facility: '在来線に鉄道駅、新幹線に新幹線駅、高速道路に高速ICを配置します。',
@@ -307,11 +247,13 @@ const tools = createToolController({
     refreshInfo();
   },
   onChanged: ({ mesh, graph, top, info }) => {
-    if (game) game.stats = computeBasicStats(game.world, game.stats);
+    if (game) recomputeDerivedState(game);
     if (mesh) refreshMesh();
     if (graph) refreshGraph();
     if (top) refreshTop();
     if (info) refreshInfo();
+    if (dashboard.isOpen()) dashboard.render();
+    save();
   },
   onUIUpdate: () => refreshToolUI(),
 });
@@ -395,6 +337,26 @@ function selectOverlay(modeId) {
 }
 initOverlayUI();
 
+// ---------- 統計ダッシュボード ----------
+const dashboard = createDashboardController({
+  containerEl: $('dashboard'),
+  toggleBtnEl: $('statsBtn'),
+  getGame: () => game,
+  formatYen: yen,
+  formatPeople: people,
+  onFocusLocation: (ll, kind, id) => {
+    map.easeTo({ center: ll, zoom: Math.max(map.getZoom(), kind === 'cell' ? 13 : 11.5) });
+    if (kind === 'node' || kind === 'edge') {
+      selected = { kind, id };
+      refreshInfo();
+    } else if (kind === 'cell') {
+      const [gx, gy] = parseCellKey(id);
+      selected = { kind: 'cell', gx, gy };
+      refreshInfo();
+    }
+  },
+});
+
 // ---------- マップイベント ----------
 map.on('load', async () => {
   initWorldLayers(map);
@@ -420,24 +382,6 @@ map.on('zoom', () => {
   const z = map.getZoom();
   document.body.classList.toggle('hide-st-lbl', z < 10.5);
   if (game?.world?.mesh?.size && (z < 9.5) !== lastMeshMacro) refreshMesh();
-});
-
-// ---------- 統計ダッシュボード ----------
-const dashboard = createDashboardController({
-  containerEl: $('dashboard'),
-  toggleBtnEl: $('statsBtn'),
-  getGame: () => game,
-  formatYen: yen,
-  formatPeople: people,
-  onFocusLocation: (ll, kind, id) => {
-    map.easeTo({ center: ll, zoom: Math.max(map.getZoom(), kind === 'cell' ? 13 : 11.5) });
-    if (kind === 'node') { selected = { kind: 'node', id }; refreshInfo(); }
-    else if (kind === 'cell') {
-      const [gx, gy] = parseCellKey(id);
-      selected = { kind: 'cell', gx, gy };
-      refreshInfo();
-    }
-  },
 });
 
 // ---------- 時間進行 ----------
@@ -505,6 +449,7 @@ $('newGameBtn').addEventListener('click', async () => {
   for (const m of labelMarkers.values()) m.remove();
   labelMarkers.clear();
   tools.clearHistory();
+  dashboard.setOpen(false);
   selected = null;
   game = await createNewGame();
   setLoading(null);

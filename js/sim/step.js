@@ -26,3 +26,24 @@ export function stepSimulation(game) {
   game.monthIndex++;
   return { network, accessInfo, demand, tazCtx, traffic, stats };
 }
+
+// ロード復元時・編集直後に monthIndex や所持金・履歴を進めずに派生状態を再計算する
+export function recomputeDerivedState(game) {
+  const savedMoney = game.money;
+  const savedHistLen = (game.history || []).length;
+
+  const network = computeNetworkState(game.world.graph);
+  // 1パス目で保存済み dev から pop / jobs を復元し、2パス目でそれを踏まえたアクセシビリティ・地価・交通を算出
+  let accessInfo = computeAccessibility(game.world, network);
+  stepLandUse(game.world, accessInfo, { freezeDev: true });
+  accessInfo = computeAccessibility(game.world, network);
+  const { demand, tazCtx } = stepLandUse(game.world, accessInfo, { freezeDev: true });
+  const traffic = stepTraffic(game.world, network, accessInfo);
+  const stats = stepEconomy(game, { demand, traffic, tazCtx });
+
+  game.money = savedMoney;
+  if (Array.isArray(game.history) && game.history.length > savedHistLen) {
+    game.history.length = savedHistLen;
+  }
+  return { network, accessInfo, demand, tazCtx, traffic, stats };
+}
