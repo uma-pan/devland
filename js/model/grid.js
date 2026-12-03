@@ -291,6 +291,8 @@ export class MeshGrid {
       const agg = this.aggregateToMacro(stride);
       for (const m of agg.values()) {
         if (!m.dominantZone) continue;
+        const popDen = m.pop / (stride * CELL_KM * stride * CELL_KM); // 人/km²
+        const dayRatio = m.pop > 20 ? m.dayPop / m.pop : (m.dayPop > 20 ? 3.0 : 1.0);
         features.push({
           type: 'Feature',
           properties: {
@@ -298,8 +300,15 @@ export class MeshGrid {
             z: m.dominantZone,
             dev: m.avgDev,
             pop: m.pop,
+            popDen,
+            dayPop: m.dayPop,
+            dayRatio: Math.max(0.2, Math.min(3.5, dayRatio)),
             jobs: m.jobs.commercial + m.jobs.office + m.jobs.industry + m.jobs.agriculture,
             lv: m.avgLandValue,
+            lvLog: Math.log10(Math.max(10000, m.avgLandValue)),
+            access: m.avgDev,
+            cong: 0,
+            buildable: 1,
             macro: true,
           },
           geometry: { type: 'Polygon', coordinates: [gridBoundsPoly(m.gx0, m.gy0, stride)] },
@@ -308,8 +317,12 @@ export class MeshGrid {
       return { type: 'FeatureCollection', features };
     }
 
+    const cellAreaKm2 = CELL_KM * CELL_KM;
     for (const cell of this.cells.values()) {
       if (!cell.zone) continue;
+      const popDen = cell.pop / cellAreaKm2;
+      const dayRatio = cell.pop > 10 ? cell.dayPop / cell.pop : (cell.dayPop > 10 ? 3.0 : 1.0);
+      const accessScore = Math.max(cell.access.job, cell.access.market, cell.access.freight);
       features.push({
         type: 'Feature',
         properties: {
@@ -317,8 +330,15 @@ export class MeshGrid {
           z: cell.zone,
           dev: cell.dev,
           pop: cell.pop,
+          popDen,
+          dayPop: cell.dayPop,
+          dayRatio: Math.max(0.2, Math.min(3.5, dayRatio)),
           jobs: totalJobs(cell),
           lv: cell.landValue,
+          lvLog: Math.log10(Math.max(10000, cell.landValue)),
+          access: accessScore,
+          cong: cell.congestion || 0,
+          localRoad: cell.localRoadDensity || 0,
           buildable: cell.terrain ? cell.terrain.buildable : 1,
           macro: false,
         },

@@ -14,10 +14,14 @@ export function createEmptyStats() {
     jobs: 0,
     jobsBySector: { commercial: 0, office: 0, industry: 0, agriculture: 0 },
     gdp: 0,
+    gdpPerCapita: 0,
+    gdpBySector: { primary: 0, secondary: 0, commercial: 0, office: 0, transport: 0 },
     tax: 0,
     upkeep: 0,
     demand: { R: 0.6, C: 0.3, O: 0.25, I: 0.45, A: 0.2 },
-    modeShare: { rail: 0, road: 0, walk: 1 },
+    modeShare: { rail: 0, shinkansen: 0, road: 0, walk: 1 },
+    passengerKm: { rail: 0, shinkansen: 0, road: 0, walk: 0 },
+    totalTrips: 0,
   };
 }
 

@@ -192,4 +192,20 @@ test('100-turn OD logit mode share, edge flow assignment, and BPR congestion sta
   assert.ok(stSouth.ridership > 1000 && stNorth.ridership > 1000, `expected station ridership >1000: ${stSouth.ridership}, ${stNorth.ridership}`);
   const railEdge = [...graph.edges.values()].find((e) => e.mode === 'rail');
   assert.ok(railEdge.flowPassenger > 1000, `expected rail edge passenger flow >1000, got ${railEdge.flowPassenger}`);
+
+  // #10 経済・昼夜間人口・月次履歴の総合検証
+  assert.equal(game.history.length, 100);
+  assert.ok(game.stats.gdp > 1e11, `expected regional GDP > 100B JPY, got ${game.stats.gdp}`);
+  assert.ok(game.stats.gdpPerCapita > 1e6 && game.stats.gdpPerCapita < 1e8, `unexpected per-capita GDP: ${game.stats.gdpPerCapita}`);
+  const sec = game.stats.gdpBySector;
+  assert.equal(sec.primary + sec.secondary + sec.commercial + sec.office + sec.transport, game.stats.gdp);
+  assert.ok(sec.office > 0 && sec.commercial > 0 && sec.secondary > 0 && sec.transport > 0);
+
+  // 住宅セルは昼間人口 < 夜間人口、オフィスCBDセルは昼間人口 > 夜間人口になること
+  const [resGx, resGy] = llToGrid(...offsetLL(BASE, 0.5, 0.6));
+  const [cbdGx, cbdGy] = llToGrid(...offsetLL(BASE, 0.5, 12.4));
+  const resCell = mesh.get(resGx, resGy);
+  const cbdCell = mesh.get(cbdGx, cbdGy);
+  assert.ok(resCell.dayPop < resCell.pop, `expected residential dayPop(${resCell.dayPop}) < pop(${resCell.pop})`);
+  assert.ok(cbdCell.dayPop > cbdCell.pop * 5, `expected CBD dayPop(${cbdCell.dayPop}) >> pop(${cbdCell.pop})`);
 });

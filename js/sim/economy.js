@@ -1,10 +1,20 @@
-// Stage 5: 財政収支・マクロ統計集計（#10 で地域GDP・産業構造・昼夜間人口・月次履歴へ拡充）
-import { CELL_KM } from '../config/constants.js';
+// Stage 5: 地域GDP・産業構造・昼夜間人口・財政収支・月次履歴の集計
+import { CELL_KM, TAZ_STRIDE } from '../config/constants.js';
+import { tazCoords } from '../model/grid.js';
 import { computeWorldUpkeep, createEmptyStats } from '../model/world.js';
 
 const CELL_AREA_M2 = (CELL_KM * 1000) * (CELL_KM * 1000); // 62,500 m²
 
-// 年間税収単価（円/人・年、現代日本の自治体＋広域財源スケール）
+// 産業セクター別・1人当たり年間付加価値（GDP寄与、円）
+const GDP_PER_JOB = {
+  agriculture: 5.5e6,
+  industryLight: 11.0e6,
+  industryHeavy: 14.5e6,
+  commercial: 8.2e6,
+  office: 16.5e6,
+};
+
+// 年間税収単価（円/人・年）
 const TAX_PER_POP = 180000;
 const TAX_PER_JOB = {
   commercial: 260000,
@@ -12,11 +22,10 @@ const TAX_PER_JOB = {
   industry: 320000,
   agriculture: 90000,
 };
-// 固定資産税の実効年率（地価×面積×開発度×係数）
 const PROPERTY_TAX_RATE = 0.0045;
 
-export function stepEconomy(game, { demand, traffic = null } = {}) {
-  const { mesh } = game.world;
+export function stepEconomy(game, { demand, traffic = null, tazCtx = null } = {}) {
+  const { mesh, graph } = game.world;
   const s = createEmptyStats();
   if (demand) s.demand = { ...demand };
   if (traffic?.modeShare) {
@@ -28,37 +37,119 @@ export function stepEconomy(game, { demand, traffic = null } = {}) {
   }
 
   let tax = 0;
+  let gdpPrimary = 0;
+  let gdpSecondary = 0;
+  let gdpCommercial = 0;
+  let gdpOffice = 0;
+
   for (const cell of mesh.cells.values()) {
-    if (!cell.zone && cell.dev <= 0) continue;
+    if (!cell.zone && cell.dev <= 0) {
+      cell.gdp = 0;
+      cell.dayPop = 0;
+      continue;
+    }
+
     const pop = cell.pop || 0;
     const j = cell.jobs;
+    const cJobs = j.commercial || 0;
+    const oJobs = j.office || 0;
+    const iJobs = j.industry || 0;
+    const aJobs = j.agriculture || 0;
+
+    // 昼間人口（残留住民 42% + 通勤従業者 + 商業来街者）
+    cell.dayPop = Math.round(pop * 0.42 + oJobs * 1.05 + cJobs * 1.65 + iJobs * 1.0 + aJobs * 0.95);
+
+    // 集積の経済ボーナス（1km TAZ 畳み込み値）
+    let agg = 0;
+    if (tazCtx) {
+      const [tx, ty] = tazCoords(cell.gx, cell.gy, TAZ_STRIDE);
+      agg = tazCtx.get(`${tx},${ty}`)?.agg || 0;
+    }
+
+    const indUnit = cell.zone === 'I_HEAVY' ? GDP_PER_JOB.industryHeavy : GDP_PER_JOB.industryLight;
+    const cGdpPrimary = aJobs * GDP_PER_JOB.agriculture;
+    const cGdpSecondary = iJobs * indUnit * (1 + 0.15 * agg);
+    const cGdpCommercial = cJobs * GDP_PER_JOB.commercial * (1 + 0.25 * agg);
+    const cGdpOffice = oJobs * GDP_PER_JOB.office * (1 + 0.45 * agg);
+    cell.gdp = Math.round(cGdpPrimary + cGdpSecondary + cGdpCommercial + cGdpOffice);
+
+    gdpPrimary += cGdpPrimary;
+    gdpSecondary += cGdpSecondary;
+    gdpCommercial += cGdpCommercial;
+    gdpOffice += cGdpOffice;
+
     s.pop += pop;
-    s.dayPop += cell.dayPop || 0;
-    s.jobsBySector.commercial += j.commercial || 0;
-    s.jobsBySector.office += j.office || 0;
-    s.jobsBySector.industry += j.industry || 0;
-    s.jobsBySector.agriculture += j.agriculture || 0;
+    s.dayPop += cell.dayPop;
+    s.jobsBySector.commercial += cJobs;
+    s.jobsBySector.office += oJobs;
+    s.jobsBySector.industry += iJobs;
+    s.jobsBySector.agriculture += aJobs;
 
     // 住民税 + 事業・法人税 + 固定資産税
     tax += pop * TAX_PER_POP;
-    tax += (j.commercial || 0) * TAX_PER_JOB.commercial;
-    tax += (j.office || 0) * TAX_PER_JOB.office;
-    tax += (j.industry || 0) * TAX_PER_JOB.industry;
-    tax += (j.agriculture || 0) * TAX_PER_JOB.agriculture;
+    tax += cJobs * TAX_PER_JOB.commercial;
+    tax += oJobs * TAX_PER_JOB.office;
+    tax += iJobs * TAX_PER_JOB.industry;
+    tax += aJobs * TAX_PER_JOB.agriculture;
     if (cell.dev > 0 && cell.landValue > 0) {
       tax += cell.landValue * CELL_AREA_M2 * cell.dev * PROPERTY_TAX_RATE;
     }
   }
+
+  // 運輸・広域物流セクターの付加価値（年間換算）
+  const pkm = s.passengerKm;
+  let hubGdp = 0;
+  for (const n of graph.nodes.values()) {
+    if (n.kind === 'port' || n.kind === 'airport') hubGdp += (n.ridership || 0) * 1800 * 300;
+  }
+  const gdpTransport = Math.round(
+    ((pkm.rail || 0) * 28 + (pkm.shinkansen || 0) * 45 + (pkm.road || 0) * 18) * 300 + hubGdp,
+  );
 
   s.jobs =
     s.jobsBySector.commercial +
     s.jobsBySector.office +
     s.jobsBySector.industry +
     s.jobsBySector.agriculture;
+
+  s.gdpBySector = {
+    primary: Math.round(gdpPrimary),
+    secondary: Math.round(gdpSecondary),
+    commercial: Math.round(gdpCommercial),
+    office: Math.round(gdpOffice),
+    transport: gdpTransport,
+  };
+  s.gdp =
+    s.gdpBySector.primary +
+    s.gdpBySector.secondary +
+    s.gdpBySector.commercial +
+    s.gdpBySector.office +
+    s.gdpBySector.transport;
+  s.gdpPerCapita = s.pop > 0 ? Math.round(s.gdp / s.pop) : 0;
+
   s.tax = Math.round(tax);
   s.upkeep = Math.round(computeWorldUpkeep(game.world));
 
   game.money += (s.tax - s.upkeep) / 12;
   game.stats = s;
+
+  // 月次履歴をリングバッファで蓄積（最大240ヶ月=20年分）
+  if (!Array.isArray(game.history)) game.history = [];
+  game.history.push({
+    m: game.monthIndex,
+    pop: s.pop,
+    jobs: s.jobs,
+    gdp: s.gdp,
+    tax: s.tax,
+    upkeep: s.upkeep,
+    modeShare: {
+      rail: Math.round((s.modeShare.rail || 0) * 1000) / 1000,
+      shinkansen: Math.round((s.modeShare.shinkansen || 0) * 1000) / 1000,
+      road: Math.round((s.modeShare.road || 0) * 1000) / 1000,
+      walk: Math.round((s.modeShare.walk || 0) * 1000) / 1000,
+    },
+  });
+  if (game.history.length > 240) game.history.shift();
+
   return s;
 }
