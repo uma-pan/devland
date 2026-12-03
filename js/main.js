@@ -1,7 +1,7 @@
 import { registerBasemap, BASE_SOURCES, BASE_LAYERS } from './basemap.js';
 import { distKm, rng, arcThenStraight, headingAt, setRefLat, toXY, toLL } from './geo.js';
 import { elevation, ensureAround, ensurePath, ensureTerrain } from './terrain.js';
-import { REGION, START_YEAR, SETTLEMENTS, ZONES, CAP, WAYS, R_CAP_KM, STATION_COST, PORT_COST, START_MONEY, TECH, unlocked, era, SERVICES, NEEDS } from './city/data.js';
+import { REGION, START_YEAR, SETTLEMENTS, ZONES, CAP, WAYS, R_CAP_KM, STATION_COST, PORT_COST, START_MONEY, MAX_LEVEL, SERVICES, NEEDS } from './city/data.js';
 import { newWorld, addRoad, removeRoad, makeLotsFor, rebuildIndex, lotsNear, nearestRoadPoint, settlementLayout, settlementFill } from './city/world.js';
 import { stepMonth, autoRoadPath } from './city/sim.js';
 import { evaluateWay } from './city/cost.js';
@@ -33,7 +33,6 @@ function newGameState() {
   return { version: 2, monthIndex: 0, money: START_MONEY, world: newWorld(), settlements: SETTLEMENTS.map((s) => ({ ...s })), stats: null, ready: false, capital: null };
 }
 const yearOf = () => START_YEAR + Math.floor(game.monthIndex / 12);
-const fracYear = () => START_YEAR + game.monthIndex / 12;
 
 // 保存は道・駅・港と、区画の用途と段階だけ。区画の形は道から作り直す
 function save() {
@@ -272,12 +271,11 @@ function refreshTop() {
 
 function refreshOptions() {
   if (!game) return;
-  const y = fracYear();
   document.querySelectorAll('.seg button[data-v]').forEach((b) => {
     const key = b.parentElement.dataset.opt;
     const v = b.dataset.v;
     b.classList.toggle('on', opt[key] === v);
-    if (WAYS[v]) { b.disabled = !unlocked(WAYS[v].unlock, y); b.title = b.disabled ? `${TECH.find((t) => t.key === WAYS[v].unlock).year}年から使えます` : ''; }
+    if (WAYS[v]) { b.disabled = false; b.title = ''; }
   });
   $('roadOpts').hidden = tool !== 'road';
   $('railOpts').hidden = tool !== 'rail';
@@ -285,15 +283,13 @@ function refreshOptions() {
   $('buildOpts').hidden = tool !== 'build';
   document.querySelectorAll('#buildOpts button[data-v]').forEach((b) => {
     const sv = SERVICES[b.dataset.v];
-    b.disabled = y < sv.year;
-    b.title = b.disabled ? `${sv.year}年から使えます` : `${yen(sv.cost)}・維持費 年${yen(sv.upkeep)}・届く範囲 ${sv.radius}km`;
+    b.disabled = false;
+    b.title = `${yen(sv.cost)}・維持費 年${yen(sv.upkeep)}・届く範囲 ${sv.radius}km`;
   });
   document.querySelectorAll('.tools button').forEach((b) => {
     b.classList.toggle('on', b.dataset.tool === tool);
-    if (b.dataset.tool === 'rail' || b.dataset.tool === 'station') {
-      b.disabled = !unlocked('rail', y);
-      b.title = b.disabled ? `${TECH.find((t) => t.key === 'rail').year}年から使えます` : '';
-    }
+    b.disabled = false;
+    b.title = '';
   });
   const hints = {
     view: '区画や集落をクリックすると詳しい情報が出ます。',
@@ -340,7 +336,7 @@ function refreshInfo() {
     }
     const cap = l.zone ? CAP[l.zone][l.level] : 0;
     el.innerHTML = `<h3>${l.zone ? ZONES[l.zone].name : '空き地'}の区画</h3><dl>
-      <dt>段階</dt><dd>${l.level ? `${l.level}（この時代は${era.maxLevel(fracYear())}まで）` : (l.zone ? 'まだ建っていない' : '—')}</dd>
+      <dt>段階</dt><dd>${l.level ? `${l.level}（最大${MAX_LEVEL}）` : (l.zone ? 'まだ建っていない' : '—')}</dd>
       <dt>${l.zone === 'R' ? '住む人' : '働く人'}</dt><dd>${people(cap)}</dd>
       <dt>地価</dt><dd>${pct(l.value || 0)}</dd>
       <dt>届いている建物</dt><dd>${l.cover ? [...l.cover].map((k) => SERVICES[k].name).join('・') : 'なし'}</dd>
@@ -772,10 +768,7 @@ function stepMonthNow(silent) {
   const y0 = yearOf();
   stepMonth(game);
   const y = yearOf();
-  if (!silent && y !== y0) {
-    for (const t of TECH) if (t.year === y) log(`${y}年：${t.name}が使えるようになりました`);
-    save();
-  }
+  if (!silent && y !== y0) save();
   if (!silent && game.monthIndex % 3 === 0) growSettlements();
 }
 // 集落が手狭になったら、自然に道を伸ばす

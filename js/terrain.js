@@ -1,6 +1,5 @@
 // 国土地理院の標高タイル（dem_png, z10）を必要な所だけ読み込み、任意地点の標高を返す。
 // 海は NaN、まだ読み込んでいない所は undefined。
-import { isMeijiWater, isReclaimed, pixelLonLat } from './basemap.js';
 
 const Z = 10;
 const tiles = new Map(); // "x/y" -> Float32Array | 'sea' | null（失敗）
@@ -29,23 +28,6 @@ async function loadTile(x, y) {
         const v = d[i * 4] * 65536 + d[i * 4 + 1] * 256 + d[i * 4 + 2];
         h[i] = v === 8388608 ? NaN : (v < 8388608 ? v : v - 16777216) * 0.01;
       }
-      // 明治期の低湿地タイルがある所は、当時の海・川を水として扱う
-      try {
-        const r2 = await fetch(`https://cyberjapandata.gsi.go.jp/xyz/swale/${Z}/${x}/${y}.png`);
-        if (r2.ok) {
-          const b2 = await createImageBitmap(await r2.blob());
-          const c2 = new OffscreenCanvas(256, 256).getContext('2d');
-          c2.drawImage(b2, 0, 0);
-          const w = c2.getImageData(0, 0, 256, 256).data;
-          for (let i = 0; i < h.length; i++) {
-            if (isMeijiWater(w[i * 4], w[i * 4 + 1], w[i * 4 + 2], w[i * 4 + 3])) h[i] = NaN;
-            else if (w[i * 4 + 3] < 200) {
-              const [lon, lat] = pixelLonLat(Z, x, y, i % 256 + 0.5, Math.floor(i / 256) + 0.5);
-              if (isReclaimed(lon, lat, h[i])) h[i] = NaN;
-            }
-          }
-        }
-      } catch (e) { /* 無ければそのまま */ }
       tiles.set(key, h);
     } catch (e) {
       tiles.set(key, null);

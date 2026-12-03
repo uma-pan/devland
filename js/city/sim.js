@@ -1,7 +1,7 @@
 // 毎月の計算：つながり（道と鉄道のまとまり）、需要、区画の成長、集落の自然な広がり、税と維持費
 import { toXY, toLL, distKm, rng } from '../geo.js';
 import { elevation } from '../terrain.js';
-import { CAP, TAX, WAYS, era, START_YEAR, STATION_COST, SERVICES, NEEDS } from './data.js';
+import { CAP, TAX, WAYS, MAX_LEVEL, IMMIGRATION_BASE, FARM_YIELD, STATION_COST, SERVICES, NEEDS } from './data.js';
 import { Grid, nearestRoadPoint, segDist } from './world.js';
 
 const clamp = (x, a, b) => Math.max(a, Math.min(b, x));
@@ -42,7 +42,6 @@ export function newStats() { return { pop: 0, jobs: 0, demand: { R: 0, C: 0, I: 
 
 export function stepMonth(game) {
   const w = game.world;
-  const year = START_YEAR + game.monthIndex / 12;
   const R = rng((game.monthIndex + 1) * 2654435761);
   const { comp, portComp } = components(w);
   const settleComp = new Map();
@@ -62,8 +61,8 @@ export function stepMonth(game) {
     if (l.zone === 'R') a.res += CAP.R[l.level];
     else if (l.zone) a[l.zone] += CAP[l.zone][l.level];
   }
-  const imm = era.immigration(year);
-  const yieldF = era.farmYield(year);
+  const imm = IMMIGRATION_BASE;
+  const yieldF = FARM_YIELD;
   const demand = new Map();
   for (const [c, a] of agg) {
     const port = portComp.has(c);
@@ -92,7 +91,7 @@ export function stepMonth(game) {
   if (game.monthIndex % 3 === 0 || game.coverDirty !== false) { coverage(w); game.coverDirty = false; }
 
   // 区画の成長
-  const maxLv = era.maxLevel(year);
+  const maxLv = MAX_LEVEL;
   for (const l of w.lots) {
     if (!l.zone) continue;
     const c = comp.get(l.road);
