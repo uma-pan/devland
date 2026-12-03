@@ -1,0 +1,150 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { setRefLat, distKm } from '../js/geo.js';
+import { _setTileForTest, _clearTilesForTest, _tileCoordsForTest } from '../js/terrain.js';
+import {
+  MeshGrid,
+  cellKey,
+  parseCellKey,
+  llToGrid,
+  gridCenterLL,
+  gridBoundsPoly,
+  tazKey,
+} from '../js/model/grid.js';
+
+const SAPPORO = [141.35, 43.06];
+setRefLat(43.2);
+
+function seedFlatLandAround(lon, lat, elev = 20) {
+  _clearTilesForTest();
+  const { tx, ty } = _tileCoordsForTest(lon, lat);
+  for (let dx = -1; dx <= 1; dx++) {
+    for (let dy = -1; dy <= 1; dy++) {
+      _setTileForTest(tx + dx, ty + dy, new Float32Array(256 * 256).fill(elev));
+    }
+  }
+}
+
+test('grid coordinate conversion round-trips accurately and builds 250m polygons', () => {
+  const [gx, gy] = llToGrid(...SAPPORO);
+  const center = gridCenterLL(gx, gy);
+  const [gx2, gy2] = llToGrid(...center);
+  assert.equal(gx2, gx);
+  assert.equal(gy2, gy);
+  assert.deepEqual(parseCellKey(cellKey(gx, gy)), [gx, gy]);
+
+  const poly = gridBoundsPoly(gx, gy);
+  assert.equal(poly.length, 5);
+  assert.deepEqual(poly[0], poly[4]);
+  const widthKm = distKm(poly[0], poly[1]);
+  const heightKm = distKm(poly[1], poly[2]);
+  assert.ok(Math.abs(widthKm - 0.25) < 1e-6, `width ${widthKm}`);
+  assert.ok(Math.abs(heightKm - 0.25) < 1e-6, `height ${heightKm}`);
+});
+
+test('setZone allows buildable land, rejects water/unbuildable, and prunes on clear', () => {
+  seedFlatLandAround(...SAPPORO, 25);
+  const grid = new MeshGrid();
+  const [gx, gy] = llToGrid(...SAPPORO);
+
+  assert.equal(grid.setZone(gx, gy, 'R_HIGH'), true);
+  assert.equal(grid.size, 1);
+  const cell = grid.get(gx, gy);
+  assert.equal(cell.zone, 'R_HIGH');
+  assert.equal(cell.terrain.isWater, false);
+  assert.equal(cell.terrain.buildable, 1);
+
+  // Clear zone prunes empty cell to keep map sparse
+  assert.equal(grid.setZone(gx, gy, null), true);
+  assert.equal(grid.size, 0);
+
+  // Sea tile rejects zoning
+  _clearTilesForTest();
+  const { tx, ty } = _tileCoordsForTest(...SAPPORO);
+  _setTileForTest(tx, ty, 'sea');
+  assert.equal(grid.setZone(gx, gy, 'R_LOW'), false);
+  assert.equal(grid.size, 0);
+
+  // High mountain (>= 1000m) rejects zoning
+  seedFlatLandAround(...SAPPORO, 1200);
+  assert.equal(grid.setZone(gx, gy, 'C_LOW'), false);
+  assert.equal(grid.size, 0);
+});
+
+test('cellsInRadius finds expected cells within circular brush', () => {
+  seedFlatLandAround(...SAPPORO, 15);
+  const grid = new MeshGrid();
+  const cells = grid.cellsInRadius(SAPPORO, 0.5, { create: true });
+  // Circle of radius 0.5km has area ~0.785 km^2 => ~12 cells of 0.0625 km^2
+  assert.ok(cells.length >= 9 && cells.length <= 16, `unexpected cell count: ${cells.length}`);
+  for (const c of cells) {
+    assert.ok(distKm(SAPPORO, c.ll) <= 0.5 + 1e-6);
+  }
+});
+
+test('aggregateToMacro rolls up 250m cells into 1km TAZ buckets accurately', () => {
+  seedFlatLandAround(...SAPPORO, 20);
+  const grid = new MeshGrid();
+  const [gx, gy] = llToGrid(...SAPPORO);
+  const baseGx = Math.floor(gx / 4) * 4;
+  const baseGy = Math.floor(gy / 4) * 4;
+
+  grid.setZone(baseGx, baseGy, 'R_HIGH');
+  grid.setZone(baseGx + 1, baseGy, 'R_HIGH');
+  grid.setZone(baseGx, baseGy + 1, 'C_HIGH');
+  // Cell in adjacent TAZ
+  grid.setZone(baseGx + 4, baseGy, 'O_HIGH');
+
+  grid.get(baseGx, baseGy).pop = 1000;
+  grid.get(baseGx, baseGy).dev = 0.5;
+  grid.get(baseGx + 1, baseGy).pop = 1500;
+  grid.get(baseGx + 1, baseGy).dev = 0.7;
+  grid.get(baseGx, baseGy + 1).jobs.commercial = 800;
+  grid.get(baseGx, baseGy + 1).dev = 0.6;
+  grid.get(baseGx + 4, baseGy).jobs.office = 2000;
+  grid.get(baseGx + 4, baseGy).dev = 0.8;
+
+  const macro = grid.aggregateToMacro(4);
+  assert.equal(macro.size, 2);
+
+  const m0 = macro.get(tazKey(baseGx, baseGy, 4));
+  assert.equal(m0.cellCount, 3);
+  assert.equal(m0.pop, 2500);
+  assert.equal(m0.jobs.commercial, 800);
+  assert.equal(m0.dominantZone, 'R_HIGH');
+  assert.ok(Math.abs(m0.avgDev - 0.6) < 1e-6);
+
+  const m1 = macro.get(tazKey(baseGx + 4, baseGy, 4));
+  assert.equal(m1.cellCount, 1);
+  assert.equal(m1.jobs.office, 2000);
+  assert.equal(m1.dominantZone, 'O_HIGH');
+});
+
+test('toGeoJSON and serialize/deserialize round-trip cleanly', () => {
+  seedFlatLandAround(...SAPPORO, 20);
+  const grid = new MeshGrid();
+  const [gx, gy] = llToGrid(...SAPPORO);
+  grid.setZone(gx, gy, 'O_HIGH');
+  grid.get(gx, gy).dev = 0.42;
+
+  const fine = grid.toGeoJSON({ macro: false });
+  assert.equal(fine.type, 'FeatureCollection');
+  assert.equal(fine.features.length, 1);
+  assert.equal(fine.features[0].properties.z, 'O_HIGH');
+  assert.equal(fine.features[0].properties.dev, 0.42);
+  assert.equal(fine.features[0].geometry.type, 'Polygon');
+  assert.equal(fine.features[0].geometry.coordinates[0].length, 5);
+
+  const macro = grid.toGeoJSON({ macro: true });
+  assert.equal(macro.features.length, 1);
+  assert.equal(macro.features[0].properties.macro, true);
+
+  const saved = grid.serialize();
+  assert.deepEqual(saved, [[cellKey(gx, gy), 'O_HIGH', 0.42]]);
+
+  const grid2 = new MeshGrid();
+  grid2.deserialize(saved, { sample: true });
+  assert.equal(grid2.size, 1);
+  assert.equal(grid2.get(gx, gy).zone, 'O_HIGH');
+  assert.equal(grid2.get(gx, gy).dev, 0.42);
+});

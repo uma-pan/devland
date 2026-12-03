@@ -1,6 +1,7 @@
 // 世界の状態：道と線路、道沿いの区画、駅、港、集落。区画は道の形から毎回同じように作り直せる
-import { toXY, toLL, distKm, pathLengthKm, rng } from '../geo.js';
+import { toXY, toLL, pathLengthKm } from '../geo.js';
 import { elevation } from '../terrain.js';
+import { MeshGrid } from '../model/grid.js';
 import { WAYS, CAP } from './data.js';
 
 export const LOT_STEP = 0.08;   // 区画の間口（km）
@@ -34,7 +35,7 @@ function segDist(p, a, b) {
 export function newWorld() {
   return {
     roads: [], stations: [], ports: [], lots: [], lotByKey: new Map(),
-    lotGrid: new Grid(0.1), segGrid: new Grid(0.1), nextId: 1,
+    lotGrid: new Grid(0.1), segGrid: new Grid(0.1), mesh: new MeshGrid(), nextId: 1,
   };
 }
 

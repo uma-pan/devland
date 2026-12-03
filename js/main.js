@@ -6,6 +6,7 @@ import { START_YEAR, ZONES, CAP, WAYS, R_CAP_KM, STATION_COST, PORT_COST, START_
 import { newWorld, addRoad, removeRoad, rebuildIndex, lotsNear, nearestRoadPoint } from './city/world.js';
 import { stepMonth } from './city/sim.js';
 import { evaluateWay } from './city/cost.js';
+import { initMeshLayers, updateMeshLayer } from './view/mapLayers.js';
 
 const ACTIVE_REGION = getRegion(DEFAULT_REGION_ID);
 setRefLat(ACTIVE_REGION.refLat);
@@ -125,6 +126,7 @@ map.on('load', async () => {
     'fill-color': ['case', ['!=', ['get', 's'], ''], ['get', 'sc'], ['>', ['get', 'lv'], 1], ['interpolate', ['linear'], ['get', 'lv'], 1, zoneColor, 5, zoneDark], zoneColor],
     'fill-opacity': ['case', ['!=', ['get', 's'], ''], 0.95, ['==', ['get', 'z'], ''], 0.0, ['==', ['get', 'lv'], 0], 0.22, 0.92],
   } });
+  initMeshLayers(map, 'lots');
   map.addLayer({ id: 'lots-line', type: 'line', source: 'lots', minzoom: 12.5, paint: {
     'line-color': ['case', ['!=', ['get', 's'], ''], '#23202e', ['==', ['get', 'z'], ''], '#a59dbb', zoneDark],
     'line-width': ['case', ['==', ['get', 'z'], ''], 0.5, ['==', ['get', 'lv'], 0], 1, 0.4],
@@ -162,13 +164,23 @@ map.on('load', async () => {
 });
 
 // 見えている範囲の地形を読み込む（引く・塗る時の判定に使う）
-map.on('moveend', () => {
+map.on('moveend', async () => {
   if (map.getZoom() < 9) return;
   const b = map.getBounds();
-  ensureTerrain({ west: b.getWest(), east: b.getEast(), south: b.getSouth(), north: b.getNorth() }, 60);
+  await ensureTerrain({ west: b.getWest(), east: b.getEast(), south: b.getSouth(), north: b.getNorth() }, 60);
+  game?.world?.mesh?.refreshAllTerrain();
 });
 
 // ---------- 描画 ----------
+let lastMeshMacro = null;
+function refreshMesh() {
+  if (!game?.world?.mesh) return;
+  const z = map.getZoom();
+  lastMeshMacro = z < 9.5;
+  updateMeshLayer(map, game.world.mesh, { zoom: z });
+}
+window.__refreshMesh = refreshMesh;
+
 function refreshLots() {
   if (!game) return;
   const show = tool === 'zone';
@@ -221,6 +233,7 @@ map.on('zoom', () => {
   const z = map.getZoom();
   document.body.classList.toggle('hide-st-lbl', z < 11);
   document.body.classList.toggle('hide-svc', z < 12);
+  if (game?.world?.mesh?.size && (z < 9.5) !== lastMeshMacro) refreshMesh();
 });
 
 function refreshTop() {
@@ -277,7 +290,7 @@ function refreshOptions() {
   $('toolHint').textContent = hints[tool];
 }
 
-function refreshAll() { refreshLots(); refreshWays(); refreshTop(); refreshOptions(); refreshInfo(); refreshUndo(); }
+function refreshAll() { refreshMesh(); refreshLots(); refreshWays(); refreshTop(); refreshOptions(); refreshInfo(); refreshUndo(); }
 
 // ---------- 情報欄 ----------
 let selected = null;
