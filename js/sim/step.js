@@ -2,6 +2,7 @@
 import { computeNetworkState } from './network.js';
 import { computeAccessibility } from './access.js';
 import { stepLandUse } from './landuse.js';
+import { stepTraffic } from './traffic.js';
 import { stepEconomy } from './economy.js';
 
 export function stepSimulation(game) {
@@ -16,9 +17,12 @@ export function stepSimulation(game) {
   // Stage 3: 地価・需要・250mセル連続成長
   const { demand, tazCtx } = stepLandUse(world, accessInfo);
 
-  // Stage 5: 財政収支・統計集計（Stage 4 交通配分は #09 で統合）
-  const stats = stepEconomy(game, { demand });
+  // Stage 4: Node単位OD推計・多項ロジット分担・交通配分・混雑率還元
+  const traffic = stepTraffic(world, network, accessInfo);
+
+  // Stage 5: 財政収支・統計集計
+  const stats = stepEconomy(game, { demand, traffic, tazCtx });
 
   game.monthIndex++;
-  return { network, accessInfo, demand, tazCtx, stats };
+  return { network, accessInfo, demand, tazCtx, traffic, stats };
 }

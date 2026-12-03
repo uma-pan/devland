@@ -15,12 +15,17 @@ const TAX_PER_JOB = {
 // 固定資産税の実効年率（地価×面積×開発度×係数）
 const PROPERTY_TAX_RATE = 0.0045;
 
-export function stepEconomy(game, { demand, modeShare = null } = {}) {
+export function stepEconomy(game, { demand, traffic = null } = {}) {
   const { mesh } = game.world;
   const s = createEmptyStats();
   if (demand) s.demand = { ...demand };
-  if (modeShare) s.modeShare = { ...modeShare };
-  else if (game.stats?.modeShare) s.modeShare = { ...game.stats.modeShare };
+  if (traffic?.modeShare) {
+    s.modeShare = { ...traffic.modeShare };
+    s.passengerKm = { ...traffic.passengerKm };
+    s.totalTrips = traffic.totalTrips || 0;
+  } else if (game.stats?.modeShare) {
+    s.modeShare = { ...game.stats.modeShare };
+  }
 
   let tax = 0;
   for (const cell of mesh.cells.values()) {

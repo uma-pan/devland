@@ -155,3 +155,41 @@ test('100-turn headless simulation grows population, establishes land-value grad
     `expected station-adjacent land value (${cNear.landValue}) > suburban (${cFar.landValue})`,
   );
 });
+
+test('100-turn OD logit mode share, edge flow assignment, and BPR congestion stay stable and sum to 1', async () => {
+  const { stepSimulation } = await import('../js/sim/step.js');
+  seedFlat(...BASE, 3);
+  const game = createGameState(region);
+  const { graph, mesh } = game.world;
+
+  // 住宅エリア（南）とオフィス・商業エリア（北12km）を在来線＋主要幹線の両方で接続
+  graph.addEdgePath([offsetLL(BASE, 0.2, 0.2), offsetLL(BASE, 0.2, 12.2)], 'arterial');
+  graph.addEdgePath([offsetLL(BASE, 0.4, 0.4), offsetLL(BASE, 0.4, 12.4)], 'rail');
+  const stSouth = graph.placeFacilityOnEdge(offsetLL(BASE, 0.4, 0.4), 'station', { snapKm: 0.6, name: '南駅' }).node;
+  const stNorth = graph.placeFacilityOnEdge(offsetLL(BASE, 0.4, 12.4), 'station', { snapKm: 0.6, name: '北CBD駅' }).node;
+
+  // 南駅周辺に高密度住宅、北CBD駅周辺にオフィス＋商業、港近くに工業をゾーニング
+  for (const [gx, gy] of mesh.gridCoordsInRadius(offsetLL(BASE, 0.5, 0.6), 1.0)) mesh.setZone(gx, gy, 'R_HIGH');
+  for (const [gx, gy] of mesh.gridCoordsInRadius(offsetLL(BASE, 0.5, 12.4), 0.9)) mesh.setZone(gx, gy, 'O_HIGH');
+  for (const [gx, gy] of mesh.gridCoordsInRadius(offsetLL(BASE, 1.2, 12.4), 0.6)) mesh.setZone(gx, gy, 'C_HIGH');
+  for (const [gx, gy] of mesh.gridCoordsInRadius(offsetLL(BASE, 1.0, 0.3), 0.5)) mesh.setZone(gx, gy, 'I_LIGHT');
+
+  let lastRes = null;
+  for (let m = 0; m < 100; m++) {
+    lastRes = stepSimulation(game);
+    const ms = game.stats.modeShare;
+    const sum = (ms.rail || 0) + (ms.shinkansen || 0) + (ms.road || 0) + (ms.walk || 0);
+    assert.ok(Math.abs(sum - 1) < 1e-6, `modeShare sum != 1 at month ${m}: ${sum}`);
+    for (const e of graph.edges.values()) {
+      assert.ok(Number.isFinite(e.flowPassenger) && e.flowPassenger >= 0);
+      assert.ok(Number.isFinite(e.congestion) && e.congestion >= 0 && e.congestion <= 3);
+      assert.ok(Number.isFinite(e.effectiveTimeMin) && e.effectiveTimeMin > 0);
+    }
+  }
+
+  assert.ok(lastRes.traffic.totalTrips > 5000, `expected >5000 daily trips, got ${lastRes.traffic.totalTrips}`);
+  assert.ok(game.stats.modeShare.rail > 0.1, `expected meaningful rail mode share, got ${JSON.stringify(game.stats.modeShare)}`);
+  assert.ok(stSouth.ridership > 1000 && stNorth.ridership > 1000, `expected station ridership >1000: ${stSouth.ridership}, ${stNorth.ridership}`);
+  const railEdge = [...graph.edges.values()].find((e) => e.mode === 'rail');
+  assert.ok(railEdge.flowPassenger > 1000, `expected rail edge passenger flow >1000, got ${railEdge.flowPassenger}`);
+});
