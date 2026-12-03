@@ -348,6 +348,88 @@ export class MeshGrid {
     return { type: 'FeatureCollection', features };
   }
 
+  // 開発度・用途に応じた自動成長の生活道路（細街路・街区グリッド）をプロシージャルに生成する
+  // ビューポート bbox を渡すことで画面内セルのみを高速に生成する
+  toLocalStreetsGeoJSON(bbox = null) {
+    const features = [];
+    let gx0 = -Infinity, gy0 = -Infinity, gx1 = Infinity, gy1 = Infinity;
+    if (bbox) {
+      const [x0, y0] = toXY([bbox.west, bbox.south]);
+      const [x1, y1] = toXY([bbox.east, bbox.north]);
+      [gx0, gy0] = xyToGrid(x0, y0);
+      [gx1, gy1] = xyToGrid(x1, y1);
+    }
+
+    for (const cell of this.cells.values()) {
+      const d = cell.localRoadDensity || 0;
+      if (!cell.zone || d < 0.12) continue;
+      if (cell.gx < gx0 || cell.gx > gx1 || cell.gy < gy0 || cell.gy > gy1) continue;
+
+      const x0 = cell.gx * CELL_KM;
+      const y0 = cell.gy * CELL_KM;
+      // セル座標ベースの決定論的シード（0..1）
+      const h1 = (((cell.gx * 73856093) ^ (cell.gy * 19349663)) >>> 0) % 1000 / 1000;
+      const h2 = (((cell.gx * 83492791) ^ (cell.gy * 2971215073)) >>> 0) % 1000 / 1000;
+      const z = cell.zone;
+      const lines = [];
+
+      const addH = (fracY, f0 = 0, f1 = 1) => {
+        const y = y0 + CELL_KM * fracY;
+        lines.push([toLL([x0 + CELL_KM * f0, y]), toLL([x0 + CELL_KM * f1, y])]);
+      };
+      const addV = (fracX, f0 = 0, f1 = 1) => {
+        const x = x0 + CELL_KM * fracX;
+        lines.push([toLL([x, y0 + CELL_KM * f0]), toLL([x, y0 + CELL_KM * f1])]);
+      };
+
+      if (z === 'A') {
+        // 農地は外周の細い農道のみ
+        addH(0.5);
+      } else if (z === 'I_LIGHT' || z === 'I_HEAVY') {
+        // 工業は大区画の直線アクセス路
+        addH(0.5);
+        if (d >= 0.45) addV(0.5);
+      } else if (z === 'R_HIGH' || z === 'C_HIGH' || z === 'O_HIGH') {
+        // 高密度市街地：成長に応じて 1x1 -> 2x2 -> 3x3 の緻密な都市街区グリッドへ発展
+        if (d < 0.4) {
+          addH(0.5);
+          addV(0.5);
+        } else if (d < 0.72) {
+          addH(0.33); addH(0.67);
+          addV(0.33); addV(0.67);
+        } else {
+          addH(0.25); addH(0.5); addH(0.75);
+          addV(0.25); addV(0.5); addV(0.75);
+        }
+      } else {
+        // 低密度住宅・近隣商業：幹線とT字路が混ざる住宅街区パターン
+        const m1 = 0.44 + h1 * 0.12;
+        const m2 = 0.44 + h2 * 0.12;
+        addH(m1);
+        addV(m2);
+        if (d >= 0.42) {
+          if (h1 > 0.5) addH(0.22, 0, m2);
+          else addH(0.78, m2, 1);
+          if (h2 > 0.5) addV(0.22, m1, 1);
+          else addV(0.78, 0, m1);
+        }
+        if (d >= 0.75) {
+          addH(h1 > 0.5 ? 0.78 : 0.22);
+          addV(h2 > 0.5 ? 0.78 : 0.22);
+        }
+      }
+
+      if (lines.length) {
+        features.push({
+          type: 'Feature',
+          properties: { d, z },
+          geometry: { type: 'MultiLineString', coordinates: lines },
+        });
+      }
+    }
+    return { type: 'FeatureCollection', features };
+  }
+
   // 永続化用のコンパクト表現（派生値や地形キャッシュは保存しない）
   serialize() {
     const out = [];

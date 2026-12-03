@@ -148,3 +148,29 @@ test('toGeoJSON and serialize/deserialize round-trip cleanly', () => {
   assert.equal(grid2.get(gx, gy).zone, 'O_HIGH');
   assert.equal(grid2.get(gx, gy).dev, 0.42);
 });
+
+test('toLocalStreetsGeoJSON generates denser urban grids as localRoadDensity grows and respects bbox', () => {
+  seedFlatLandAround(...SAPPORO, 20);
+  const grid = new MeshGrid();
+  const [gx, gy] = llToGrid(...SAPPORO);
+  grid.setZone(gx, gy, 'O_HIGH');
+  const cell = grid.get(gx, gy);
+
+  // 未成長時は生活道路なし
+  cell.localRoadDensity = 0.05;
+  assert.equal(grid.toLocalStreetsGeoJSON().features.length, 0);
+
+  // 中密度成長で 2x2 (4本)、高密度成長で 3x3 (6本) の街区道路が生成される
+  cell.localRoadDensity = 0.5;
+  const mid = grid.toLocalStreetsGeoJSON();
+  assert.equal(mid.features.length, 1);
+  assert.equal(mid.features[0].geometry.coordinates.length, 4);
+
+  cell.localRoadDensity = 0.85;
+  const high = grid.toLocalStreetsGeoJSON();
+  assert.equal(high.features[0].geometry.coordinates.length, 6);
+
+  // 遠くの bbox を指定すると0件にフィルタリングされる
+  const empty = grid.toLocalStreetsGeoJSON({ west: 144, east: 145, south: 43, north: 44 });
+  assert.equal(empty.features.length, 0);
+});

@@ -114,9 +114,23 @@ export function initMeshLayers(map, beforeLayerId = undefined) {
 export function initWorldLayers(map) {
   initMeshLayers(map);
 
-  for (const id of ['infra-edges', 'infra-nodes', 'draft', 'brush', 'snap']) {
+  for (const id of ['local-streets', 'infra-edges', 'infra-nodes', 'draft', 'brush', 'snap']) {
     if (!map.getSource(id)) map.addSource(id, { type: 'geojson', data: EMPTY });
   }
+
+  // 自動成長した生活道路網（骨格インフラの下に繊細な白線で描画）
+  map.addLayer({
+    id: 'local-streets',
+    type: 'line',
+    source: 'local-streets',
+    minzoom: 11.2,
+    layout: { 'line-cap': 'round', 'line-join': 'round' },
+    paint: {
+      'line-color': 'rgba(255, 255, 255, 0.78)',
+      'line-width': ['interpolate', ['linear'], ['zoom'], 11.2, 0.5, 13.5, 1.3, 16, 2.6],
+      'line-opacity': ['interpolate', ['linear'], ['get', 'd'], 0.12, 0.35, 0.8, 0.9],
+    },
+  });
 
   map.addLayer({
     id: 'infra-casing',
@@ -305,11 +319,27 @@ export function setOverlayMode(map, modeId) {
 }
 
 // ズームレベルに応じて 250m セルまたは 1km マクロ集約を切り替え描画する
-export function updateMeshLayer(map, grid, { zoom = map.getZoom() } = {}) {
+export function updateMeshLayer(map, grid, { zoom = map.getZoom(), bounds = null } = {}) {
   const src = map.getSource('mesh-cells');
   if (!src || !grid) return;
   const macro = zoom < 9.5;
   src.setData(grid.toGeoJSON({ macro }));
+  updateLocalStreetsLayer(map, grid, { zoom, bounds });
+}
+
+// ズームイン時に現在ビューポート内の自動成長生活道路を更新する
+export function updateLocalStreetsLayer(map, grid, { zoom = map.getZoom(), bounds = null } = {}) {
+  const src = map.getSource('local-streets');
+  if (!src || !grid) return;
+  if (zoom < 11.2) {
+    src.setData(EMPTY);
+    return;
+  }
+  const bbox = bounds || (() => {
+    const b = map.getBounds();
+    return { west: b.getWest(), east: b.getEast(), south: b.getSouth(), north: b.getNorth() };
+  })();
+  src.setData(grid.toLocalStreetsGeoJSON(bbox));
 }
 
 export function updateGraphLayers(map, graph) {

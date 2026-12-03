@@ -13,7 +13,7 @@ import {
 } from './model/world.js';
 import { llToGrid, totalJobs } from './model/grid.js';
 import { stepSimulation } from './sim/step.js';
-import { OVERLAY_MODES, initWorldLayers, setOverlayMode, updateMeshLayer, updateGraphLayers } from './view/mapLayers.js';
+import { OVERLAY_MODES, initWorldLayers, setOverlayMode, updateMeshLayer, updateLocalStreetsLayer, updateGraphLayers } from './view/mapLayers.js';
 import { createToolController } from './view/tools.js';
 
 const ACTIVE_REGION = getRegion(DEFAULT_REGION_ID);
@@ -406,7 +406,9 @@ map.on('load', async () => {
 });
 
 map.on('moveend', async () => {
-  if (map.getZoom() < 9) return;
+  const z = map.getZoom();
+  if (game?.world?.mesh?.size) updateLocalStreetsLayer(map, game.world.mesh, { zoom: z });
+  if (z < 9) return;
   const b = map.getBounds();
   await ensureTerrain({ west: b.getWest(), east: b.getEast(), south: b.getSouth(), north: b.getNorth() }, 60);
   game?.world?.mesh?.refreshAllTerrain();
