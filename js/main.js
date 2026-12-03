@@ -13,7 +13,7 @@ import {
 } from './model/world.js';
 import { llToGrid, totalJobs } from './model/grid.js';
 import { stepSimulation } from './sim/step.js';
-import { initWorldLayers, updateMeshLayer, updateGraphLayers } from './view/mapLayers.js';
+import { OVERLAY_MODES, initWorldLayers, setOverlayMode, updateMeshLayer, updateGraphLayers } from './view/mapLayers.js';
 import { createToolController } from './view/tools.js';
 
 const ACTIVE_REGION = getRegion(DEFAULT_REGION_ID);
@@ -359,9 +359,44 @@ function refreshAll() {
   refreshInfo();
 }
 
+// ---------- GIS オーバーレイ ----------
+let activeOverlay = 'normal';
+function initOverlayUI() {
+  const bar = $('overlayBar');
+  if (!bar) return;
+  bar.innerHTML = OVERLAY_MODES.map((m) =>
+    `<button data-overlay="${m.id}" class="${m.id === activeOverlay ? 'on' : ''}">${m.label}</button>`
+  ).join('');
+  bar.addEventListener('click', (e) => {
+    const b = e.target.closest('button[data-overlay]');
+    if (b) selectOverlay(b.dataset.overlay);
+  });
+  renderOverlayLegend();
+}
+
+function renderOverlayLegend() {
+  const el = $('overlayLegend');
+  if (!el) return;
+  const def = OVERLAY_MODES.find((m) => m.id === activeOverlay);
+  if (!def || def.id === 'normal') { el.hidden = true; return; }
+  el.hidden = false;
+  el.innerHTML = `<div class="lg-title">${def.legendTitle}</div>
+    <div class="lg-bar" style="background:${def.gradient}"></div>
+    <div class="lg-scale"><span>${def.minLabel}</span><span>${def.maxLabel}</span></div>`;
+}
+
+function selectOverlay(modeId) {
+  activeOverlay = modeId;
+  document.querySelectorAll('#overlayBar button').forEach((b) => b.classList.toggle('on', b.dataset.overlay === modeId));
+  renderOverlayLegend();
+  setOverlayMode(map, modeId);
+}
+initOverlayUI();
+
 // ---------- マップイベント ----------
 map.on('load', async () => {
   initWorldLayers(map);
+  setOverlayMode(map, activeOverlay);
   const saved = loadSaved();
   game = (saved && await restoreGame(saved)) || await createNewGame();
   setLoading(null);
@@ -393,6 +428,10 @@ document.querySelectorAll('#speed button').forEach((b) => b.addEventListener('cl
 window.addEventListener('keydown', (e) => {
   if (e.target.closest('input, textarea') || e.ctrlKey || e.metaKey) return;
   if (e.key === ' ') { setSpeed(speed ? 0 : 1); e.preventDefault(); }
+  else if (e.key === 'v' || e.key === 'V') {
+    const idx = OVERLAY_MODES.findIndex((m) => m.id === activeOverlay);
+    selectOverlay(OVERLAY_MODES[(idx + 1) % OVERLAY_MODES.length].id);
+  }
 });
 
 const MONTH_MS = 1500;
