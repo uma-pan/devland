@@ -1,0 +1,208 @@
+// Stage 3: 地価・需要・250mセル連続成長・生活道路密度のシミュレーション（全セル O(N) 線形処理）
+import { MESH_ZONES, TAZ_STRIDE } from '../config/constants.js';
+import { tazCoords, totalJobs } from '../model/grid.js';
+
+const clamp = (x, a, b) => Math.max(a, Math.min(b, x));
+
+// 1km TAZ の 3×3 畳み込みで集積度と重工業公害スコアを O(M) で算出する
+function computeTazContext(tazMap) {
+  /** @type {Map<string, { agg: number, pollution: number }>} */
+  const ctx = new Map();
+  for (const m of tazMap.values()) {
+    let actSum = 0;
+    let heavySum = 0;
+    for (let dx = -1; dx <= 1; dx++) {
+      for (let dy = -1; dy <= 1; dy++) {
+        const nb = tazMap.get(`${m.tx + dx},${m.ty + dy}`);
+        if (!nb) continue;
+        const w = dx === 0 && dy === 0 ? 1.0 : Math.exp(-Math.hypot(dx, dy) * 0.85);
+        const nbActivity =
+          nb.pop +
+          nb.jobs.commercial * 1.8 +
+          nb.jobs.office * 2.2 +
+          nb.jobs.industry * 0.9;
+        actSum += nbActivity * w;
+        heavySum += (nb.zoneCounts.I_HEAVY || 0) * w;
+      }
+    }
+    ctx.set(m.key, {
+      agg: 1 - Math.exp(-actSum / 45000),
+      pollution: clamp(heavySum * 0.035, 0, 0.35),
+    });
+  }
+  return ctx;
+}
+
+// 域外接続ハブ（港湾・空港・新幹線駅）による移住・企業誘致キャパシティ
+function computeHubPower(graph) {
+  let power = 0;
+  for (const n of graph.nodes.values()) {
+    if (n.kind === 'port') power += 12000;
+    else if (n.kind === 'airport') power += 35000;
+    else if (n.kind === 'shinkansen_station') power += 25000;
+  }
+  return power;
+}
+
+export function computeDemand(world) {
+  const { mesh, graph } = world;
+  let pop = 0;
+  let commercial = 0;
+  let office = 0;
+  let industry = 0;
+  let agriculture = 0;
+
+  for (const cell of mesh.cells.values()) {
+    pop += cell.pop || 0;
+    commercial += cell.jobs.commercial || 0;
+    office += cell.jobs.office || 0;
+    industry += cell.jobs.industry || 0;
+    agriculture += cell.jobs.agriculture || 0;
+  }
+
+  const hubPower = computeHubPower(graph);
+  const workforce = pop * 0.52;
+  const totalJ = commercial + office + industry + agriculture;
+
+  // 白紙状態でもゲートウェイがあれば移住・立地需要がしっかり正になる
+  const migrationDrive = clamp(0.28 + 0.32 * (1 - Math.exp(-hubPower / 30000)), 0.15, 0.65);
+  const R = clamp((totalJ - workforce) / Math.max(2000, workforce) + migrationDrive, -1, 1);
+
+  const targetC = Math.max(500, pop * 0.15 + hubPower * 0.02);
+  const C = clamp((targetC - commercial) / Math.max(600, targetC) + 0.08, -1, 1);
+
+  const targetO = Math.max(400, pop * 0.16 + hubPower * 0.05);
+  const O = clamp((targetO - office) / Math.max(600, targetO) + 0.05, -1, 1);
+
+  const targetI = Math.max(800, pop * 0.14 + hubPower * 0.06);
+  const I = clamp((targetI - industry) / Math.max(800, targetI) + 0.12, -1, 1);
+
+  const targetA = Math.max(150, pop * 0.025 + 150);
+  const A = clamp((targetA - agriculture) / Math.max(200, targetA), -1, 1);
+
+  return { R, C, O, I, A };
+}
+
+// 用途別の立地適性（0..1）
+function zoneSuitability(cell, zDef, landValue, pollution) {
+  const t = cell.terrain;
+  const buildable = t ? (t.isWater ? 0 : t.buildable) : 1;
+  if (buildable <= 0) return 0;
+
+  const { job, market, freight, nearestRailNode } = cell.access;
+  const railBonus = nearestRailNode ? 1.15 : 0.85;
+  const envOk = 1 - pollution;
+
+  switch (cell.zone) {
+    case 'R_LOW': {
+      const acc = clamp((0.55 * job + 0.35 * market + 0.15 * freight) * 2.2, 0, 1);
+      // あまりに都心超高地価になると低密度住宅は割に合わなくなる
+      const priceFit = landValue > 400000 ? clamp(1 - (landValue - 400000) / 1600000, 0.35, 1) : 1;
+      return clamp(acc * buildable * envOk * priceFit, 0, 1);
+    }
+    case 'R_HIGH': {
+      const acc = clamp((0.6 * job + 0.4 * market) * 2.0 * railBonus, 0, 1);
+      // 高密度住宅は一定の地価・駅アクセスの裏付けがあると大きく育つ
+      const lvFactor = clamp((landValue - 20000) / 140000, 0.18, 1);
+      return clamp(acc * lvFactor * buildable * envOk, 0, 1);
+    }
+    case 'C_LOW': {
+      const acc = clamp((0.7 * market + 0.3 * job) * 2.2, 0, 1);
+      return clamp(acc * buildable * (1 - pollution * 0.5), 0, 1);
+    }
+    case 'C_HIGH': {
+      const acc = clamp((0.65 * market + 0.35 * job) * 2.0 * railBonus, 0, 1);
+      const lvFactor = clamp((landValue - 35000) / 200000, 0.15, 1);
+      return clamp(acc * lvFactor * buildable * (1 - pollution * 0.5), 0, 1);
+    }
+    case 'O_HIGH': {
+      const acc = clamp((0.5 * job + 0.4 * market + 0.1 * freight) * 2.1 * (nearestRailNode ? 1.25 : 0.7), 0, 1);
+      const lvFactor = clamp((landValue - 40000) / 220000, 0.15, 1);
+      return clamp(acc * lvFactor * buildable * (1 - pollution * 0.3), 0, 1);
+    }
+    case 'I_LIGHT': {
+      const acc = clamp((0.65 * freight + 0.35 * job) * 2.2, 0, 1);
+      const priceFit = landValue > 250000 ? clamp(1 - (landValue - 250000) / 800000, 0.3, 1) : 1;
+      return clamp(acc * buildable * priceFit, 0, 1);
+    }
+    case 'I_HEAVY': {
+      const acc = clamp((0.85 * freight + 0.15 * job) * 2.3, 0, 1);
+      const flatPref = Math.pow(buildable, 1.5);
+      const priceFit = landValue > 180000 ? clamp(1 - (landValue - 180000) / 600000, 0.2, 1) : 1;
+      return clamp(acc * flatPref * priceFit, 0, 1);
+    }
+    case 'A': {
+      const acc = clamp(0.35 + 0.65 * (0.6 * freight + 0.4 * market) * 1.8, 0, 1);
+      const priceFit = landValue > 90000 ? clamp(1 - (landValue - 90000) / 250000, 0.15, 1) : 1;
+      return clamp(acc * buildable * priceFit, 0, 1);
+    }
+    default:
+      return 0;
+  }
+}
+
+export function stepLandUse(world, accessInfo) {
+  const { mesh } = world;
+  const tazCtx = computeTazContext(accessInfo.tazMap);
+  const demand = computeDemand(world);
+
+  const BASE_LAND_VALUE = 15000; // 円/m²
+
+  for (const cell of mesh.cells.values()) {
+    if (!cell.zone) continue;
+    const zDef = MESH_ZONES[cell.zone];
+    if (!zDef) continue;
+
+    const [tx, ty] = tazCoords(cell.gx, cell.gy, TAZ_STRIDE);
+    const ctx = tazCtx.get(`${tx},${ty}`) || { agg: 0, pollution: 0 };
+
+    const t = cell.terrain;
+    const buildable = t ? (t.isWater ? 0 : t.buildable) : 1;
+    const waterfront = t ? t.waterfront : 0;
+
+    // 1. 地価計算（円/m²）
+    const accMult = 1 + 14 * cell.access.job + 12 * cell.access.market + 4 * cell.access.freight;
+    const aggMult = 1 + 18 * ctx.agg;
+    const terrainMult = (0.45 + 0.55 * buildable) * (1 + 0.25 * waterfront);
+    const railPrem = cell.access.nearestRailNode ? 1.25 : 1.0;
+    const isPollSensitive = zDef.group === 'R' || zDef.group === 'C' || zDef.group === 'O';
+    const pen = clamp(0.22 * (cell.congestion || 0) + (isPollSensitive ? ctx.pollution : 0), 0, 0.5);
+
+    const rawLV = BASE_LAND_VALUE * accMult * aggMult * terrainMult * railPrem * (1 - pen);
+    cell.landValue = clamp(Math.round(Number.isFinite(rawLV) ? rawLV : BASE_LAND_VALUE), 5000, 15000000);
+
+    // 2. セル連続成長（dev: 0..1）
+    const d = demand[zDef.group] ?? 0;
+    const suit = zoneSuitability(cell, zDef, cell.landValue, isPollSensitive ? ctx.pollution : 0);
+    const targetDev = clamp(suit * (0.55 + 0.45 * Math.max(0, d)), 0, 1);
+
+    if (d >= -0.25) {
+      if (targetDev > cell.dev) {
+        const rate = 0.045 + 0.085 * Math.max(0, d);
+        cell.dev = clamp(cell.dev + (targetDev - cell.dev) * rate, 0, 1);
+      } else {
+        // 目標が現在開発度より低い場合は緩やかに調整
+        cell.dev = clamp(cell.dev + (targetDev - cell.dev) * 0.02, 0, 1);
+      }
+    } else {
+      cell.dev = clamp(cell.dev * 0.985, 0, 1);
+    }
+
+    // 3. 人口・従業者・自動生活道路密度を更新
+    cell.pop = Math.round(zDef.maxPop * cell.dev);
+    cell.jobs.commercial = Math.round(zDef.maxJobs.commercial * cell.dev);
+    cell.jobs.office = Math.round(zDef.maxJobs.office * cell.dev);
+    cell.jobs.industry = Math.round(zDef.maxJobs.industry * cell.dev);
+    cell.jobs.agriculture = Math.round(zDef.maxJobs.agriculture * cell.dev);
+
+    cell.localRoadDensity = zDef.group === 'A'
+      ? clamp(cell.dev * 0.25, 0, 1)
+      : clamp(Math.pow(cell.dev, 0.72), 0, 1);
+
+    // 暫定の昼間人口（#10 で交通・通勤モデルと統合して精緻化）
+    const jobsHere = totalJobs(cell);
+    cell.dayPop = Math.round(cell.pop * 0.45 + jobsHere * 1.15);
+  }
+
+  return { demand, tazCtx };
+}

@@ -103,3 +103,55 @@ test('two-tier accessibility propagates from gateway and stations to 250m cells 
   assert.equal(cFar.access.job, 0);
   assert.ok(cNear.access.nearestRailNode !== null);
 });
+
+test('100-turn headless simulation grows population, establishes land-value gradient, and stays NaN-free', async () => {
+  const { stepSimulation } = await import('../js/sim/step.js');
+  seedFlat(...BASE, 3);
+  const game = createGameState(region);
+  const { graph, mesh } = game.world;
+
+  // 苫小牧港から幹線道路と鉄道を北へ10km敷設し、2駅配置
+  graph.addEdgePath([offsetLL(BASE, 0.2, 0.2), offsetLL(BASE, 0.2, 2.0)], 'arterial');
+  graph.addEdgePath([offsetLL(BASE, 0.4, 2.0), offsetLL(BASE, 0.4, 12.0)], 'rail');
+  graph.placeFacilityOnEdge(offsetLL(BASE, 0.4, 2.0), 'station', { snapKm: 0.5, name: '苫小牧駅' });
+  graph.placeFacilityOnEdge(offsetLL(BASE, 0.4, 12.0), 'station', { snapKm: 0.5, name: '新都心駅' });
+
+  // 駅近に商業・オフィス・高密度住宅、やや離れた位置に低密度住宅、港近くに軽工業をゾーニング
+  const paintBlock = (center, radiusKm, zone) => {
+    for (const [gx, gy] of mesh.gridCoordsInRadius(center, radiusKm)) {
+      mesh.setZone(gx, gy, zone);
+    }
+  };
+  paintBlock(offsetLL(BASE, 0.5, 12.0), 0.6, 'O_HIGH');
+  paintBlock(offsetLL(BASE, 1.3, 12.0), 0.6, 'C_HIGH');
+  paintBlock(offsetLL(BASE, 0.5, 2.5), 0.9, 'R_HIGH');
+  paintBlock(offsetLL(BASE, 2.4, 2.5), 0.7, 'R_LOW');
+  paintBlock(offsetLL(BASE, 0.9, 0.7), 0.6, 'I_LIGHT');
+
+  const [nearGx, nearGy] = llToGrid(...offsetLL(BASE, 0.5, 2.5));
+  const [farGx, farGy] = llToGrid(...offsetLL(BASE, 2.4, 2.5));
+
+  for (let m = 0; m < 100; m++) {
+    stepSimulation(game);
+    assert.ok(Number.isFinite(game.money), `non-finite money at month ${m}`);
+    assert.ok(Number.isFinite(game.stats.pop) && game.stats.pop >= 0, `invalid pop at month ${m}`);
+    assert.ok(Number.isFinite(game.stats.tax) && game.stats.tax >= 0, `invalid tax at month ${m}`);
+    for (const cell of mesh.cells.values()) {
+      assert.ok(Number.isFinite(cell.dev) && cell.dev >= 0 && cell.dev <= 1, `invalid dev at ${cell.key}`);
+      assert.ok(Number.isFinite(cell.landValue) && cell.landValue > 0, `invalid landValue at ${cell.key}`);
+      assert.ok(Number.isFinite(cell.pop) && cell.pop >= 0, `invalid cell pop at ${cell.key}`);
+    }
+  }
+
+  assert.equal(game.monthIndex, 100);
+  assert.ok(game.stats.pop > 15000, `expected substantial population growth after 100 months, got ${game.stats.pop}`);
+  assert.ok(game.stats.jobs > 10000, `expected substantial jobs growth after 100 months, got ${game.stats.jobs}`);
+  assert.ok(game.stats.tax > 0, `expected positive tax revenue, got ${game.stats.tax}`);
+
+  const cNear = mesh.get(nearGx, nearGy);
+  const cFar = mesh.get(farGx, farGy);
+  assert.ok(
+    cNear.landValue > cFar.landValue * 1.3,
+    `expected station-adjacent land value (${cNear.landValue}) > suburban (${cFar.landValue})`,
+  );
+});

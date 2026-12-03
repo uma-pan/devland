@@ -12,6 +12,7 @@ import {
   computeBasicStats,
 } from './model/world.js';
 import { llToGrid, totalJobs } from './model/grid.js';
+import { stepSimulation } from './sim/step.js';
 import { initWorldLayers, updateMeshLayer, updateGraphLayers } from './view/mapLayers.js';
 import { createToolController } from './view/tools.js';
 
@@ -235,12 +236,12 @@ function refreshInfo() {
     const t = cell.terrain;
     el.innerHTML = `<h3>${zDef ? zDef.name : '未指定セル'}（250m）</h3><dl>
       <dt>開発度</dt><dd>${pct(cell.dev)}</dd>
+      <dt>地価</dt><dd>${cell.landValue ? `${Math.round(cell.landValue / 10000).toLocaleString()}万円/m²` : '—'}</dd>
       <dt>夜間人口</dt><dd>${people(cell.pop)}</dd>
       <dt>従業者</dt><dd>${people(totalJobs(cell))}</dd>
-      <dt>標高</dt><dd>${t && !t.isWater ? `${t.elev.toFixed(1)} m` : '—'}</dd>
-      <dt>傾斜</dt><dd>${t && !t.isWater ? `${(t.slope * 100).toFixed(1)} %` : '—'}</dd>
-      <dt>水辺近接</dt><dd>${t ? pct(t.waterfront) : '—'}</dd>
-      <dt>開発適性</dt><dd>${t ? pct(t.buildable) : '読込中'}</dd>
+      <dt>到達性(職/商/物)</dt><dd>${pct(cell.access.job)} / ${pct(cell.access.market)} / ${pct(cell.access.freight)}</dd>
+      <dt>標高 / 傾斜</dt><dd>${t && !t.isWater ? `${t.elev.toFixed(0)}m / ${(t.slope * 100).toFixed(1)}%` : '—'}</dd>
+      <dt>水辺 / 適性</dt><dd>${t ? `${pct(t.waterfront)} / ${pct(t.buildable)}` : '読込中'}</dd>
       </dl>${backBtn}`;
     return;
   }
@@ -400,9 +401,7 @@ let lastT = performance.now();
 
 function stepMonthNow() {
   const y0 = yearOf();
-  game.stats = computeBasicStats(game.world, game.stats);
-  game.money += (game.stats.tax - game.stats.upkeep) / 12;
-  game.monthIndex++;
+  stepSimulation(game);
   if (yearOf() !== y0) save();
 }
 
@@ -415,7 +414,11 @@ function animate(now) {
     while (acc >= MONTH_MS) { acc -= MONTH_MS; stepMonthNow(); ticked = true; }
     if (ticked) {
       refreshTop();
-      if (game.monthIndex % 2 === 0) refreshInfo();
+      if (game.monthIndex % 2 === 0) {
+        refreshMesh();
+        refreshGraph();
+        refreshInfo();
+      }
     }
   }
   requestAnimationFrame(animate);
