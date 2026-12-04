@@ -175,11 +175,15 @@ export function stepLandUse(world, accessInfo, { freezeDev = false } = {}) {
     if (!freezeDev) {
       const d = demand[zDef.group] ?? 0;
       const suit = zoneSuitability(cell, zDef, cell.landValue, isPollSensitive ? ctx.pollution : 0);
-      const targetDev = clamp(suit * (0.55 + 0.45 * Math.max(0, d)), 0, 1);
+      // 自律街路が届いたセルほど素早く開発され、未到達の奥地は緩やかにしか育たない
+      const streetFactor = (!world.streets || zDef.group === 'A')
+        ? 1.0
+        : (0.32 + 0.68 * (cell.streetReach || 0));
+      const targetDev = clamp(suit * (0.55 + 0.45 * Math.max(0, d)) * (0.65 + 0.35 * streetFactor), 0, 1);
 
       if (d >= -0.25) {
         if (targetDev > cell.dev) {
-          const rate = 0.045 + 0.085 * Math.max(0, d);
+          const rate = (0.045 + 0.085 * Math.max(0, d)) * streetFactor;
           cell.dev = clamp(cell.dev + (targetDev - cell.dev) * rate, 0, 1);
         } else {
           // 目標が現在開発度より低い場合は緩やかに調整

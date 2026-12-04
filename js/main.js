@@ -126,14 +126,17 @@ map.addControl(new maplibregl.NavigationControl({ showCompass: true, visualizePi
 // ---------- 描画 ----------
 let lastMeshMacro = null;
 let lastBldLod = null;
+let lastStreetLod = null;
 const bldLodFor = (z) => (z >= 12.2 ? 'high' : z >= 10.2 ? 'mid' : 'none');
+const streetLodFor = (z) => (z >= 11.3 ? 3 : z >= 10.4 ? 2 : 0);
 
 function refreshMesh() {
   if (!game?.world?.mesh) return;
   const z = map.getZoom();
   lastMeshMacro = z < 9.5;
   lastBldLod = bldLodFor(z);
-  updateMeshLayer(map, game.world.mesh, { zoom: z });
+  lastStreetLod = streetLodFor(z);
+  updateMeshLayer(map, game.world.mesh, { zoom: z, streets: game.world.streets });
 }
 window.__refreshMesh = refreshMesh;
 
@@ -472,9 +475,10 @@ map.on('load', async () => {
 map.on('moveend', async () => {
   const z = map.getZoom();
   if (game?.world?.mesh?.size) {
-    updateLocalStreetsLayer(map, game.world.mesh, { zoom: z });
-    updateBuildingsLayer(map, game.world.mesh, { zoom: z });
+    updateLocalStreetsLayer(map, game.world.mesh, { zoom: z, streets: game.world.streets });
+    updateBuildingsLayer(map, game.world.mesh, { zoom: z, streets: game.world.streets });
     lastBldLod = bldLodFor(z);
+    lastStreetLod = streetLodFor(z);
   }
   if (z < 9) return;
   const b = map.getBounds();
@@ -488,9 +492,15 @@ map.on('zoom', () => {
   if (!game?.world?.mesh?.size) return;
   if ((z < 9.5) !== lastMeshMacro) {
     refreshMesh();
-  } else if (bldLodFor(z) !== lastBldLod) {
+    return;
+  }
+  if (bldLodFor(z) !== lastBldLod) {
     lastBldLod = bldLodFor(z);
-    updateBuildingsLayer(map, game.world.mesh, { zoom: z });
+    updateBuildingsLayer(map, game.world.mesh, { zoom: z, streets: game.world.streets });
+  }
+  if (streetLodFor(z) !== lastStreetLod) {
+    lastStreetLod = streetLodFor(z);
+    updateLocalStreetsLayer(map, game.world.mesh, { zoom: z, streets: game.world.streets });
   }
 });
 
@@ -540,6 +550,9 @@ function animate(now) {
         refreshMesh();
         refreshGraph();
         refreshInfo();
+      } else {
+        // 毎ターン自律街路の伸長を即反映（にょきにょき伸びる様子を滑らかに描画）
+        updateLocalStreetsLayer(map, game.world.mesh, { zoom: map.getZoom(), streets: game.world.streets });
       }
     }
   }

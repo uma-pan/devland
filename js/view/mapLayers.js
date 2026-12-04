@@ -167,17 +167,38 @@ export function initWorldLayers(map) {
     if (!map.getSource(id)) map.addSource(id, { type: 'geojson', data: EMPTY });
   }
 
-  // 自動成長した生活道路網（立体ビルの足元に繊細な白線で描画）
+  // 自律成長する補助幹線(tier 2)・生活街路(tier 3)の縁取りと路面
+  map.addLayer({
+    id: 'local-streets-casing',
+    type: 'line',
+    source: 'local-streets',
+    minzoom: 10.4,
+    layout: { 'line-cap': 'round', 'line-join': 'round' },
+    paint: {
+      'line-color': ['match', ['get', 'tier'], 2, 'rgba(155, 165, 184, 0.72)', 'rgba(182, 190, 204, 0.58)'],
+      'line-width': ['interpolate', ['linear'], ['zoom'],
+        10.4, ['match', ['get', 'tier'], 2, 1.8, 0.9],
+        13.5, ['match', ['get', 'tier'], 2, 4.6, 2.7],
+        16,   ['match', ['get', 'tier'], 2, 8.2, 5.2],
+      ],
+      'line-opacity': ['interpolate', ['linear'], ['get', 'age'], 0, 0.65, 2, 0.95],
+    },
+  });
+
   map.addLayer({
     id: 'local-streets',
     type: 'line',
     source: 'local-streets',
-    minzoom: 11.2,
+    minzoom: 10.4,
     layout: { 'line-cap': 'round', 'line-join': 'round' },
     paint: {
-      'line-color': 'rgba(255, 255, 255, 0.92)',
-      'line-width': ['interpolate', ['linear'], ['zoom'], 11.2, 0.7, 13.5, 1.8, 16, 3.6],
-      'line-opacity': ['interpolate', ['linear'], ['get', 'd'], 0.12, 0.45, 0.8, 0.95],
+      'line-color': ['match', ['get', 'tier'], 2, '#f9fafc', '#ffffff'],
+      'line-width': ['interpolate', ['linear'], ['zoom'],
+        10.4, ['match', ['get', 'tier'], 2, 1.1, 0.5],
+        13.5, ['match', ['get', 'tier'], 2, 3.1, 1.65],
+        16,   ['match', ['get', 'tier'], 2, 6.0, 3.5],
+      ],
+      'line-opacity': ['interpolate', ['linear'], ['get', 'age'], 0, 0.75, 2, 0.98],
     },
   });
 
@@ -405,28 +426,35 @@ function viewportBBox(map, padRatio = 0.15) {
   };
 }
 
-// ズームレベルに応じて 250m セルまたは 1km マクロ集約、生活道路・2.5D立体建物を更新する
-export function updateMeshLayer(map, grid, { zoom = map.getZoom(), bounds = null } = {}) {
+// ズームレベルに応じて 250m セルまたは 1km マクロ集約、自律街路・2.5D立体建物を更新する
+export function updateMeshLayer(map, grid, { zoom = map.getZoom(), bounds = null, streets = null } = {}) {
   const src = map.getSource('mesh-cells');
   if (!src || !grid) return;
   const macro = zoom < 9.5;
   src.setData(grid.toGeoJSON({ macro }));
-  updateLocalStreetsLayer(map, grid, { zoom, bounds });
-  updateBuildingsLayer(map, grid, { zoom, bounds });
+  updateLocalStreetsLayer(map, grid, { zoom, bounds, streets });
+  updateBuildingsLayer(map, grid, { zoom, bounds, streets });
 }
 
-export function updateLocalStreetsLayer(map, grid, { zoom = map.getZoom(), bounds = null } = {}) {
+export function updateLocalStreetsLayer(map, grid, { zoom = map.getZoom(), bounds = null, streets = null } = {}) {
   const src = map.getSource('local-streets');
   if (!src || !grid) return;
-  if (zoom < 11.2) {
+  if (zoom < 10.4) {
     src.setData(EMPTY);
     return;
   }
-  const bbox = bounds || viewportBBox(map, 0.12);
-  src.setData(grid.toLocalStreetsGeoJSON(bbox));
+  const bbox = bounds || viewportBBox(map, 0.14);
+  if (streets) {
+    const minTier = zoom >= 11.3 ? 3 : 2;
+    src.setData(streets.toGeoJSON(bbox, { minTier }));
+  } else if (zoom >= 11.2) {
+    src.setData(grid.toLocalStreetsGeoJSON(bbox));
+  } else {
+    src.setData(EMPTY);
+  }
 }
 
-export function updateBuildingsLayer(map, grid, { zoom = map.getZoom(), bounds = null } = {}) {
+export function updateBuildingsLayer(map, grid, { zoom = map.getZoom(), bounds = null, streets = null } = {}) {
   const src = map.getSource('buildings-3d');
   if (!src || !grid) return;
   if (zoom < 10.2) {
@@ -435,7 +463,16 @@ export function updateBuildingsLayer(map, grid, { zoom = map.getZoom(), bounds =
   }
   const detail = zoom >= 12.2 ? 'high' : 'mid';
   const bbox = bounds || viewportBBox(map, 0.18);
-  src.setData(grid.toBuildingsGeoJSON(bbox, { detail }));
+  if (detail === 'high' && streets && streets.segmentCount > 0) {
+    const { fc, coveredCells } = streets.toRoadsideBuildingsGeoJSON(grid, bbox);
+    const fallback = grid.toBuildingsGeoJSON(bbox, { detail: 'high', excludeKeys: coveredCells });
+    if (fallback.features.length) {
+      fc.features.push(...fallback.features);
+    }
+    src.setData(fc);
+  } else {
+    src.setData(grid.toBuildingsGeoJSON(bbox, { detail }));
+  }
 }
 
 export function updateGraphLayers(map, graph) {

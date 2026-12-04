@@ -65,6 +65,7 @@ export function createCell(gx, gy, terrain = null) {
     pop: 0,
     jobs: { commercial: 0, office: 0, industry: 0, agriculture: 0 },
     localRoadDensity: 0,
+    streetReach: 0,
     // 計算派生値（定期更新・保存不要）
     landValue: 0,
     access: { job: 0, market: 0, freight: 0, nearestRailNode: null, nearestRoadNode: null },
@@ -432,7 +433,7 @@ export class MeshGrid {
 
   // 開発度・用途・地価に応じて 2.5D 立体建物群（fill-extrusion 用）をプロシージャルに生成する
   // detail: 'high' (zoom >= 12.2, 個別ビル・戸建て・セットバックタワー) | 'mid' (zoom 10.2〜12.2, 軽量塊LOD)
-  toBuildingsGeoJSON(bbox = null, { detail = 'high' } = {}) {
+  toBuildingsGeoJSON(bbox = null, { detail = 'high', excludeKeys = null } = {}) {
     const features = [];
     let gx0 = -Infinity, gy0 = -Infinity, gx1 = Infinity, gy1 = Infinity;
     if (bbox) {
@@ -465,6 +466,7 @@ export class MeshGrid {
     for (const cell of this.cells.values()) {
       const dev = cell.dev || 0;
       if (!cell.zone || dev < 0.04) continue;
+      if (excludeKeys && excludeKeys.has(cell.key)) continue;
       if (cell.gx < gx0 || cell.gx > gx1 || cell.gy < gy0 || cell.gy > gy1) continue;
 
       const x0 = cell.gx * CELL_KM;

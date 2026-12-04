@@ -14,6 +14,9 @@ export function stepSimulation(game) {
   // Stage 2: 2階層アクセシビリティ（Node/TAZ集約 → 250mセル還元）
   const accessInfo = computeAccessibility(world, network);
 
+  // Stage 2.5: 自律成長街路の伸長（幹線・拠点から補助幹線・生活街路がにょきにょき伸びる）
+  if (world.streets) world.streets.step(world);
+
   // Stage 3: 地価・需要・250mセル連続成長
   const { demand, tazCtx } = stepLandUse(world, accessInfo);
 
@@ -31,6 +34,12 @@ export function stepSimulation(game) {
 export function recomputeDerivedState(game) {
   const savedMoney = game.money;
   const savedHistLen = (game.history || []).length;
+
+  if (game.world.streets) {
+    game.world.streets.pruneUnzoned(game.world.mesh);
+    game.world.streets.seedFromInfra(game.world.graph, game.world.mesh);
+    game.world.streets.applyStreetReachToMesh(game.world.mesh, game.world.graph);
+  }
 
   const network = computeNetworkState(game.world.graph);
   // 1パス目で保存済み dev から pop / jobs を復元し、2パス目でそれを踏まえたアクセシビリティ・地価・交通を算出
