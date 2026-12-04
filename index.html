@@ -2,7 +2,8 @@
 <html lang="ja">
 <head>
   <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#ffffff">
   <title>devland</title>
   <link rel="stylesheet" href="https://unpkg.com/maplibre-gl@4.7.1/dist/maplibre-gl.css">
   <link rel="stylesheet" href="style.css">
@@ -30,6 +31,18 @@
   </header>
 
   <aside id="side">
+    <div id="sheetBar" class="sheet-bar">
+      <button id="sheetToggle" class="sheet-toggle" type="button" aria-expanded="false">
+        <span class="sheet-grip" aria-hidden="true"></span>
+        <span id="sheetSummary">詳細・情報</span>
+        <span class="sheet-chevron" aria-hidden="true">▲</span>
+      </button>
+      <div class="sheet-quick">
+        <button id="mUndoBtn" type="button" title="元に戻す" disabled>↶</button>
+        <button id="mRedoBtn" type="button" title="やり直す" disabled>↷</button>
+      </div>
+    </div>
+
     <section class="tools">
       <button data-tool="view" class="on">見る<kbd>Esc</kbd></button>
       <button data-tool="road">道路<kbd>1</kbd></button>
@@ -108,6 +121,7 @@
     </div>
     <div id="overlayLegend" hidden></div>
   </div>
+  <button id="chainFinishBtn" class="chain-finish" type="button" hidden>敷設を終了 ✓</button>
   <div id="dashboard" hidden></div>
   <div id="tip" hidden></div>
   <div id="log"></div>

@@ -79,6 +79,8 @@ export function createToolController({
   })();
 
   const kmPerPx = (lat) => (40075 * Math.cos(lat * Math.PI / 180)) / (512 * Math.pow(2, map.getZoom()));
+  const isTouchDevice = () => typeof window !== 'undefined' && !!window.matchMedia?.('(pointer: coarse)').matches;
+  const pickPx = (base) => (isTouchDevice() ? Math.round(base * 1.55) : base);
   const curEdgeKind = () => (tool === 'rail' ? opt.rail : opt.road);
   const tipEl = () => document.getElementById('tip');
   const mapEl = () => document.getElementById('map');
@@ -153,7 +155,7 @@ export function createToolController({
     const g = getGame()?.world?.graph;
     if (!g) return null;
     const ll = [lngLat.lng, lngLat.lat];
-    const rKm = kmPerPx(lngLat.lat) * px;
+    const rKm = kmPerPx(lngLat.lat) * pickPx(px);
     const mode = INFRA_EDGES[edgeKind].mode;
 
     const nHit = g.findNearestNode(ll, rKm, (n) => {
@@ -215,11 +217,19 @@ export function createToolController({
   }
 
   // ---------- 骨格敷設（円弧＋直線） ----------
+  function showChainPoint(ll) {
+    map.getSource('snap')?.setData(
+      ll ? fc([{ type: 'Feature', properties: {}, geometry: { type: 'Point', coordinates: ll } }]) : EMPTY
+    );
+  }
+
   function startChain(lngLat) {
     const kind = curEdgeKind();
     const hit = snapEdgeOrNode(lngLat, kind);
     const P = hit ? hit.ll : [lngLat.lng, lngLat.lat];
     chain = { P, h: null, fromTrack: hit ? hit.heading : null, fromNodeId: hit ? hit.nodeId : null };
+    showChainPoint(P);
+    onUIUpdate();
   }
 
   function currentHeading(T) {
@@ -249,11 +259,14 @@ export function createToolController({
   }
 
   function endChain() {
+    const wasChaining = !!chain;
     chain = null;
     preview = null;
     refreshDraft();
+    showChainPoint(null);
     const tip = tipEl();
     if (tip) tip.hidden = true;
+    if (wasChaining) onUIUpdate();
   }
 
   function refreshDraft() {
@@ -320,7 +333,7 @@ export function createToolController({
       }
       const res = commitGraphAction(
         (g) => g.addEdgePath(geom.path, kind, {
-          snapKm: Math.max(0.08, kmPerPx(T[1]) * 14),
+          snapKm: Math.max(0.08, kmPerPx(T[1]) * pickPx(14)),
           fromNodeId: chain.fromNodeId,
           toNodeId: snapHit?.nodeId || null,
         }),
@@ -332,6 +345,7 @@ export function createToolController({
         chain.h = geom.heading;
         chain.fromTrack = null;
         chain.fromNodeId = res.toNode.id;
+        showChainPoint(chain.P);
       }
       if (snapHit?.isSnap && !shiftHeld) endChain();
       onChanged({ graph: true, top: true, info: true });
@@ -356,7 +370,7 @@ export function createToolController({
       return;
     }
     const ll = [lngLat.lng, lngLat.lat];
-    const snapKm = Math.max(0.25, kmPerPx(lngLat.lat) * 16);
+    const snapKm = Math.max(0.25, kmPerPx(lngLat.lat) * pickPx(16));
     const name = autoFacilityName(ll, kind);
     let failReason = null;
     const res = commitGraphAction((g) => {
@@ -448,7 +462,7 @@ export function createToolController({
     const game = getGame();
     const g = game.world.graph;
     const ll = [lngLat.lng, lngLat.lat];
-    const rKm = Math.max(0.15, kmPerPx(lngLat.lat) * 12);
+    const rKm = Math.max(0.15, kmPerPx(lngLat.lat) * pickPx(12));
 
     const nHit = g.findNearestNode(ll, rKm, (n) => INFRA_NODES[n.kind].isFacility);
     if (nHit) {
@@ -522,23 +536,12 @@ export function createToolController({
   });
 
   // ---------- MapLibre & DOM イベント結線 ----------
-  map.on('mousedown', async (e) => {
-    const game = getGame();
-    if (!game?.ready || tool !== 'zone' || e.originalEvent.button !== 0) return;
-    map.dragPan.disable();
-    painting = { changes: new Map(), dirty: false };
-    const ll = [e.lngLat.lng, e.lngLat.lat];
-    await ensureAround(ll[0], ll[1], BRUSH_KM[opt.brush] + 0.5);
-    if (!painting) return;
-    paintMeshAt(ll);
-    onChanged({ mesh: true });
-  });
-
-  window.addEventListener('mouseup', () => {
+  function finishPainting({ clearBrush = false } = {}) {
     if (!painting) return;
     map.dragPan.enable();
     const p = painting;
     painting = null;
+    if (clearBrush) map.getSource('brush')?.setData(EMPTY);
     if (!p.changes.size) return;
     const game = getGame();
     const entries = [...p.changes.values()];
@@ -559,6 +562,76 @@ export function createToolController({
       },
     });
     onChanged({ mesh: true, info: true });
+  }
+
+  // スマホのゾーニング時：1本指タッチはマップ移動より先に dragPan を止め、2本指なら即座にマップ移動/拡大縮小へ譲る
+  canvas.addEventListener('touchstart', (e) => {
+    const game = getGame();
+    if (!game?.ready || tool !== 'zone') return;
+    if (e.touches.length === 1) {
+      map.dragPan.disable();
+    } else if (e.touches.length >= 2) {
+      finishPainting({ clearBrush: true });
+      map.dragPan.enable();
+    }
+  }, { capture: true, passive: true });
+
+  map.on('mousedown', async (e) => {
+    const game = getGame();
+    if (!game?.ready || tool !== 'zone' || e.originalEvent.button !== 0) return;
+    map.dragPan.disable();
+    painting = { changes: new Map(), dirty: false };
+    const ll = [e.lngLat.lng, e.lngLat.lat];
+    await ensureAround(ll[0], ll[1], BRUSH_KM[opt.brush] + 0.5);
+    if (!painting) return;
+    paintMeshAt(ll);
+    onChanged({ mesh: true });
+  });
+
+  window.addEventListener('mouseup', () => finishPainting());
+
+  map.on('touchstart', async (e) => {
+    const game = getGame();
+    if (!game?.ready || tool !== 'zone') return;
+    const touches = e.originalEvent.touches;
+    if (!touches || touches.length !== 1) {
+      finishPainting({ clearBrush: true });
+      return;
+    }
+    e.preventDefault();
+    map.dragPan.disable();
+    painting = { changes: new Map(), dirty: false };
+    const ll = [e.lngLat.lng, e.lngLat.lat];
+    map.getSource('brush')?.setData(brushCircle(ll, BRUSH_KM[opt.brush]));
+    await ensureAround(ll[0], ll[1], BRUSH_KM[opt.brush] + 0.5);
+    if (!painting) return;
+    paintMeshAt(ll);
+    onChanged({ mesh: true });
+  });
+
+  map.on('touchmove', (e) => {
+    const game = getGame();
+    if (!game?.ready || tool !== 'zone') return;
+    const touches = e.originalEvent.touches;
+    if (!touches || touches.length !== 1) {
+      finishPainting({ clearBrush: true });
+      return;
+    }
+    if (!painting) return;
+    e.preventDefault();
+    const ll = [e.lngLat.lng, e.lngLat.lat];
+    map.getSource('brush')?.setData(brushCircle(ll, BRUSH_KM[opt.brush]));
+    paintMeshAt(ll);
+    if (painting.dirty) { painting.dirty = false; throttleMeshPaint(); }
+  });
+
+  window.addEventListener('touchend', () => {
+    finishPainting({ clearBrush: true });
+    if (tool === 'zone') map.dragPan.enable();
+  });
+  window.addEventListener('touchcancel', () => {
+    finishPainting({ clearBrush: true });
+    if (tool === 'zone') map.dragPan.enable();
   });
 
   map.on('mousemove', (e) => {
@@ -588,7 +661,7 @@ export function createToolController({
       }
     } else if (tool === 'facility') {
       const targetKind = facilityTargetEdgeKind(opt.facility);
-      const hit = game.world.graph.findNearestEdgePoint(ll, Math.max(0.25, kmPerPx(e.lngLat.lat) * 16), (ed) => ed.kind === targetKind);
+      const hit = game.world.graph.findNearestEdgePoint(ll, Math.max(0.25, kmPerPx(e.lngLat.lat) * pickPx(16)), (ed) => ed.kind === targetKind);
       if (hit) snap = hit.ll;
       map.getSource('brush')?.setData(EMPTY);
     } else {
@@ -624,11 +697,11 @@ export function createToolController({
     } else if (tool === 'view') {
       const nodeFeat = map.queryRenderedFeatures(e.point, { layers: ['infra-nodes'] })[0];
       if (nodeFeat) { onInspect({ kind: 'node', id: nodeFeat.properties.id }); return; }
-      const nearNode = game.world.graph.findNearestNode(ll, Math.max(0.45, kmPerPx(ll[1]) * 14), (n) => INFRA_NODES[n.kind].isFacility);
+      const nearNode = game.world.graph.findNearestNode(ll, Math.max(0.45, kmPerPx(ll[1]) * pickPx(14)), (n) => INFRA_NODES[n.kind].isFacility);
       if (nearNode) { onInspect({ kind: 'node', id: nearNode.node.id }); return; }
       const edgeFeat = map.queryRenderedFeatures(e.point, { layers: ['infra-edges'] })[0];
       if (edgeFeat) { onInspect({ kind: 'edge', id: edgeFeat.properties.id }); return; }
-      const nearEdge = game.world.graph.findNearestEdgePoint(ll, Math.max(0.15, kmPerPx(ll[1]) * 10));
+      const nearEdge = game.world.graph.findNearestEdgePoint(ll, Math.max(0.15, kmPerPx(ll[1]) * pickPx(10)));
       if (nearEdge) { onInspect({ kind: 'edge', id: nearEdge.edge.id }); return; }
       const bldFeat = map.queryRenderedFeatures(e.point, { layers: ['buildings-3d'] })[0];
       if (bldFeat && bldFeat.properties.k) {
@@ -701,6 +774,7 @@ export function createToolController({
     getTool: () => tool,
     getOpt: () => opt,
     isPainting: () => !!painting,
+    isChaining: () => !!chain,
     canUndo: () => history.length > 0,
     canRedo: () => future.length > 0,
     setTool,

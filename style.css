@@ -7,10 +7,15 @@
   --accent: #ff5c39;
   --side: 248px;
   --top: 52px;
+  --sheet-h: 96px;
 }
 * { box-sizing: border-box; }
-html, body { margin: 0; height: 100%; font-family: "Hiragino Sans", "Noto Sans JP", "Yu Gothic UI", sans-serif; color: var(--ink); background: var(--bg); font-size: 13px; }
-button { font: inherit; color: inherit; cursor: pointer; }
+html, body {
+  margin: 0; height: 100%; height: 100dvh; overscroll-behavior: none;
+  font-family: "Hiragino Sans", "Noto Sans JP", "Yu Gothic UI", sans-serif;
+  color: var(--ink); background: var(--bg); font-size: 13px;
+}
+button { font: inherit; color: inherit; cursor: pointer; touch-action: manipulation; -webkit-tap-highlight-color: transparent; }
 kbd { font: 11px ui-monospace, monospace; color: var(--sub); margin-left: 6px; }
 
 #top {
@@ -196,3 +201,178 @@ ol.rank li:hover span { color: #2b2fb3; text-decoration: underline; }
 .pkm-list dt { color: var(--sub); }
 .pkm-list dd { margin: 0; text-align: right; font-variant-numeric: tabular-nums; font-weight: 600; }
 .dash-box ol.rank li span { max-width: 175px; }
+
+.sheet-bar { display: none; }
+
+.chain-finish {
+  position: fixed; left: calc(var(--side) + 50% - var(--side) / 2); bottom: 26px; transform: translateX(-50%);
+  z-index: 8; border: 0; background: var(--ink); color: #fff;
+  padding: 9px 18px; border-radius: 999px; font-size: 13px; font-weight: 700;
+  box-shadow: 0 4px 16px rgba(35,32,46,.28);
+}
+.chain-finish:hover { background: #373247; }
+.chain-finish[hidden] { display: none; }
+
+/* ---------- スマートフォン・狭い画面レイアウト ---------- */
+@media (max-width: 820px) {
+  :root { --top: 66px; }
+
+  #top {
+    height: auto; min-height: var(--top);
+    display: grid; grid-template-columns: auto 1fr auto; align-items: center;
+    gap: 4px 8px; padding: max(6px, env(safe-area-inset-top)) 10px 6px;
+  }
+  #top .date { font-size: 13px; min-width: 0; grid-row: 1; grid-column: 1; white-space: nowrap; }
+  #top .money {
+    grid-row: 1; grid-column: 2; min-width: 0;
+    flex-direction: row; align-items: baseline; gap: 4px;
+  }
+  #top .money span { font-size: 13px; white-space: nowrap; }
+  #top .money small { display: none; }
+  .speed { grid-row: 1; grid-column: 3; margin-left: auto; gap: 2px; }
+  .speed button { padding: 3px 7px; font-size: 11px; min-height: 26px; min-width: 26px; }
+
+  .rci { grid-row: 2; grid-column: 1; height: 22px; gap: 3px; }
+  .rci > div { flex-direction: row; align-items: flex-end; gap: 1px; }
+  .rci span { width: 7px; height: 16px; }
+  .rci b { font-size: 9px; }
+  #top #pop { grid-row: 2; grid-column: 2; font-size: 11px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  #top #gdp { display: none; }
+  #statsBtn { grid-row: 2; grid-column: 3; justify-self: end; padding: 3px 10px; font-size: 11px; min-height: 26px; }
+
+  /* マップを画面全体に表示 */
+  #map { left: 0; right: 0; top: var(--top); bottom: 0; }
+  #map .maplibregl-ctrl-bottom-right {
+    bottom: calc(var(--sheet-h, 100px) + 6px);
+    right: 6px;
+  }
+  #map .maplibregl-ctrl-bottom-left {
+    bottom: calc(var(--sheet-h, 100px) + 6px);
+  }
+  #map .maplibregl-ctrl-attrib {
+    font-size: 10px; max-width: calc(100vw - 64px);
+  }
+
+  /* 上部 GIS オーバーレイは横スクロール可能にしてはみ出し防止 */
+  #overlayHud {
+    left: 8px; right: 8px; top: calc(var(--top) + 8px); align-items: flex-end;
+  }
+  .overlay-row { width: 100%; max-width: 100%; }
+  .tilt-btn { flex: 0 0 auto; padding: 6px 9px; font-size: 11px; min-height: 32px; }
+  #overlayBar {
+    flex: 1; min-width: 0; overflow-x: auto; -webkit-overflow-scrolling: touch;
+    scrollbar-width: none; white-space: nowrap;
+  }
+  #overlayBar::-webkit-scrollbar { display: none; }
+  #overlayBar button { flex: 0 0 auto; white-space: nowrap; padding: 5px 8px; font-size: 11px; min-height: 26px; }
+  #overlayLegend { min-width: 168px; padding: 6px 8px; font-size: 10px; }
+
+  /* サイドバーをボトムシート化 */
+  #side {
+    top: auto; left: 0; right: 0; bottom: 0; width: 100%;
+    max-height: calc(100dvh - var(--top) - 48px);
+    border-right: 0; border-top: 1px solid var(--line);
+    border-radius: 16px 16px 0 0;
+    box-shadow: 0 -4px 20px rgba(35,32,46,.14);
+    overflow: hidden; z-index: 7;
+  }
+  body.sheet-open #side {
+    max-height: min(64dvh, calc(100dvh - var(--top) - 44px));
+  }
+
+  .sheet-bar {
+    display: flex; align-items: center; gap: 6px;
+    padding: 4px 10px; border-bottom: 1px solid var(--line);
+    background: var(--panel); order: 0; flex: none;
+  }
+  .sheet-toggle {
+    flex: 1; min-width: 0; display: flex; align-items: center; gap: 8px;
+    border: 0; background: transparent; padding: 5px 2px; text-align: left;
+    font-size: 12px; font-weight: 700; color: var(--ink);
+  }
+  .sheet-grip {
+    width: 26px; height: 4px; border-radius: 999px; background: #cfcbe0; flex: none;
+  }
+  #sheetSummary {
+    flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  }
+  .sheet-chevron { font-size: 10px; color: var(--sub); transition: transform .2s; flex: none; }
+  body.sheet-open .sheet-chevron { transform: rotate(180deg); }
+  .sheet-quick { display: flex; gap: 4px; flex: none; }
+  .sheet-quick button {
+    border: 1px solid var(--line); background: var(--bg); border-radius: 7px;
+    width: 32px; height: 28px; font-size: 14px; display: flex; align-items: center; justify-content: center;
+  }
+  .sheet-quick button:disabled { opacity: .4; cursor: not-allowed; }
+
+  /* 情報・フッターはシート展開時のみスクロール表示 */
+  #side .info { order: 1; overflow-y: auto; -webkit-overflow-scrolling: touch; padding: 10px 14px; }
+  #side .foot { order: 2; padding: 8px 14px; border-top: 1px solid var(--line); flex: none; }
+  body:not(.sheet-open) #side .info,
+  body:not(.sheet-open) #side .foot { display: none; }
+
+  /* ツールオプション：選択中ツールのみコンパクトに表示 */
+  #side .opts {
+    order: 3; padding: 6px 10px; border-bottom: 1px solid var(--line); flex: none;
+  }
+  #side .opts:not(.has-active-opt) { display: none; }
+  body.sheet-open #side .opts { display: block; }
+  body:not(.sheet-open) #side .opts .hint,
+  #side .opts .undo { display: none; }
+  #side .opts .seg { margin-bottom: 6px; }
+  #side .opts .row { margin-bottom: 2px; gap: 6px; }
+  #side .opts .row .seg { margin-bottom: 0; }
+  .seg button { padding: 6px 2px; font-size: 11px; min-height: 30px; }
+  .seg.zones { grid-template-columns: repeat(5, 1fr); }
+  .seg.zones button { border-left: 1px solid var(--line); border-top: 1px solid var(--line); }
+  .seg.zones button:nth-child(3n+1) { border-left: 1px solid var(--line); }
+  .seg.zones button:nth-child(5n+1) { border-left: 0; }
+  .seg.zones button:nth-child(-n+3) { border-top: 0; }
+  .seg.zones button:nth-child(-n+5) { border-top: 0; }
+
+  /* ツールバーを最下部（親指が届く位置）に横スクロール配置 */
+  #side .tools {
+    order: 4; flex: none; display: flex; flex-wrap: nowrap;
+    overflow-x: auto; -webkit-overflow-scrolling: touch; scrollbar-width: none;
+    gap: 6px; padding: 7px 10px max(8px, env(safe-area-inset-bottom));
+    border-bottom: 0; background: var(--panel);
+  }
+  #side .tools::-webkit-scrollbar { display: none; }
+  .tools button {
+    flex: 0 0 auto; white-space: nowrap; justify-content: center;
+    padding: 8px 12px; font-size: 12px; min-height: 36px; border-radius: 9px;
+  }
+  .tools button kbd { display: none; }
+
+  ol.rank li span { max-width: 65%; }
+
+  /* 敷設終了ボタン・ログ・ロード表示をボトムシートの上に配置 */
+  .chain-finish {
+    left: 50%; bottom: calc(var(--sheet-h, 100px) + 12px);
+    padding: 10px 20px; font-size: 13px;
+  }
+  #log {
+    left: 10px; right: 54px; bottom: calc(var(--sheet-h, 100px) + 12px);
+    font-size: 12px;
+  }
+  #loading {
+    right: 10px; bottom: calc(var(--sheet-h, 100px) + 12px);
+    font-size: 11px; padding: 5px 8px;
+  }
+  #tip { font-size: 11px; padding: 6px 8px; }
+
+  /* 統計ダッシュボードのスマホ最適化 */
+  #dashboard {
+    padding: 8px 8px max(16px, env(safe-area-inset-bottom));
+  }
+  .dash-card { padding: 14px 12px; border-radius: 10px; }
+  .dash-head h2 { font-size: 15px; }
+  .dash-kpis { grid-template-columns: repeat(2, 1fr); gap: 8px; margin-bottom: 10px; }
+  .kpi { padding: 8px 10px; }
+  .kpi b { font-size: 15px; }
+  .dash-grid, .dash-grid-3 { grid-template-columns: 1fr; gap: 10px; margin-bottom: 10px; }
+  .dash-grid-3 { margin-bottom: 0; }
+  .dash-box { padding: 10px 11px; }
+  .dash-box ol.rank li span { max-width: 64%; }
+}
+

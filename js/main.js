@@ -199,6 +199,55 @@ function refreshTop() {
   }
 }
 
+// ---------- モバイルボトムシート & 動的レイアウト計測 ----------
+const mobileMQ = window.matchMedia('(max-width: 820px)');
+const isMobile = () => mobileMQ.matches;
+const isTouch = () => window.matchMedia('(pointer: coarse)').matches;
+
+function setSheetOpen(open) {
+  const next = !!open && isMobile();
+  document.body.classList.toggle('sheet-open', next);
+  $('sheetToggle')?.setAttribute('aria-expanded', String(next));
+}
+
+function updateSheetSummary() {
+  const el = $('sheetSummary');
+  if (!el) return;
+  const heading = $('info')?.querySelector('h3')?.textContent?.trim();
+  el.textContent = heading || '詳細・情報';
+}
+
+function syncLayoutMetrics() {
+  const root = document.documentElement;
+  if (isMobile()) {
+    const topH = Math.ceil($('top')?.getBoundingClientRect().height || 76);
+    const sideH = Math.ceil($('side')?.getBoundingClientRect().height || 96);
+    root.style.setProperty('--top', `${topH}px`);
+    root.style.setProperty('--sheet-h', `${sideH}px`);
+  } else {
+    root.style.removeProperty('--top');
+    root.style.removeProperty('--sheet-h');
+    document.body.classList.remove('sheet-open');
+    $('sheetToggle')?.setAttribute('aria-expanded', 'false');
+  }
+}
+
+$('sheetToggle')?.addEventListener('click', () => {
+  setSheetOpen(!document.body.classList.contains('sheet-open'));
+});
+
+if (typeof ResizeObserver !== 'undefined') {
+  const ro = new ResizeObserver(syncLayoutMetrics);
+  if ($('top')) ro.observe($('top'));
+  if ($('side')) ro.observe($('side'));
+}
+mobileMQ.addEventListener('change', () => {
+  syncLayoutMetrics();
+  setTimeout(() => map.resize(), 50);
+});
+window.addEventListener('resize', syncLayoutMetrics);
+syncLayoutMetrics();
+
 // ---------- インスペクタ ----------
 let selected = null;
 function refreshInfo() {
@@ -213,6 +262,7 @@ function refreshInfo() {
       refreshInfo();
     },
   });
+  updateSheetSummary();
 }
 
 $('info').addEventListener('click', (e) => {
@@ -227,18 +277,19 @@ $('info').addEventListener('click', (e) => {
   if (!n) return;
   selected = { kind: 'node', id: n.id };
   map.easeTo({ center: n.ll, zoom: Math.max(map.getZoom(), 12.5) });
+  if (isMobile()) setSheetOpen(false);
   refreshInfo();
 });
 
 // ---------- ツール連携 ----------
 const HINTS = {
-  view: 'セル・建物・駅・路線・港湾・空港をクリックで詳細表示。右ドラッグで回転・傾き、T で2.5D/2D切替、Esc で地域全体へ。',
-  road: 'クリックごとに骨格道路を敷設します。既存路線に繋ぐと自動で分岐・結合します。Q で曲線/直線切替、Shift で直線ロック、Esc/右クリックで終了。',
-  rail: 'クリックごとに鉄道・新幹線を敷設します。曲線半径が緩いほど最高速度が上がります。Q で曲線/直線切替、Shift で直線ロック。',
+  view: 'セル・建物・駅・路線・港湾・空港をタップ/クリックで詳細表示。2本指ドラッグまたは右ドラッグで回転・傾き、T で2.5D/2D切替。',
+  road: 'タップ/クリックごとに骨格道路を敷設します。既存路線に繋ぐと自動で分岐・結合。下の「敷設を終了」または右クリック/Escで終了。',
+  rail: 'タップ/クリックごとに鉄道・新幹線を敷設します。曲線半径が緩いほど最高速度が上がります。「敷設を終了」またはEscで終了。',
   facility: '在来線に鉄道駅、新幹線に新幹線駅、高速道路に高速ICを配置します。',
   hub: '海岸沿いに港湾、平坦な陸地に空港を配置します。',
-  zone: 'ドラッグで250mメッシュに用途を塗ります（R/C/O/I/A/X で用途切替）。ホイールクリック（中ボタン）ドラッグでマップ移動可能。水域・急斜面は自動除外。',
-  remove: '路線や施設ノード（駅・IC・港湾・空港）をクリックして撤去します。初期ゲートウェイは撤去できません。',
+  zone: '1本指/左ドラッグで250mメッシュに用途を塗ります。2本指操作（PCはホイールクリックドラッグ）でマップ移動可能。水域・急斜面は自動除外。',
+  remove: '路線や施設ノード（駅・IC・港湾・空港）をタップ/クリックして撤去します。初期ゲートウェイは撤去できません。',
 };
 
 const tools = createToolController({
@@ -253,6 +304,7 @@ const tools = createToolController({
       await ensureAround(target.ll[0], target.ll[1], 1);
     }
     refreshInfo();
+    if (isMobile()) setSheetOpen(!!target);
   },
   onChanged: ({ mesh, graph, top, info }) => {
     if (game) recomputeDerivedState(game);
@@ -279,6 +331,10 @@ function refreshToolUI() {
   $('facilityOpts').hidden = t !== 'facility';
   $('hubOpts').hidden = t !== 'hub';
   $('zoneOpts').hidden = t !== 'zone';
+  document.querySelector('#side .opts')?.classList.toggle(
+    'has-active-opt',
+    t === 'road' || t === 'rail' || t === 'facility' || t === 'hub' || t === 'zone'
+  );
 
   document.querySelectorAll('#facilityOpts button[data-v], #hubOpts button[data-v]').forEach((b) => {
     const def = INFRA_NODES[b.dataset.v];
@@ -291,11 +347,20 @@ function refreshToolUI() {
 
   setZoningHighlight(map, t === 'zone');
   $('toolHint').textContent = HINTS[t] || '';
-  $('undoBtn').disabled = !tools.canUndo();
-  $('redoBtn').disabled = !tools.canRedo();
+  const noUndo = !tools.canUndo();
+  const noRedo = !tools.canRedo();
+  $('undoBtn').disabled = noUndo;
+  $('redoBtn').disabled = noRedo;
+  if ($('mUndoBtn')) $('mUndoBtn').disabled = noUndo;
+  if ($('mRedoBtn')) $('mRedoBtn').disabled = noRedo;
+  if ($('chainFinishBtn')) $('chainFinishBtn').hidden = !tools.isChaining();
+  if (isMobile() || isTouch()) syncLayoutMetrics();
 }
 
-document.querySelectorAll('.tools button').forEach((b) => b.addEventListener('click', () => tools.setTool(b.dataset.tool)));
+document.querySelectorAll('.tools button').forEach((b) => b.addEventListener('click', () => {
+  tools.setTool(b.dataset.tool);
+  if (isMobile() && b.dataset.tool !== 'view') setSheetOpen(false);
+}));
 document.querySelectorAll('.seg').forEach((g) => g.addEventListener('click', (e) => {
   const b = e.target.closest('button[data-v]');
   if (!b || b.disabled) return;
@@ -303,6 +368,9 @@ document.querySelectorAll('.seg').forEach((g) => g.addEventListener('click', (e)
 }));
 $('undoBtn').addEventListener('click', () => tools.undo());
 $('redoBtn').addEventListener('click', () => tools.redo());
+$('mUndoBtn')?.addEventListener('click', () => tools.undo());
+$('mRedoBtn')?.addEventListener('click', () => tools.redo());
+$('chainFinishBtn')?.addEventListener('click', () => tools.endChain());
 
 function refreshAll() {
   refreshMesh();
@@ -310,6 +378,7 @@ function refreshAll() {
   refreshTop();
   refreshToolUI();
   refreshInfo();
+  syncLayoutMetrics();
 }
 
 // ---------- GIS オーバーレイ ----------
@@ -383,6 +452,7 @@ const dashboard = createDashboardController({
       selected = { kind: 'cell', gx, gy };
       refreshInfo();
     }
+    if (isMobile()) setSheetOpen(false);
   },
 });
 
@@ -394,6 +464,7 @@ map.on('load', async () => {
   game = (saved && await restoreGame(saved)) || await createNewGame();
   setLoading(null);
   refreshAll();
+  map.resize();
   setSpeed(1);
   requestAnimationFrame(animate);
 });
