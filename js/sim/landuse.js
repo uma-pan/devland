@@ -160,30 +160,36 @@ export function stepLandUse(world, accessInfo, { freezeDev = false } = {}) {
     const buildable = t ? (t.isWater ? 0 : t.buildable) : 1;
     const waterfront = t ? t.waterfront : 0;
 
+    // 特別建物・ランドマークの周辺効果（公園の公害緩和・病院の住宅成長・庁舎/タワーの地価向上）
+    const bFx = world.buildings ? world.buildings.evaluateAt(cell.xy) : null;
+    const effPollution = clamp((ctx.pollution || 0) + (bFx ? bFx.pollutionDelta : 0), 0, 0.8);
+
     // 1. 地価計算（円/m²）
     const accMult = 1 + 14 * cell.access.job + 12 * cell.access.market + 4 * cell.access.freight;
     const aggMult = 1 + 18 * ctx.agg;
     const terrainMult = (0.45 + 0.55 * buildable) * (1 + 0.25 * waterfront);
     const railPrem = cell.access.nearestRailNode ? 1.25 : 1.0;
+    const bldLvMult = 1 + (bFx ? bFx.landValueBoost : 0);
     const isPollSensitive = zDef.group === 'R' || zDef.group === 'C' || zDef.group === 'O';
-    const pen = clamp(0.22 * (cell.congestion || 0) + (isPollSensitive ? ctx.pollution : 0), 0, 0.5);
+    const pen = clamp(0.22 * (cell.congestion || 0) + (isPollSensitive ? effPollution : 0), 0, 0.5);
 
-    const rawLV = BASE_LAND_VALUE * accMult * aggMult * terrainMult * railPrem * (1 - pen);
+    const rawLV = BASE_LAND_VALUE * accMult * aggMult * terrainMult * railPrem * bldLvMult * (1 - pen);
     cell.landValue = clamp(Math.round(Number.isFinite(rawLV) ? rawLV : BASE_LAND_VALUE), 5000, 15000000);
 
     // 2. セル連続成長（dev: 0..1）
     if (!freezeDev) {
       const d = demand[zDef.group] ?? 0;
-      const suit = zoneSuitability(cell, zDef, cell.landValue, isPollSensitive ? ctx.pollution : 0);
+      const suit = zoneSuitability(cell, zDef, cell.landValue, isPollSensitive ? effPollution : 0);
       // 自律街路が届いたセルほど素早く開発され、未到達の奥地は緩やかにしか育たない
       const streetFactor = (!world.streets || zDef.group === 'A')
         ? 1.0
         : (0.32 + 0.68 * (cell.streetReach || 0));
-      const targetDev = clamp(suit * (0.55 + 0.45 * Math.max(0, d)) * (0.65 + 0.35 * streetFactor), 0, 1);
+      const bldGrowthMult = 1 + (bFx ? bFx.growthBoost : 0);
+      const targetDev = clamp(suit * (0.55 + 0.45 * Math.max(0, d)) * (0.65 + 0.35 * streetFactor) * bldGrowthMult, 0, 1);
 
       if (d >= -0.25) {
         if (targetDev > cell.dev) {
-          const rate = (0.045 + 0.085 * Math.max(0, d)) * streetFactor;
+          const rate = (0.045 + 0.085 * Math.max(0, d)) * streetFactor * (1 + (bFx ? bFx.growthBoost * 0.5 : 0));
           cell.dev = clamp(cell.dev + (targetDev - cell.dev) * rate, 0, 1);
         } else {
           // 目標が現在開発度より低い場合は緩やかに調整

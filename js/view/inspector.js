@@ -1,6 +1,7 @@
-// サイドバー詳細インスペクタ（地域サマリー・施設ノード・路線エッジ・250mセル・未開発地点）
+// サイドバー詳細インスペクタ（地域サマリー・施設ノード・路線エッジ・特別建物・250mセル・未開発地点）
 import { getRegion } from '../config/regions.js';
 import { INFRA_EDGES, INFRA_NODES, MESH_ZONES } from '../config/constants.js';
+import { SPECIAL_BUILDINGS } from '../config/buildings.js';
 import { llToGrid, totalJobs } from '../model/grid.js';
 import { sampleTerrain } from '../terrain.js';
 
@@ -11,6 +12,7 @@ export function renderInspector({ el, game, selected, formatYen, formatPeople, o
   const s = game.stats;
   const g = game.world.graph;
   const mesh = game.world.mesh;
+  const buildings = game.world.buildings;
   const region = getRegion(game.regionId);
 
   if (!selected) {
@@ -20,20 +22,46 @@ export function renderInspector({ el, game, selected, formatYen, formatPeople, o
       else if (e.mode === 'rail') railKm += e.lengthKm;
     }
     const hubs = [...g.nodes.values()].filter((n) => n.kind === 'port' || n.kind === 'airport');
+    const bCount = buildings ? buildings.size : 0;
     el.innerHTML = `<h3>${region.name}</h3><dl>
       <dt>夜間 / 昼間人口</dt><dd>${formatPeople(s.pop)} / ${formatPeople(s.dayPop)}</dd>
       <dt>総従業者</dt><dd>${formatPeople(s.jobs)}</dd>
       <dt>地域GDP</dt><dd>${formatYen(s.gdp || 0)}</dd>
       <dt>道路骨格</dt><dd>${roadKm.toFixed(1)} km</dd>
       <dt>鉄道骨格</dt><dd>${railKm.toFixed(1)} km</dd>
-      <dt>ゾーニング</dt><dd>${mesh.size.toLocaleString()} セル</dd>
+      <dt>用途地域</dt><dd>${mesh.size.toLocaleString()} セル</dd>
+      <dt>特別建物</dt><dd>${bCount.toLocaleString()} 棟</dd>
       </dl><p class="muted small" style="margin:10px 0 4px">広域拠点（港湾・空港）</p>
       <ol class="rank">${hubs.map((h) => `<li data-node="${h.id}"><span>${h.name}</span><b>${formatPeople(h.ridership || 0)}/日</b></li>`).join('')}</ol>
-      <p class="muted small">骨格インフラ（幹線・高速・鉄道・新幹線）を引き、250mメッシュにゾーニングして国土を開発します。右上でGISオーバーレイ、上部「統計」で詳細指標を確認できます。</p>`;
+      <p class="muted small">日本式用途地域を指定し、幹線・鉄道・特別建物（公園・大学・ドーム・タワー等）で国土を発展させます。</p>`;
     return;
   }
 
   const backBtn = `<button class="ghost" data-back="1">← ${region.name}全体へ戻る</button>`;
+
+  if (selected.kind === 'building') {
+    const b = buildings?.get(selected.id);
+    if (!b) { onClearSelection(); return; }
+    const def = SPECIAL_BUILDINGS[b.kind];
+    const jobs = def.jobs.commercial + def.jobs.office + def.jobs.industry + def.jobs.agriculture;
+    const fx = def.effects;
+    const bonusLines = [];
+    if (fx.landValueBoost) bonusLines.push(`地価 ${fx.landValueBoost > 0 ? '+' : ''}${Math.round(fx.landValueBoost * 100)}%`);
+    if (fx.growthBoost) bonusLines.push(`成長 +${Math.round(fx.growthBoost * 100)}%`);
+    if (fx.officeGdpBoost) bonusLines.push(`業務GDP +${Math.round(fx.officeGdpBoost * 100)}%`);
+    if (fx.commercialGdpBoost) bonusLines.push(`商業GDP +${Math.round(fx.commercialGdpBoost * 100)}%`);
+    if (fx.industryGdpBoost) bonusLines.push(`工業GDP +${Math.round(fx.industryGdpBoost * 100)}%`);
+    if (fx.pollutionDelta < 0) bonusLines.push(`公害緩和 ${Math.round(fx.pollutionDelta * 100)}%`);
+    el.innerHTML = `<h3>${b.name}</h3><dl>
+      <dt>種別</dt><dd>${def.name}</dd>
+      <dt>影響半径</dt><dd>${def.radiusKm.toFixed(1)} km</dd>
+      <dt>施設雇用</dt><dd>${formatPeople(jobs)}</dd>
+      <dt>1日来訪者</dt><dd>${formatPeople(def.visitors)}/日</dd>
+      <dt>年間維持費</dt><dd>${formatYen(def.upkeep)}</dd>
+      </dl><p class="muted small" style="margin:8px 0 4px"><b>周辺効果：</b>${bonusLines.join('・') || '—'}</p>
+      <p class="muted small">${def.desc}</p>${backBtn}`;
+    return;
+  }
 
   if (selected.kind === 'node') {
     const n = g.getNode(selected.id);
@@ -77,7 +105,8 @@ export function renderInspector({ el, game, selected, formatYen, formatPeople, o
     const zDef = cell.zone ? MESH_ZONES[cell.zone] : null;
     const t = cell.terrain;
     const dayRatio = cell.pop > 10 ? (cell.dayPop / cell.pop).toFixed(2) : (cell.dayPop > 10 ? '都心型' : '—');
-    el.innerHTML = `<h3>${zDef ? zDef.name : '未指定セル'}（250m）</h3><dl>
+    el.innerHTML = `<h3>${zDef ? zDef.name : '未指定セル'}</h3><dl>
+      ${zDef ? `<dt>容積率 / 高さ上限</dt><dd>${zDef.far}% / ${zDef.maxHeightM}m</dd>` : ''}
       <dt>開発度</dt><dd>${pct(cell.dev)}</dd>
       <dt>地価</dt><dd>${cell.landValue ? `${Math.round(cell.landValue / 10000).toLocaleString()}万円/m²` : '—'}</dd>
       <dt>夜間 / 昼間人口</dt><dd>${formatPeople(cell.pop)} / ${formatPeople(cell.dayPop)}</dd>
@@ -88,7 +117,7 @@ export function renderInspector({ el, game, selected, formatYen, formatPeople, o
       <dt>周辺混雑度</dt><dd>${pct(cell.congestion)}</dd>
       <dt>標高 / 傾斜</dt><dd>${t && !t.isWater ? `${t.elev.toFixed(0)}m / ${(t.slope * 100).toFixed(1)}%` : '—'}</dd>
       <dt>水辺 / 適性</dt><dd>${t ? `${pct(t.waterfront)} / ${pct(t.buildable)}` : '読込中'}</dd>
-      </dl>${backBtn}`;
+      </dl>${zDef?.note ? `<p class="muted small" style="margin:8px 0 0">${zDef.note}</p>` : ''}${backBtn}`;
     return;
   }
 
@@ -110,6 +139,6 @@ export function renderInspector({ el, game, selected, formatYen, formatPeople, o
       <dt>傾斜</dt><dd>${t.isWater ? '—' : `${(t.slope * 100).toFixed(1)} %`}</dd>
       <dt>水辺近接</dt><dd>${pct(t.waterfront)}</dd>
       <dt>開発適性</dt><dd>${pct(t.buildable)}</dd>
-      </dl><p class="muted small">${t.isWater ? '水域にはゾーニングできません。' : (t.buildable > 0 ? 'ゾーニングツール（5）で用途を指定できます。' : '急傾斜または高標高のため開発不可です。')}</p>${backBtn}`;
+      </dl><p class="muted small">${t.isWater ? '水域には指定できません。' : (t.buildable > 0 ? '用途地域（5）や建物（7）を配置できます。' : '急傾斜または高標高のため開発不可です。')}</p>${backBtn}`;
   }
 }

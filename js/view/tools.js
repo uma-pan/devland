@@ -2,6 +2,7 @@
 import { distKm, arcThenStraight, headingAt, toXY, toLL } from '../geo.js';
 import { elevation, sampleTerrain, ensureAround, ensurePath } from '../terrain.js';
 import { INFRA_EDGES, INFRA_NODES, MESH_ZONES } from '../config/constants.js';
+import { SPECIAL_BUILDINGS, SPECIAL_BUILDING_LIST } from '../config/buildings.js';
 import { evaluateInfraEdge } from '../model/cost.js';
 import { edgeKindsCompatible } from '../model/graph.js';
 import { parseCellKey } from '../model/grid.js';
@@ -60,6 +61,8 @@ export function createToolController({
     zone: 'R_LOW',
     brush: 'm',
     curve: 'smooth',
+    bcat: 'civic',
+    building: 'park',
   };
 
   let history = [];
@@ -100,7 +103,7 @@ export function createToolController({
     a.undo();
     future.push(a);
     if (chain) endChain();
-    onChanged({ mesh: true, graph: true, top: true, info: true });
+    onChanged({ mesh: true, graph: true, buildings: true, top: true, info: true });
     onUIUpdate();
   }
 
@@ -115,7 +118,7 @@ export function createToolController({
     }
     a.do();
     history.push(a);
-    onChanged({ mesh: true, graph: true, top: true, info: true });
+    onChanged({ mesh: true, graph: true, buildings: true, top: true, info: true });
     onUIUpdate();
   }
 
@@ -425,6 +428,72 @@ export function createToolController({
     onChanged({ graph: true, top: true, info: true });
   }
 
+  // ---------- 特別建物・ランドマーク建設 ----------
+  function autoBuildingName(ll, kind) {
+    const game = getGame();
+    const def = SPECIAL_BUILDINGS[kind];
+    const used = new Set((game.world.buildings?.all() || []).map((b) => b.name));
+    const hubs = [...game.world.graph.nodes.values()].filter((n) => INFRA_NODES[n.kind]?.isFacility && n.name);
+    let bestHub = null;
+    let bestD = Infinity;
+    for (const h of hubs) {
+      const d = distKm(ll, h.ll);
+      if (d < bestD) { bestD = d; bestHub = h; }
+    }
+    const root = bestHub && bestD < 10
+      ? bestHub.name.replace(/(港|空港|新幹線駅|駅|IC)$/, '')
+      : '中央';
+    const base = `${root}${def.suffix}`;
+    if (!used.has(base)) return base;
+    for (let k = 2; ; k++) {
+      const cand = `${base}${k}`;
+      if (!used.has(cand)) return cand;
+    }
+  }
+
+  async function placeBuilding(lngLat) {
+    const game = getGame();
+    const buildings = game?.world?.buildings;
+    if (!buildings) return;
+    const kind = opt.building;
+    const def = SPECIAL_BUILDINGS[kind];
+    if (!def) return;
+    if (def.cost > game.money) {
+      log(`資金が足りません（${formatYen(def.cost)}）`);
+      return;
+    }
+    const ll = [lngLat.lng, lngLat.lat];
+    await ensureAround(ll[0], ll[1], 1);
+    const t = sampleTerrain(ll[0], ll[1]);
+    if (t && (t.isWater || t.buildable < 0.22)) {
+      log(`${def.name}は水域や急斜面には建設できません`);
+      return;
+    }
+    if (buildings.hasOverlap(ll, kind)) {
+      log('近くに別の特別建物があるため建設できません');
+      return;
+    }
+    const name = autoBuildingName(ll, kind);
+    const created = buildings.add({ kind, ll, name });
+    if (!created) return;
+    const snapshot = { id: created.id, kind: created.kind, ll: [...created.ll], name: created.name };
+    game.money -= def.cost;
+    doAction({
+      already: true,
+      cost: def.cost,
+      do: () => {
+        game.world.buildings.add(snapshot);
+        game.money -= def.cost;
+      },
+      undo: () => {
+        game.world.buildings.remove(snapshot.id);
+        game.money += def.cost;
+      },
+    });
+    log(`${created.name}を建設しました`);
+    onChanged({ mesh: true, buildings: true, top: true, info: true });
+  }
+
   // ---------- 250m メッシュゾーニング ----------
   function throttleMeshPaint() {
     if (paintTimer) return;
@@ -464,6 +533,22 @@ export function createToolController({
     const ll = [lngLat.lng, lngLat.lat];
     const rKm = Math.max(0.15, kmPerPx(lngLat.lat) * pickPx(12));
 
+    // 特別建物の撤去チェック
+    const bHit = game.world.buildings?.findNearest(ll, Math.max(0.18, rKm * 1.2));
+    if (bHit) {
+      const snap = { id: bHit.building.id, kind: bHit.building.kind, ll: [...bHit.building.ll], name: bHit.building.name };
+      game.world.buildings.remove(snap.id);
+      doAction({
+        already: true,
+        cost: 0,
+        do: () => game.world.buildings.remove(snap.id),
+        undo: () => game.world.buildings.add(snap),
+      });
+      log(`${snap.name}を撤去しました`);
+      onChanged({ mesh: true, buildings: true, top: true, info: true });
+      return;
+    }
+
     const nHit = g.findNearestNode(ll, rKm, (n) => INFRA_NODES[n.kind].isFacility);
     if (nHit) {
       if (nHit.node.fixed) { log(`${nHit.node.name}は初期ゲートウェイのため撤去できません`); return; }
@@ -496,6 +581,15 @@ export function createToolController({
 
   function setOption(key, val) {
     opt[key] = val;
+    if (key === 'bcat') {
+      const cur = SPECIAL_BUILDINGS[opt.building];
+      if (!cur || cur.category !== val) {
+        const first = SPECIAL_BUILDING_LIST.find((b) => b.category === val);
+        if (first) opt.building = first.id;
+      }
+    } else if (key === 'building' && SPECIAL_BUILDINGS[val]) {
+      opt.bcat = SPECIAL_BUILDINGS[val].category;
+    }
     if (chain) redrawPreview();
     onUIUpdate();
   }
@@ -664,6 +758,10 @@ export function createToolController({
       const hit = game.world.graph.findNearestEdgePoint(ll, Math.max(0.25, kmPerPx(e.lngLat.lat) * pickPx(16)), (ed) => ed.kind === targetKind);
       if (hit) snap = hit.ll;
       map.getSource('brush')?.setData(EMPTY);
+    } else if (tool === 'building') {
+      const def = SPECIAL_BUILDINGS[opt.building];
+      const rKm = (def?.footprintKm || 0.16) * 0.55;
+      map.getSource('brush')?.setData(brushCircle(ll, rKm));
     } else {
       map.getSource('brush')?.setData(EMPTY);
     }
@@ -671,7 +769,7 @@ export function createToolController({
     map.getSource('snap')?.setData(snap ? fc([{ type: 'Feature', properties: {}, geometry: { type: 'Point', coordinates: snap } }]) : EMPTY);
 
     if (tool === 'view') {
-      const f = map.queryRenderedFeatures(e.point, { layers: ['infra-nodes', 'infra-edges', 'buildings-3d', 'mesh-fill'] });
+      const f = map.queryRenderedFeatures(e.point, { layers: ['infra-nodes', 'special-buildings-3d', 'infra-edges', 'buildings-3d', 'mesh-fill'] });
       map.getCanvas().style.cursor = f.length ? 'pointer' : '';
     }
   });
@@ -692,6 +790,8 @@ export function createToolController({
       placeFacility(e.lngLat);
     } else if (tool === 'hub') {
       placeHub(e.lngLat);
+    } else if (tool === 'building') {
+      placeBuilding(e.lngLat);
     } else if (tool === 'remove') {
       removeAt(e.lngLat);
     } else if (tool === 'view') {
@@ -699,6 +799,10 @@ export function createToolController({
       if (nodeFeat) { onInspect({ kind: 'node', id: nodeFeat.properties.id }); return; }
       const nearNode = game.world.graph.findNearestNode(ll, Math.max(0.45, kmPerPx(ll[1]) * pickPx(14)), (n) => INFRA_NODES[n.kind].isFacility);
       if (nearNode) { onInspect({ kind: 'node', id: nearNode.node.id }); return; }
+      const sbFeat = map.queryRenderedFeatures(e.point, { layers: ['special-buildings-3d'] })[0];
+      if (sbFeat && sbFeat.properties.id) { onInspect({ kind: 'building', id: sbFeat.properties.id }); return; }
+      const nearBld = game.world.buildings?.findNearest(ll, Math.max(0.16, kmPerPx(ll[1]) * pickPx(14)));
+      if (nearBld) { onInspect({ kind: 'building', id: nearBld.building.id }); return; }
       const edgeFeat = map.queryRenderedFeatures(e.point, { layers: ['infra-edges'] })[0];
       if (edgeFeat) { onInspect({ kind: 'edge', id: edgeFeat.properties.id }); return; }
       const nearEdge = game.world.graph.findNearestEdgePoint(ll, Math.max(0.15, kmPerPx(ll[1]) * pickPx(10)));
@@ -728,8 +832,8 @@ export function createToolController({
   window.addEventListener('keyup', (e) => { if (e.key === 'Shift') { shiftHeld = false; redrawPreview(); } });
 
   const ZONE_SHORTCUTS = {
-    r: ['R_LOW', 'R_HIGH'],
-    c: ['C_LOW', 'C_HIGH'],
+    r: ['R_LOW', 'R_HIGH', 'C_LOW'],
+    c: ['C_HIGH', 'O_HIGH'],
     o: ['O_HIGH'],
     i: ['I_LIGHT', 'I_HEAVY'],
     a: ['A'],
@@ -751,7 +855,7 @@ export function createToolController({
     }
     if (e.ctrlKey || e.metaKey) return;
 
-    const keys = { 1: 'road', 2: 'rail', 3: 'facility', 4: 'hub', 5: 'zone', 6: 'remove' };
+    const keys = { 1: 'road', 2: 'rail', 3: 'facility', 4: 'hub', 5: 'zone', 6: 'remove', 7: 'building' };
     if (keys[e.key]) setTool(keys[e.key]);
     else if (e.key === 'Escape') {
       if (chain) endChain();

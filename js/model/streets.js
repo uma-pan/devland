@@ -3,7 +3,7 @@
 // 実地形（海・急斜面回避）と用途別街区パターンに従って街を形成する。
 import { toXY, toLL } from '../geo.js';
 import { sampleTerrain } from '../terrain.js';
-import { CELL_KM, INFRA_NODES } from '../config/constants.js';
+import { CELL_KM, INFRA_NODES, MESH_ZONES } from '../config/constants.js';
 import { xyToGrid, cellKey } from './grid.js';
 
 const BUCKET_KM = 0.14;
@@ -746,7 +746,7 @@ export class StreetNetwork {
   }
 
   // ---------- 沿道2.5D建築群の生成（伸びた街路の両側に建物を整列配置） ----------
-  toRoadsideBuildingsGeoJSON(mesh, bbox = null) {
+  toRoadsideBuildingsGeoJSON(mesh, bbox = null, { buildings = null } = {}) {
     const features = [];
     const coveredCells = new Set();
     if (!mesh || this.segments.length === 0) {
@@ -830,10 +830,12 @@ export class StreetNetwork {
       let pitch, depthMin, depthMax;
       if (zoneSample === 'O_HIGH' || zoneSample === 'C_HIGH' || zoneSample === 'R_HIGH') {
         pitch = 0.036; depthMin = 0.018; depthMax = 0.028;
-      } else if (zoneSample === 'I_LIGHT' || zoneSample === 'I_HEAVY') {
+      } else if (zoneSample === 'I_HEAVY') {
         pitch = 0.056; depthMin = 0.028; depthMax = 0.042;
+      } else if (zoneSample === 'I_LIGHT') {
+        pitch = 0.042; depthMin = 0.02; depthMax = 0.032;
       } else if (zoneSample === 'C_LOW') {
-        pitch = 0.026; depthMin = 0.013; depthMax = 0.02;
+        pitch = 0.027; depthMin = 0.014; depthMax = 0.022;
       } else {
         pitch = 0.021; depthMin = 0.01; depthMax = 0.015;
       }
@@ -875,10 +877,12 @@ export class StreetNetwork {
           coveredCells.add(cell.key);
 
           const z = cell.zone;
+          const maxH = MESH_ZONES[z]?.maxHeightM || 60;
           const threshold = rOrder * 0.84;
           if (dev < threshold) continue;
 
           const rad = Math.hypot(width * 0.5, depth * 0.5) * 0.78;
+          if (buildings && buildings.isInsideFootprint(cx, cy, rad)) continue;
           if (hitsOtherStreet(cx, cy, rad + 0.005, seg.id)) continue;
           if (overlapsExisting(cx, cy, rad)) continue;
           recordPlaced(cx, cy, rad);
@@ -914,10 +918,10 @@ export class StreetNetwork {
           };
 
           if (z === 'O_HIGH' || z === 'C_HIGH' || z === 'R_HIGH') {
-            const minH = z === 'O_HIGH' ? 26 : (z === 'C_HIGH' ? 18 : 16);
-            const spanH = z === 'O_HIGH' ? 195 : (z === 'C_HIGH' ? 112 : 96);
-            const spike = rSpike > 0.78 ? 1.38 : (0.64 + rH * 0.52);
-            const totalH = (minH + spanH * localGrow * lvScale) * spike;
+            const minH = z === 'O_HIGH' ? 26 : (z === 'C_HIGH' ? 16 : 12);
+            const spanH = z === 'O_HIGH' ? 195 : (z === 'C_HIGH' ? 68 : 34);
+            const spike = rSpike > 0.78 ? 1.32 : (0.64 + rH * 0.5);
+            const totalH = Math.min(maxH, (minH + spanH * localGrow * lvScale) * spike);
             if (totalH > 85 && width > 0.022 && depth > 0.018) {
               const podiumH = Math.min(28, totalH * 0.24);
               pushRotBox(width * 0.5, depth * 0.5, podiumH, 0, color);
@@ -926,16 +930,23 @@ export class StreetNetwork {
               pushRotBox(width * 0.5, depth * 0.5, totalH, 0, color);
             }
           } else if (z === 'I_LIGHT' || z === 'I_HEAVY') {
-            const h = (z === 'I_HEAVY' ? 12 : 10) + (z === 'I_HEAVY' ? 14 : 10) * dev * (0.75 + rH * 0.5);
+            // 準工業は町工場・倉庫とマンションが混在
+            const isApt = z === 'I_LIGHT' && rSpike > 0.54;
+            const rawH = isApt
+              ? (12 + 34 * localGrow * lvScale * (0.72 + rH * 0.45))
+              : ((z === 'I_HEAVY' ? 12 : 9) + (z === 'I_HEAVY' ? 15 : 10) * dev * (0.75 + rH * 0.5));
+            const h = Math.min(maxH, rawH);
             pushRotBox(width * 0.5, depth * 0.5, h, 0, color);
             if (z === 'I_HEAVY' && dev > 0.45 && rSpike > 0.66) {
               pushRotBox(width * 0.14, depth * 0.14, h + 18 + rH * 22, h, '#cfd5de');
             }
           } else if (z === 'C_LOW') {
-            const h = 8 + 16 * dev * (0.65 + rH * 0.6);
+            // 住居地域：低〜中層マンション・ロードサイド店舗混在（最大60m）
+            const h = Math.min(maxH, 8 + 36 * localGrow * lvScale * (0.62 + rH * 0.55));
             pushRotBox(width * 0.5, depth * 0.5, h, 0, color);
           } else {
-            const h = 5.5 + 7.5 * dev * (0.7 + rH * 0.55);
+            // 低層住居専用：高さ12m制限の戸建て
+            const h = Math.min(maxH, 5.5 + 5.5 * dev * (0.7 + rH * 0.5));
             pushRotBox(width * 0.5, depth * 0.5, h, 0, color);
           }
         }

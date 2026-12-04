@@ -49,7 +49,8 @@
       <button data-tool="rail">鉄道<kbd>2</kbd></button>
       <button data-tool="facility">駅・IC<kbd>3</kbd></button>
       <button data-tool="hub">港・空港<kbd>4</kbd></button>
-      <button data-tool="zone">ゾーニング<kbd>5</kbd></button>
+      <button data-tool="zone">用途地域<kbd>5</kbd></button>
+      <button data-tool="building">建物<kbd>7</kbd></button>
       <button data-tool="remove">撤去<kbd>6</kbd></button>
     </section>
 
@@ -86,18 +87,39 @@
 
       <div id="zoneOpts" hidden>
         <div class="seg zones" data-opt="zone">
-          <button data-v="R_LOW" class="z-R">低住</button>
-          <button data-v="R_HIGH" class="z-R">高住</button>
-          <button data-v="C_LOW" class="z-C">低商</button>
-          <button data-v="C_HIGH" class="z-C">高商</button>
-          <button data-v="O_HIGH" class="z-O">業務</button>
-          <button data-v="I_LIGHT" class="z-I">軽工</button>
-          <button data-v="I_HEAVY" class="z-I">重工</button>
-          <button data-v="A" class="z-A">農林</button>
+          <button data-v="R_LOW" class="z-R_LOW">低層住</button>
+          <button data-v="R_HIGH" class="z-R_HIGH">中高層</button>
+          <button data-v="C_LOW" class="z-C_LOW">住居</button>
+          <button data-v="C_HIGH" class="z-C_HIGH">近商</button>
+          <button data-v="O_HIGH" class="z-O_HIGH">商業</button>
+          <button data-v="I_LIGHT" class="z-I_LIGHT">準工</button>
+          <button data-v="I_HEAVY" class="z-I_HEAVY">工専</button>
+          <button data-v="A" class="z-A">調整/農</button>
           <button data-v="X">解除</button>
         </div>
         <div class="row"><label>筆</label>
           <div class="seg" data-opt="brush"><button data-v="s">小</button><button data-v="m">中</button><button data-v="l">大</button></div>
+        </div>
+      </div>
+
+      <div id="buildingOpts" hidden>
+        <div class="seg bcat-seg" data-opt="bcat">
+          <button data-v="civic">都市核</button>
+          <button data-v="edu">教育医療</button>
+          <button data-v="leisure">商業集客</button>
+          <button data-v="infra">産業電力</button>
+        </div>
+        <div class="seg bld-seg" data-opt="building">
+          <button data-v="park" data-cat="civic">大公園</button>
+          <button data-v="city_hall" data-cat="civic">庁舎</button>
+          <button data-v="landmark_tower" data-cat="civic">タワー</button>
+          <button data-v="university" data-cat="edu">大学</button>
+          <button data-v="hospital" data-cat="edu">大病院</button>
+          <button data-v="mall" data-cat="leisure">モール</button>
+          <button data-v="stadium" data-cat="leisure">ドーム</button>
+          <button data-v="power_plant" data-cat="infra">発電所</button>
+          <button data-v="logistics" data-cat="infra">物流拠点</button>
+          <button data-v="datacenter" data-cat="infra">DC</button>
         </div>
       </div>
 

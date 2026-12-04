@@ -1,0 +1,127 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { setRefLat, toXY, toLL } from '../js/geo.js';
+import { getRegion } from '../js/config/regions.js';
+import { MESH_ZONES } from '../js/config/constants.js';
+import { SPECIAL_BUILDING_LIST } from '../js/config/buildings.js';
+import { _setTileForTest, _clearTilesForTest, _tileCoordsForTest } from '../js/terrain.js';
+import { createGameState, serializeGame, deserializeGame } from '../js/model/world.js';
+import { llToGrid } from '../js/model/grid.js';
+import { stepSimulation } from '../js/sim/step.js';
+
+const region = getRegion('hokkaido');
+setRefLat(region.refLat);
+const ORIGIN = [141.635, 42.632];
+
+function offsetLL(base, dxKm, dyKm) {
+  const [x, y] = toXY(base);
+  return toLL([x + dxKm, y + dyKm]);
+}
+
+function seedFlat(lon, lat, radius = 2, elev = 18) {
+  _clearTilesForTest();
+  const { tx, ty } = _tileCoordsForTest(lon, lat);
+  for (let dx = -radius; dx <= radius; dx++) {
+    for (let dy = -radius; dy <= radius; dy++) {
+      _setTileForTest(tx + dx, ty + dy, new Float32Array(256 * 256).fill(elev));
+    }
+  }
+}
+
+function signedArea2(ring) {
+  let a = 0;
+  for (let i = 0; i < ring.length - 1; i++) {
+    a += ring[i][0] * ring[i + 1][1] - ring[i + 1][0] * ring[i][1];
+  }
+  return a;
+}
+
+test('all 10 special 2.5D buildings emit valid CCW multi-part polygons and valid hex colors', () => {
+  const game = createGameState(region);
+  const { buildings } = game.world;
+
+  SPECIAL_BUILDING_LIST.forEach((def, idx) => {
+    const ll = offsetLL(ORIGIN, idx * 0.6, 0.4);
+    const created = buildings.add({ kind: def.id, ll, name: `テスト${def.suffix}` });
+    assert.ok(created, `failed to add ${def.id}`);
+  });
+  assert.equal(buildings.size, 10);
+
+  const fc = buildings.toGeoJSON();
+  assert.ok(fc.features.length >= 40, `expected rich multi-part models (>=40 parts), got ${fc.features.length}`);
+  for (const f of fc.features) {
+    assert.equal(f.geometry.type, 'Polygon');
+    const ring = f.geometry.coordinates[0];
+    assert.ok(ring.length >= 5);
+    assert.ok(signedArea2(ring) > 0, `building ${f.properties.kind} part must be CCW`);
+    assert.match(f.properties.color, /^#[0-9a-f]{6}$/i, `invalid color on ${f.properties.kind}`);
+    assert.ok(f.properties.h > f.properties.base, `h (${f.properties.h}) must exceed base (${f.properties.base})`);
+  }
+});
+
+test('special buildings apply distance-decayed aura effects, boost simulation GDP/landValue, and round-trip in v3 saves', () => {
+  seedFlat(...ORIGIN, 2);
+
+  // 建物なしのベースライン
+  const baseGame = createGameState(region);
+  baseGame.world.graph.addEdgePath([offsetLL(ORIGIN, 0.1, 0.1), offsetLL(ORIGIN, 1.0, 0.8)], 'arterial');
+  for (const [gx, gy] of baseGame.world.mesh.gridCoordsInRadius(offsetLL(ORIGIN, 0.5, 0.4), 0.55)) {
+    baseGame.world.mesh.setZone(gx, gy, 'O_HIGH');
+  }
+  for (let m = 0; m < 10; m++) stepSimulation(baseGame);
+
+  // タワー＋大公園＋大学を建てた都市
+  const boosted = createGameState(region);
+  boosted.world.graph.addEdgePath([offsetLL(ORIGIN, 0.1, 0.1), offsetLL(ORIGIN, 1.0, 0.8)], 'arterial');
+  for (const [gx, gy] of boosted.world.mesh.gridCoordsInRadius(offsetLL(ORIGIN, 0.5, 0.4), 0.55)) {
+    boosted.world.mesh.setZone(gx, gy, 'O_HIGH');
+  }
+  const parkLL = offsetLL(ORIGIN, 0.45, 0.4);
+  const towerLL = offsetLL(ORIGIN, 0.8, 0.5);
+  boosted.world.buildings.add({ kind: 'park', ll: parkLL, name: '苫小牧総合公園' });
+  boosted.world.buildings.add({ kind: 'landmark_tower', ll: towerLL, name: '苫小牧タワー' });
+  for (let m = 0; m < 10; m++) stepSimulation(boosted);
+
+  assert.ok(boosted.stats.gdp > baseGame.stats.gdp, 'special buildings should raise regional GDP');
+  assert.ok(boosted.stats.jobs > baseGame.stats.jobs, 'special buildings should add facility jobs');
+
+  // 公園直近では公害軽減と地価上昇が効き、遠方では0になる
+  const nearFx = boosted.world.buildings.evaluateAt(toXY(parkLL));
+  assert.ok(nearFx.landValueBoost > 0.25);
+  assert.ok(nearFx.pollutionDelta < -0.3);
+  const farFx = boosted.world.buildings.evaluateAt(toXY(offsetLL(ORIGIN, 25, 25)));
+  assert.equal(farFx.landValueBoost, 0);
+
+  // 特別建物の敷地内にはプロシージャル建物が重複生成されない
+  assert.equal(boosted.world.buildings.isInsideFootprint(...toXY(parkLL)), true);
+
+  // v3 セーブ・ロード往復
+  const saved = serializeGame(boosted);
+  const restored = deserializeGame(saved, { sampleTerrain: true });
+  assert.equal(restored.world.buildings.size, 2);
+  assert.equal(restored.world.buildings.all()[0].name, '苫小牧総合公園');
+});
+
+test('Japanese 8-district zoning enforces strict height caps (e.g. 12m in 低層住居専用地域, 45m in 中高層)', () => {
+  seedFlat(...ORIGIN, 1);
+  const game = createGameState(region);
+  const { mesh } = game.world;
+  const [gx, gy] = llToGrid(...ORIGIN);
+
+  mesh.setZone(gx, gy, 'R_LOW');
+  const lowCell = mesh.get(gx, gy);
+  lowCell.dev = 1.0;
+  lowCell.landValue = 2000000; // 超高地価でも低層住居専用地域は12m上限を守る
+
+  mesh.setZone(gx + 1, gy, 'R_HIGH');
+  const midCell = mesh.get(gx + 1, gy);
+  midCell.dev = 1.0;
+  midCell.landValue = 2000000;
+
+  const fc = mesh.toBuildingsGeoJSON(null, { detail: 'high' });
+  const lowBlds = fc.features.filter((f) => f.properties.z === 'R_LOW');
+  const midBlds = fc.features.filter((f) => f.properties.z === 'R_HIGH');
+  assert.ok(lowBlds.length > 0 && midBlds.length > 0);
+  for (const b of lowBlds) assert.ok(b.properties.h <= MESH_ZONES.R_LOW.maxHeightM + 0.05, `R_LOW exceeded 12m: ${b.properties.h}`);
+  for (const b of midBlds) assert.ok(b.properties.h <= MESH_ZONES.R_HIGH.maxHeightM + 0.05, `R_HIGH exceeded 45m: ${b.properties.h}`);
+});

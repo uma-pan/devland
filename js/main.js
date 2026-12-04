@@ -3,7 +3,8 @@ import { registerBasemap, BASE_SOURCES, BASE_LAYERS } from './basemap.js';
 import { setRefLat } from './geo.js';
 import { ensureAround, ensurePath, ensureTerrain } from './terrain.js';
 import { getRegion, DEFAULT_REGION_ID } from './config/regions.js';
-import { START_YEAR, INFRA_EDGES, INFRA_NODES } from './config/constants.js';
+import { START_YEAR, INFRA_EDGES, INFRA_NODES, MESH_ZONES } from './config/constants.js';
+import { SPECIAL_BUILDINGS } from './config/buildings.js';
 import {
   SAVE_KEY,
   createGameState,
@@ -20,6 +21,7 @@ import {
   updateMeshLayer,
   updateLocalStreetsLayer,
   updateBuildingsLayer,
+  updateSpecialBuildingsLayer,
   updateGraphLayers,
 } from './view/mapLayers.js';
 import { createToolController } from './view/tools.js';
@@ -136,7 +138,7 @@ function refreshMesh() {
   lastMeshMacro = z < 9.5;
   lastBldLod = bldLodFor(z);
   lastStreetLod = streetLodFor(z);
-  updateMeshLayer(map, game.world.mesh, { zoom: z, streets: game.world.streets });
+  updateMeshLayer(map, game.world.mesh, { zoom: z, streets: game.world.streets, buildings: game.world.buildings });
 }
 window.__refreshMesh = refreshMesh;
 
@@ -156,6 +158,11 @@ function refreshLabels() {
     if (!INFRA_NODES[n.kind].isFacility || !n.name) continue;
     items.push({ id: n.id, ll: n.ll, text: n.name, cls: labelClassFor(n.kind) });
   }
+  if (game.world.buildings) {
+    for (const b of game.world.buildings.all()) {
+      items.push({ id: `b:${b.id}`, ll: b.ll, text: b.name, cls: 'bld' });
+    }
+  }
   const alive = new Set(items.map((i) => i.id));
   for (const [id, m] of labelMarkers) {
     if (!alive.has(id)) { m.remove(); labelMarkers.delete(id); }
@@ -168,10 +175,17 @@ function refreshLabels() {
       m = new maplibregl.Marker({ element: el, offset: [0, 16] }).setLngLat(it.ll).addTo(map);
       labelMarkers.set(it.id, m);
     }
-    m.getElement().className = `lbl ${it.cls}`;
-    m.getElement().textContent = it.text;
+    const el = m.getElement();
+    el.className = `maplibregl-marker lbl ${it.cls}`;
+    el.textContent = it.text;
     m.setLngLat(it.ll);
   }
+}
+
+function refreshBuildings() {
+  if (!game?.world?.buildings) return;
+  updateSpecialBuildingsLayer(map, game.world.buildings, { zoom: map.getZoom() });
+  refreshLabels();
 }
 
 function refreshGraph() {
@@ -291,8 +305,9 @@ const HINTS = {
   rail: 'タップ/クリックごとに鉄道・新幹線を敷設します。曲線半径が緩いほど最高速度が上がります。「敷設を終了」またはEscで終了。',
   facility: '在来線に鉄道駅、新幹線に新幹線駅、高速道路に高速ICを配置します。',
   hub: '海岸沿いに港湾、平坦な陸地に空港を配置します。',
-  zone: '1本指/左ドラッグで250mメッシュに用途を塗ります。2本指操作（PCはホイールクリックドラッグ）でマップ移動可能。水域・急斜面は自動除外。',
-  remove: '路線や施設ノード（駅・IC・港湾・空港）をタップ/クリックして撤去します。初期ゲートウェイは撤去できません。',
+  zone: 'ドラッグで日本式用途地域を指定します（2本指/中ボタンドラッグで地図移動）。',
+  building: '平坦な陸地をタップ/クリックして特別建物を建設します。',
+  remove: '路線・駅・IC・港湾・空港・特別建物をタップ/クリックして撤去します。初期ゲートウェイは撤去できません。',
 };
 
 const tools = createToolController({
@@ -309,10 +324,11 @@ const tools = createToolController({
     refreshInfo();
     if (isMobile()) setSheetOpen(!!target);
   },
-  onChanged: ({ mesh, graph, top, info }) => {
+  onChanged: ({ mesh, graph, buildings, top, info }) => {
     if (game) recomputeDerivedState(game);
     if (mesh) refreshMesh();
     if (graph) refreshGraph();
+    if (buildings) refreshBuildings();
     if (top) refreshTop();
     if (info) refreshInfo();
     if (dashboard.isOpen()) dashboard.render();
@@ -334,10 +350,23 @@ function refreshToolUI() {
   $('facilityOpts').hidden = t !== 'facility';
   $('hubOpts').hidden = t !== 'hub';
   $('zoneOpts').hidden = t !== 'zone';
+  if ($('buildingOpts')) $('buildingOpts').hidden = t !== 'building';
   document.querySelector('#side .opts')?.classList.toggle(
     'has-active-opt',
-    t === 'road' || t === 'rail' || t === 'facility' || t === 'hub' || t === 'zone'
+    t === 'road' || t === 'rail' || t === 'facility' || t === 'hub' || t === 'zone' || t === 'building'
   );
+
+  // 特別建物カテゴリに応じて建物ボタンをフィルタ
+  document.querySelectorAll('#buildingOpts [data-opt="building"] button').forEach((b) => {
+    b.hidden = b.dataset.cat !== opt.bcat;
+    const def = SPECIAL_BUILDINGS[b.dataset.v];
+    if (def) b.title = `${def.name}：建設 ${yen(def.cost)}・年維持 ${yen(def.upkeep)}`;
+  });
+
+  document.querySelectorAll('#zoneOpts [data-opt="zone"] button').forEach((b) => {
+    const zDef = MESH_ZONES[b.dataset.v];
+    if (zDef) b.title = `${zDef.name}（容積率${zDef.far}%・高さ${zDef.maxHeightM}m）`;
+  });
 
   document.querySelectorAll('#facilityOpts button[data-v], #hubOpts button[data-v]').forEach((b) => {
     const def = INFRA_NODES[b.dataset.v];
@@ -349,7 +378,15 @@ function refreshToolUI() {
   });
 
   setZoningHighlight(map, t === 'zone');
-  $('toolHint').textContent = HINTS[t] || '';
+  let hintText = HINTS[t] || '';
+  if (t === 'building') {
+    const def = SPECIAL_BUILDINGS[opt.building];
+    if (def) hintText = `${def.name}（建設 ${yen(def.cost)}・年維持 ${yen(def.upkeep)}）：${def.desc}`;
+  } else if (t === 'zone') {
+    const zDef = MESH_ZONES[opt.zone];
+    if (zDef) hintText = `${zDef.name}（容積率${zDef.far}%・高さ${zDef.maxHeightM}m）：${zDef.note}。2本指/中ボタンドラッグで移動。`;
+  }
+  $('toolHint').textContent = hintText;
   const noUndo = !tools.canUndo();
   const noRedo = !tools.canRedo();
   $('undoBtn').disabled = noUndo;
@@ -378,6 +415,7 @@ $('chainFinishBtn')?.addEventListener('click', () => tools.endChain());
 function refreshAll() {
   refreshMesh();
   refreshGraph();
+  refreshBuildings();
   refreshTop();
   refreshToolUI();
   refreshInfo();
@@ -476,9 +514,12 @@ map.on('moveend', async () => {
   const z = map.getZoom();
   if (game?.world?.mesh?.size) {
     updateLocalStreetsLayer(map, game.world.mesh, { zoom: z, streets: game.world.streets });
-    updateBuildingsLayer(map, game.world.mesh, { zoom: z, streets: game.world.streets });
+    updateBuildingsLayer(map, game.world.mesh, { zoom: z, streets: game.world.streets, buildings: game.world.buildings });
     lastBldLod = bldLodFor(z);
     lastStreetLod = streetLodFor(z);
+  }
+  if (game?.world?.buildings?.size) {
+    updateSpecialBuildingsLayer(map, game.world.buildings, { zoom: z });
   }
   if (z < 9) return;
   const b = map.getBounds();
@@ -489,6 +530,9 @@ map.on('moveend', async () => {
 map.on('zoom', () => {
   const z = map.getZoom();
   document.body.classList.toggle('hide-st-lbl', z < 10.5);
+  if (game?.world?.buildings?.size) {
+    updateSpecialBuildingsLayer(map, game.world.buildings, { zoom: z });
+  }
   if (!game?.world?.mesh?.size) return;
   if ((z < 9.5) !== lastMeshMacro) {
     refreshMesh();
@@ -496,7 +540,7 @@ map.on('zoom', () => {
   }
   if (bldLodFor(z) !== lastBldLod) {
     lastBldLod = bldLodFor(z);
-    updateBuildingsLayer(map, game.world.mesh, { zoom: z, streets: game.world.streets });
+    updateBuildingsLayer(map, game.world.mesh, { zoom: z, streets: game.world.streets, buildings: game.world.buildings });
   }
   if (streetLodFor(z) !== lastStreetLod) {
     lastStreetLod = streetLodFor(z);

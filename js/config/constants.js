@@ -4,16 +4,57 @@ export const START_YEAR = 2026;
 export const CELL_KM = 0.25; // 250m 四方メッシュ（面積 6.25 ha）
 export const TAZ_STRIDE = 4; // 4×4 セル = 1km 四方を基本の集計ゾーン(TAZ)・広域集約単位とする
 
-// 250m セル単位のゾーニング定義（dev = 1.0 時の収容上限）
+// 250m セル単位の日本式・用途地域定義（包括的混在ルール・国交省カラー・容積率・高さ制限）
+// キー名は既存セーブ互換を維持し、日本の都市計画法に基づく混在用途・高さ上限を再現する
 export const MESH_ZONES = {
-  R_LOW:   { name: '低密度住宅', short: '低住', group: 'R', density: 'low',  color: '#86d9a8', dark: '#2e8b57', maxPop: 450,  maxJobs: { commercial: 20, office: 0, industry: 0, agriculture: 0 } },
-  R_HIGH:  { name: '高密度住宅', short: '高住', group: 'R', density: 'high', color: '#3cb371', dark: '#145a32', maxPop: 2500, maxJobs: { commercial: 120, office: 0, industry: 0, agriculture: 0 } },
-  C_LOW:   { name: '近隣商業',   short: '低商', group: 'C', density: 'low',  color: '#82abff', dark: '#2c5cc5', maxPop: 60,   maxJobs: { commercial: 250, office: 20, industry: 0, agriculture: 0 } },
-  C_HIGH:  { name: '広域商業',   short: '高商', group: 'C', density: 'high', color: '#3b73ff', dark: '#16358c', maxPop: 150,  maxJobs: { commercial: 1800, office: 200, industry: 0, agriculture: 0 } },
-  O_HIGH:  { name: 'オフィス業務', short: '業務', group: 'O', density: 'high', color: '#9b72ff', dark: '#4a24a8', maxPop: 50,   maxJobs: { commercial: 150, office: 3200, industry: 0, agriculture: 0 } },
-  I_LIGHT: { name: '軽工業・物流', short: '軽工', group: 'I', density: 'low',  color: '#f5dc62', dark: '#a88c00', maxPop: 0,    maxJobs: { commercial: 0, office: 30, industry: 600, agriculture: 0 } },
-  I_HEAVY: { name: '重化学工業', short: '重工', group: 'I', density: 'high', color: '#e6a82e', dark: '#8c5a00', maxPop: 0,    maxJobs: { commercial: 0, office: 20, industry: 900, agriculture: 0 } },
-  A:       { name: '農林水産業', short: '農林', group: 'A', density: 'low',  color: '#c4e38d', dark: '#638528', maxPop: 15,   maxJobs: { commercial: 0, office: 0, industry: 0, agriculture: 30 } },
+  R_LOW: {
+    name: '低層住居専用地域', short: '低層住', group: 'R', density: 'low',
+    color: '#39b56a', dark: '#1f7a44', far: 100, maxHeightM: 12,
+    note: '戸建て中心・高さ12m制限の閑静な住宅地',
+    maxPop: 480, maxJobs: { commercial: 20, office: 0, industry: 0, agriculture: 0 },
+  },
+  R_HIGH: {
+    name: '中高層住居専用地域', short: '中高層', group: 'R', density: 'high',
+    color: '#7dd87d', dark: '#2d8640', far: 300, maxHeightM: 45,
+    note: 'マンション・アパート＋小規模店舗（高さ45m）',
+    maxPop: 2400, maxJobs: { commercial: 140, office: 20, industry: 0, agriculture: 0 },
+  },
+  C_LOW: {
+    name: '住居地域', short: '住居', group: 'C', density: 'low',
+    color: '#f2e35c', dark: '#a38d00', far: 300, maxHeightM: 60,
+    note: '住宅＋ロードサイド商業・小規模オフィス混在',
+    maxPop: 1050, maxJobs: { commercial: 420, office: 160, industry: 0, agriculture: 0 },
+  },
+  C_HIGH: {
+    name: '近隣商業地域', short: '近商', group: 'C', density: 'high',
+    color: '#f89b6c', dark: '#c25422', far: 400, maxHeightM: 90,
+    note: '駅前商店街・スーパー＋中層マンション・事務所混在',
+    maxPop: 520, maxJobs: { commercial: 1650, office: 480, industry: 0, agriculture: 0 },
+  },
+  O_HIGH: {
+    name: '商業地域', short: '商業', group: 'O', density: 'high',
+    color: '#f2668b', dark: '#b52852', far: 1000, maxHeightM: 240,
+    note: '都心超高層オフィス・百貨店・タワマンが混在可能',
+    maxPop: 380, maxJobs: { commercial: 1350, office: 3100, industry: 0, agriculture: 0 },
+  },
+  I_LIGHT: {
+    name: '準工業地域', short: '準工', group: 'I', density: 'low',
+    color: '#9c7cf4', dark: '#5b3bc4', far: 300, maxHeightM: 55,
+    note: '町工場・物流倉庫＋住宅・店舗も混在できる複合地域',
+    maxPop: 380, maxJobs: { commercial: 160, office: 110, industry: 620, agriculture: 0 },
+  },
+  I_HEAVY: {
+    name: '工業専用地域', short: '工専', group: 'I', density: 'high',
+    color: '#5aa9e6', dark: '#1e6aa8', far: 200, maxHeightM: 45,
+    note: '大規模工場・コンビナート専用（住宅建設不可）',
+    maxPop: 0, maxJobs: { commercial: 0, office: 30, industry: 1020, agriculture: 0 },
+  },
+  A: {
+    name: '市街化調整・農林', short: '調整/農', group: 'A', density: 'low',
+    color: '#b8d87a', dark: '#638528', far: 50, maxHeightM: 10,
+    note: '田園・農林水産業・市街化抑制区域',
+    maxPop: 20, maxJobs: { commercial: 0, office: 0, industry: 0, agriculture: 35 },
+  },
 };
 
 // 現代広域インフラ（骨格エッジ）の定義

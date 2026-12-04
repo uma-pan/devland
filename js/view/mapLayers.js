@@ -163,7 +163,7 @@ export function initWorldLayers(map) {
 
   initMeshLayers(map);
 
-  for (const id of ['local-streets', 'buildings-3d', 'infra-edges', 'infra-nodes', 'draft', 'brush', 'snap']) {
+  for (const id of ['local-streets', 'buildings-3d', 'special-buildings-3d', 'infra-edges', 'infra-nodes', 'draft', 'brush', 'snap']) {
     if (!map.getSource(id)) map.addSource(id, { type: 'geojson', data: EMPTY });
   }
 
@@ -213,6 +213,21 @@ export function initWorldLayers(map) {
       'fill-extrusion-height': ['get', 'h'],
       'fill-extrusion-base': ['get', 'base'],
       'fill-extrusion-opacity': 0.94,
+      'fill-extrusion-vertical-gradient': true,
+    },
+  });
+
+  // プレイヤー建設の 2.5D 特別建物・ランドマーク（公園・ドーム・タワー・大学・病院など）
+  map.addLayer({
+    id: 'special-buildings-3d',
+    type: 'fill-extrusion',
+    source: 'special-buildings-3d',
+    minzoom: 9.2,
+    paint: {
+      'fill-extrusion-color': ['get', 'color'],
+      'fill-extrusion-height': ['get', 'h'],
+      'fill-extrusion-base': ['get', 'base'],
+      'fill-extrusion-opacity': 0.97,
       'fill-extrusion-vertical-gradient': true,
     },
   });
@@ -427,13 +442,14 @@ function viewportBBox(map, padRatio = 0.15) {
 }
 
 // ズームレベルに応じて 250m セルまたは 1km マクロ集約、自律街路・2.5D立体建物を更新する
-export function updateMeshLayer(map, grid, { zoom = map.getZoom(), bounds = null, streets = null } = {}) {
+export function updateMeshLayer(map, grid, { zoom = map.getZoom(), bounds = null, streets = null, buildings = null } = {}) {
   const src = map.getSource('mesh-cells');
   if (!src || !grid) return;
   const macro = zoom < 9.5;
   src.setData(grid.toGeoJSON({ macro }));
   updateLocalStreetsLayer(map, grid, { zoom, bounds, streets });
-  updateBuildingsLayer(map, grid, { zoom, bounds, streets });
+  updateBuildingsLayer(map, grid, { zoom, bounds, streets, buildings });
+  if (buildings) updateSpecialBuildingsLayer(map, buildings, { zoom, bounds });
 }
 
 export function updateLocalStreetsLayer(map, grid, { zoom = map.getZoom(), bounds = null, streets = null } = {}) {
@@ -454,7 +470,7 @@ export function updateLocalStreetsLayer(map, grid, { zoom = map.getZoom(), bound
   }
 }
 
-export function updateBuildingsLayer(map, grid, { zoom = map.getZoom(), bounds = null, streets = null } = {}) {
+export function updateBuildingsLayer(map, grid, { zoom = map.getZoom(), bounds = null, streets = null, buildings = null } = {}) {
   const src = map.getSource('buildings-3d');
   if (!src || !grid) return;
   if (zoom < 10.2) {
@@ -464,15 +480,26 @@ export function updateBuildingsLayer(map, grid, { zoom = map.getZoom(), bounds =
   const detail = zoom >= 12.2 ? 'high' : 'mid';
   const bbox = bounds || viewportBBox(map, 0.18);
   if (detail === 'high' && streets && streets.segmentCount > 0) {
-    const { fc, coveredCells } = streets.toRoadsideBuildingsGeoJSON(grid, bbox);
-    const fallback = grid.toBuildingsGeoJSON(bbox, { detail: 'high', excludeKeys: coveredCells });
+    const { fc, coveredCells } = streets.toRoadsideBuildingsGeoJSON(grid, bbox, { buildings });
+    const fallback = grid.toBuildingsGeoJSON(bbox, { detail: 'high', excludeKeys: coveredCells, buildings });
     if (fallback.features.length) {
       fc.features.push(...fallback.features);
     }
     src.setData(fc);
   } else {
-    src.setData(grid.toBuildingsGeoJSON(bbox, { detail }));
+    src.setData(grid.toBuildingsGeoJSON(bbox, { detail, buildings }));
   }
+}
+
+export function updateSpecialBuildingsLayer(map, buildings, { zoom = map.getZoom(), bounds = null } = {}) {
+  const src = map.getSource('special-buildings-3d');
+  if (!src || !buildings) return;
+  if (zoom < 9.2 || buildings.size === 0) {
+    src.setData(EMPTY);
+    return;
+  }
+  const bbox = bounds || viewportBBox(map, 0.25);
+  src.setData(buildings.toGeoJSON(bbox));
 }
 
 export function updateGraphLayers(map, graph) {

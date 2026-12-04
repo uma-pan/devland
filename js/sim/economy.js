@@ -66,11 +66,12 @@ export function stepEconomy(game, { demand, traffic = null, tazCtx = null } = {}
       agg = tazCtx.get(`${tx},${ty}`)?.agg || 0;
     }
 
+    const bFx = game.world.buildings ? game.world.buildings.evaluateAt(cell.xy) : null;
     const indUnit = cell.zone === 'I_HEAVY' ? GDP_PER_JOB.industryHeavy : GDP_PER_JOB.industryLight;
     const cGdpPrimary = aJobs * GDP_PER_JOB.agriculture;
-    const cGdpSecondary = iJobs * indUnit * (1 + 0.15 * agg);
-    const cGdpCommercial = cJobs * GDP_PER_JOB.commercial * (1 + 0.25 * agg);
-    const cGdpOffice = oJobs * GDP_PER_JOB.office * (1 + 0.45 * agg);
+    const cGdpSecondary = iJobs * indUnit * (1 + 0.15 * agg + (bFx ? bFx.industryGdpBoost : 0));
+    const cGdpCommercial = cJobs * GDP_PER_JOB.commercial * (1 + 0.25 * agg + (bFx ? bFx.commercialGdpBoost : 0));
+    const cGdpOffice = oJobs * GDP_PER_JOB.office * (1 + 0.45 * agg + (bFx ? bFx.officeGdpBoost : 0));
     cell.gdp = Math.round(cGdpPrimary + cGdpSecondary + cGdpCommercial + cGdpOffice);
 
     gdpPrimary += cGdpPrimary;
@@ -94,6 +95,21 @@ export function stepEconomy(game, { demand, traffic = null, tazCtx = null } = {}
     if (cell.dev > 0 && cell.landValue > 0) {
       tax += cell.landValue * CELL_AREA_M2 * cell.dev * PROPERTY_TAX_RATE;
     }
+  }
+
+  // 特別建物・ランドマークの直接雇用・集客・付加価値・税収を加算
+  if (game.world.buildings && game.world.buildings.size > 0) {
+    const bj = game.world.buildings.totalJobs();
+    const visitors = game.world.buildings.totalVisitors();
+    s.jobsBySector.commercial += bj.commercial;
+    s.jobsBySector.office += bj.office;
+    s.jobsBySector.industry += bj.industry;
+    s.jobsBySector.agriculture += bj.agriculture;
+    s.dayPop += Math.round(bj.commercial + bj.office + bj.industry + visitors * 0.45);
+    gdpCommercial += bj.commercial * GDP_PER_JOB.commercial * 1.2 + visitors * 1200 * 300;
+    gdpOffice += bj.office * GDP_PER_JOB.office * 1.25;
+    gdpSecondary += bj.industry * GDP_PER_JOB.industryLight * 1.2;
+    tax += bj.commercial * TAX_PER_JOB.commercial + bj.office * TAX_PER_JOB.office + bj.industry * TAX_PER_JOB.industry;
   }
 
   // 運輸・広域物流セクターの付加価値（年間換算）
