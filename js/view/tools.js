@@ -486,6 +486,41 @@ export function createToolController({
     onUIUpdate();
   }
 
+  // ---------- 中ボタン（ホイールクリック）ドラッグによる全ツール共通パン移動 ----------
+  const canvas = map.getCanvas();
+  let midPan = null;
+  let rightDownPos = null;
+
+  canvas.addEventListener('mousedown', (e) => {
+    if (e.button === 1) {
+      e.preventDefault();
+      midPan = { x: e.clientX, y: e.clientY };
+      canvas.style.cursor = 'grabbing';
+    } else if (e.button === 2) {
+      rightDownPos = { x: e.clientX, y: e.clientY };
+    }
+  });
+  canvas.addEventListener('auxclick', (e) => {
+    if (e.button === 1) e.preventDefault();
+  });
+  window.addEventListener('mousemove', (e) => {
+    if (!midPan) return;
+    const dx = e.clientX - midPan.x;
+    const dy = e.clientY - midPan.y;
+    midPan.x = e.clientX;
+    midPan.y = e.clientY;
+    if (dx || dy) map.panBy([-dx, -dy], { animate: false });
+  });
+  window.addEventListener('mouseup', (e) => {
+    if (midPan && e.button === 1) {
+      midPan = null;
+      canvas.style.cursor = '';
+    }
+  });
+  window.addEventListener('blur', () => {
+    if (midPan) { midPan = null; canvas.style.cursor = ''; }
+  });
+
   // ---------- MapLibre & DOM イベント結線 ----------
   map.on('mousedown', async (e) => {
     const game = getGame();
@@ -528,7 +563,7 @@ export function createToolController({
 
   map.on('mousemove', (e) => {
     const game = getGame();
-    if (!game?.ready) return;
+    if (!game?.ready || midPan) return;
     shiftHeld = e.originalEvent.shiftKey;
     const ll = [e.lngLat.lng, e.lngLat.lat];
     let snap = null;
@@ -563,7 +598,7 @@ export function createToolController({
     map.getSource('snap')?.setData(snap ? fc([{ type: 'Feature', properties: {}, geometry: { type: 'Point', coordinates: snap } }]) : EMPTY);
 
     if (tool === 'view') {
-      const f = map.queryRenderedFeatures(e.point, { layers: ['infra-nodes', 'infra-edges', 'mesh-fill'] });
+      const f = map.queryRenderedFeatures(e.point, { layers: ['infra-nodes', 'infra-edges', 'buildings-3d', 'mesh-fill'] });
       map.getCanvas().style.cursor = f.length ? 'pointer' : '';
     }
   });
@@ -595,6 +630,12 @@ export function createToolController({
       if (edgeFeat) { onInspect({ kind: 'edge', id: edgeFeat.properties.id }); return; }
       const nearEdge = game.world.graph.findNearestEdgePoint(ll, Math.max(0.15, kmPerPx(ll[1]) * 10));
       if (nearEdge) { onInspect({ kind: 'edge', id: nearEdge.edge.id }); return; }
+      const bldFeat = map.queryRenderedFeatures(e.point, { layers: ['buildings-3d'] })[0];
+      if (bldFeat && bldFeat.properties.k) {
+        const [gx, gy] = parseCellKey(bldFeat.properties.k);
+        onInspect({ kind: 'cell', gx, gy });
+        return;
+      }
       const cellFeat = map.queryRenderedFeatures(e.point, { layers: ['mesh-fill'] })[0];
       if (cellFeat && !cellFeat.properties.macro) {
         const [gx, gy] = parseCellKey(cellFeat.properties.k);
@@ -606,7 +647,11 @@ export function createToolController({
   });
 
   map.on('dblclick', (e) => { if (chain) { e.preventDefault(); endChain(); } });
-  map.on('contextmenu', (e) => { if (chain) { e.preventDefault(); endChain(); } });
+  map.on('contextmenu', (e) => {
+    const moved = rightDownPos ? Math.hypot(e.originalEvent.clientX - rightDownPos.x, e.originalEvent.clientY - rightDownPos.y) : 0;
+    rightDownPos = null;
+    if (chain && moved < 6) { e.preventDefault(); endChain(); }
+  });
   window.addEventListener('keyup', (e) => { if (e.key === 'Shift') { shiftHeld = false; redrawPreview(); } });
 
   const ZONE_SHORTCUTS = {

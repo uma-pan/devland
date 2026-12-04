@@ -102,7 +102,10 @@
 
   <main id="map"></main>
   <div id="overlayHud">
-    <div id="overlayBar" role="tablist" aria-label="GISオーバーレイ"></div>
+    <div class="overlay-row">
+      <button id="tiltBtn" class="tilt-btn on" title="2.5D 斜め俯瞰 / 2D 真上切替（T）・右ドラッグで回転/傾き">2.5D</button>
+      <div id="overlayBar" role="tablist" aria-label="GISオーバーレイ"></div>
+    </div>
     <div id="overlayLegend" hidden></div>
   </div>
   <div id="dashboard" hidden></div>

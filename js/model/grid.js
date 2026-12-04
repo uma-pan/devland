@@ -430,6 +430,219 @@ export class MeshGrid {
     return { type: 'FeatureCollection', features };
   }
 
+  // 開発度・用途・地価に応じて 2.5D 立体建物群（fill-extrusion 用）をプロシージャルに生成する
+  // detail: 'high' (zoom >= 12.2, 個別ビル・戸建て・セットバックタワー) | 'mid' (zoom 10.2〜12.2, 軽量塊LOD)
+  toBuildingsGeoJSON(bbox = null, { detail = 'high' } = {}) {
+    const features = [];
+    let gx0 = -Infinity, gy0 = -Infinity, gx1 = Infinity, gy1 = Infinity;
+    if (bbox) {
+      const [x0, y0] = toXY([bbox.west, bbox.south]);
+      const [x1, y1] = toXY([bbox.east, bbox.north]);
+      [gx0, gy0] = xyToGrid(x0, y0);
+      [gx1, gy1] = xyToGrid(x1, y1);
+    }
+
+    const cellAreaKm2 = CELL_KM * CELL_KM;
+    const rectPoly = (rx0, ry0, rx1, ry1) => {
+      const sw = toLL([rx0, ry0]);
+      const se = toLL([rx1, ry0]);
+      const ne = toLL([rx1, ry1]);
+      const nw = toLL([rx0, ry1]);
+      return [[sw, se, ne, nw, sw]];
+    };
+
+    // セル座標ごとの決定論的 PRNG（再描画しても同じ建物が同じ場所で伸びる）
+    const makeRand = (gx, gy) => {
+      let s = (((gx * 374761393) ^ (gy * 668265263) ^ 0x5bf03635) >>> 0) || 1;
+      return () => {
+        s ^= s << 13; s >>>= 0;
+        s ^= s >>> 17;
+        s ^= s << 5; s >>>= 0;
+        return s / 4294967296;
+      };
+    };
+
+    for (const cell of this.cells.values()) {
+      const dev = cell.dev || 0;
+      if (!cell.zone || dev < 0.04) continue;
+      if (cell.gx < gx0 || cell.gx > gx1 || cell.gy < gy0 || cell.gy > gy1) continue;
+
+      const x0 = cell.gx * CELL_KM;
+      const y0 = cell.gy * CELL_KM;
+      const z = cell.zone;
+      const rnd = makeRand(cell.gx, cell.gy);
+
+      // 地価に応じた高さスケーリング（駅近・CBDほど高層タワー化）
+      const lvLog = Math.log10(Math.max(10000, cell.landValue || 15000));
+      const lvScale = Math.max(0.55, Math.min(1.65, 0.55 + (lvLog - 4.0) * 0.44));
+
+      // GIS ヒートマップと連動させるための共通プロパティ
+      const popDen = cell.pop / cellAreaKm2;
+      const dayRatio = Math.max(0.2, Math.min(3.5, cell.pop > 10 ? cell.dayPop / cell.pop : (cell.dayPop > 10 ? 3.0 : 1.0)));
+      const accessScore = Math.max(cell.access.job, cell.access.market, cell.access.freight);
+      const commonProps = {
+        k: cell.key,
+        z,
+        dev,
+        popDen,
+        dayRatio,
+        lvLog,
+        access: accessScore,
+        cong: cell.congestion || 0,
+        buildable: cell.terrain ? cell.terrain.buildable : 1,
+      };
+
+      const pushBox = (bx0, by0, bx1, by1, heightM, baseM, color) => {
+        if (heightM <= baseM + 0.5) return;
+        features.push({
+          type: 'Feature',
+          properties: { ...commonProps, h: Math.round(heightM * 10) / 10, base: Math.round(baseM * 10) / 10, color },
+          geometry: { type: 'Polygon', coordinates: rectPoly(bx0, by0, bx1, by1) },
+        });
+      };
+
+      // Subway Builder 風の洗練された建築模型カラーパレット（白〜オフホワイト〜淡グレー）
+      const pickColor = (palette) => palette[Math.floor(rnd() * palette.length)];
+      const PAL = {
+        O_HIGH:  ['#f4f6fa', '#eceff5', '#e4e8f1', '#f8f9fc'],
+        C_HIGH:  ['#f8f6f2', '#f1eee8', '#e8e4dc', '#faf8f5'],
+        R_HIGH:  ['#f5f4f0', '#eceae4', '#e4e2db', '#f9f8f5'],
+        C_LOW:   ['#f6f4ee', '#ede9e0', '#e6e2d8'],
+        R_LOW:   ['#f4f2ec', '#ebe8e0', '#e3dfd6'],
+        I_LIGHT: ['#e6eaef', '#dce1e8', '#d3d9e2'],
+        I_HEAVY: ['#dce0e6', '#cfd5de', '#c5ccd6'],
+        A:       ['#edeae0', '#e5e1d4'],
+      };
+      const palette = PAL[z] || PAL.R_LOW;
+
+      // ミドル LOD（ズーム 10.2〜12.2）：1セル 1〜2 棟の軽量な立体シルエット
+      if (detail === 'mid') {
+        if (z === 'A') continue;
+        const pad = z === 'I_LIGHT' || z === 'I_HEAVY' ? 0.025 : 0.032;
+        let hBase;
+        if (z === 'O_HIGH') hBase = 32 + 170 * dev * lvScale;
+        else if (z === 'C_HIGH') hBase = 22 + 95 * dev * lvScale;
+        else if (z === 'R_HIGH') hBase = 18 + 80 * dev * lvScale;
+        else if (z === 'C_LOW') hBase = 10 + 18 * dev;
+        else if (z === 'I_HEAVY') hBase = 12 + 16 * dev;
+        else if (z === 'I_LIGHT') hBase = 10 + 12 * dev;
+        else hBase = 6 + 7 * dev;
+        const h = hBase * (0.85 + rnd() * 0.3);
+        pushBox(x0 + pad, y0 + pad, x0 + CELL_KM - pad, y0 + CELL_KM - pad, h, 0, pickColor(palette));
+        continue;
+      }
+
+      // フル詳細 LOD（zoom >= 12.2）：用途別の街区・個別建築群
+      if (z === 'A') {
+        // 農地は小さな納屋・ハウスを1〜2棟だけ配置
+        if (dev >= 0.2) {
+          const cx = x0 + (0.2 + rnd() * 0.55) * CELL_KM;
+          const cy = y0 + (0.2 + rnd() * 0.55) * CELL_KM;
+          pushBox(cx, cy, cx + 0.028, cy + 0.018, 5 + rnd() * 2.5, 0, pickColor(palette));
+        }
+        continue;
+      }
+
+      if (z === 'I_LIGHT' || z === 'I_HEAVY') {
+        // 工業・物流：2×2 大区画の大型工場・倉庫棟
+        const n = 2;
+        const step = CELL_KM / n;
+        for (let ix = 0; ix < n; ix++) {
+          for (let iy = 0; iy < n; iy++) {
+            const thresh = rnd() * 0.85;
+            const rw = rnd(), rh = rnd(), rhScale = rnd();
+            const col = pickColor(palette);
+            const rStack = rnd(), rStackH = rnd();
+            if (dev < thresh) continue;
+            const m = 0.014;
+            const bx0 = x0 + ix * step + m;
+            const by0 = y0 + iy * step + m;
+            const bw = (step - m * 2) * (0.72 + rw * 0.25);
+            const bh = (step - m * 2) * (0.68 + rh * 0.28);
+            const h = (z === 'I_HEAVY' ? 12 : 10) + (z === 'I_HEAVY' ? 14 : 10) * dev * (0.75 + rhScale * 0.5);
+            pushBox(bx0, by0, bx0 + bw, by0 + bh, h, 0, col);
+            // 重工業は一部にプラント塔・煙突シルエットを追加
+            if (z === 'I_HEAVY' && dev > 0.45 && rStack > 0.65) {
+              pushBox(bx0 + 0.008, by0 + 0.008, bx0 + 0.02, by0 + 0.02, h + 18 + rStackH * 24, h, '#cfd5de');
+            }
+          }
+        }
+        continue;
+      }
+
+      if (z === 'O_HIGH' || z === 'C_HIGH' || z === 'R_HIGH') {
+        // 高密度市街地：3×3 街区に中層〜超高層ビル群（高層は2段セットバックタワー）
+        const n = 3;
+        const step = CELL_KM / n;
+        for (let ix = 0; ix < n; ix++) {
+          for (let iy = 0; iy < n; iy++) {
+            const order = rnd() * 0.82;
+            const rw = rnd(), rlen = rnd(), rox = rnd(), roy = rnd();
+            const rSpike = rnd(), rSpikeVal = rnd();
+            const col = pickColor(palette);
+            if (dev < order) continue;
+            const localGrow = Math.min(1, (dev - order * 0.5) / Math.max(0.2, 1 - order * 0.5));
+            const margin = 0.011;
+            const maxW = step - margin * 2;
+            const w = maxW * (0.66 + rw * 0.3);
+            const len = maxW * (0.66 + rlen * 0.3);
+            const ox = (maxW - w) * rox;
+            const oy = (maxW - len) * roy;
+            const bx0 = x0 + ix * step + margin + ox;
+            const by0 = y0 + iy * step + margin + oy;
+
+            let minH, spanH;
+            if (z === 'O_HIGH') { minH = 26; spanH = 195; }
+            else if (z === 'C_HIGH') { minH = 18; spanH = 110; }
+            else { minH = 16; spanH = 95; }
+
+            // ランダムなスカイライン強弱（一部がランドマーク高層に突き抜ける）
+            const spike = rSpike > 0.78 ? 1.38 : (0.62 + rSpikeVal * 0.55);
+            const totalH = (minH + spanH * localGrow * lvScale) * spike;
+
+            if (totalH > 85 && w > 0.032 && len > 0.032) {
+              // 基壇（低層ワイド）＋ 上層セットバックタワーの2段建築
+              const podiumH = Math.min(28, totalH * 0.24);
+              pushBox(bx0, by0, bx0 + w, by0 + len, podiumH, 0, col);
+              const insetX = w * 0.16;
+              const insetY = len * 0.16;
+              pushBox(bx0 + insetX, by0 + insetY, bx0 + w - insetX, by0 + len - insetY, totalH, podiumH, '#f8f9fc');
+            } else {
+              pushBox(bx0, by0, bx0 + w, by0 + len, totalH, 0, col);
+            }
+          }
+        }
+        continue;
+      }
+
+      // 低密度住宅 (R_LOW) ・近隣商業 (C_LOW)：4×4〜5×5 の小粒戸建て・店舗群
+      const n = z === 'C_LOW' ? 4 : 5;
+      const step = CELL_KM / n;
+      for (let ix = 0; ix < n; ix++) {
+        for (let iy = 0; iy < n; iy++) {
+          const order = rnd() * 0.88;
+          const rw = rnd(), rlen = rnd(), rox = rnd(), roy = rnd(), rH = rnd();
+          const col = pickColor(palette);
+          if (dev < order) continue;
+          const margin = z === 'C_LOW' ? 0.008 : 0.007;
+          const maxW = step - margin * 2;
+          const w = maxW * (0.62 + rw * 0.34);
+          const len = maxW * (0.58 + rlen * 0.36);
+          const ox = (maxW - w) * rox;
+          const oy = (maxW - len) * roy;
+          const bx0 = x0 + ix * step + margin + ox;
+          const by0 = y0 + iy * step + margin + oy;
+          const h = z === 'C_LOW'
+            ? (8 + 16 * dev * (0.65 + rH * 0.6))
+            : (5.5 + 7.5 * dev * (0.7 + rH * 0.55));
+          pushBox(bx0, by0, bx0 + w, by0 + len, h, 0, col);
+        }
+      }
+    }
+
+    return { type: 'FeatureCollection', features };
+  }
+
   // 永続化用のコンパクト表現（派生値や地形キャッシュは保存しない）
   serialize() {
     const out = [];

@@ -16,8 +16,10 @@ import {
   OVERLAY_MODES,
   initWorldLayers,
   setOverlayMode,
+  setZoningHighlight,
   updateMeshLayer,
   updateLocalStreetsLayer,
+  updateBuildingsLayer,
   updateGraphLayers,
 } from './view/mapLayers.js';
 import { createToolController } from './view/tools.js';
@@ -108,6 +110,8 @@ const map = new maplibregl.Map({
   style: { version: 8, sources: BASE_SOURCES, layers: BASE_LAYERS },
   center: ACTIVE_REGION.initialCamera.center,
   zoom: ACTIVE_REGION.initialCamera.zoom,
+  pitch: 36,
+  maxPitch: 65,
   minZoom: 6,
   maxZoom: 17,
   maxBounds: [[B.west - 1, B.south - 0.8], [B.east + 1, B.north + 0.8]],
@@ -117,14 +121,18 @@ const map = new maplibregl.Map({
 });
 window.__map = map;
 window.__dbg = () => game;
-map.addControl(new maplibregl.NavigationControl({ showCompass: false }), 'bottom-right');
+map.addControl(new maplibregl.NavigationControl({ showCompass: true, visualizePitch: true }), 'bottom-right');
 
 // ---------- 描画 ----------
 let lastMeshMacro = null;
+let lastBldLod = null;
+const bldLodFor = (z) => (z >= 12.2 ? 'high' : z >= 10.2 ? 'mid' : 'none');
+
 function refreshMesh() {
   if (!game?.world?.mesh) return;
   const z = map.getZoom();
   lastMeshMacro = z < 9.5;
+  lastBldLod = bldLodFor(z);
   updateMeshLayer(map, game.world.mesh, { zoom: z });
 }
 window.__refreshMesh = refreshMesh;
@@ -218,18 +226,18 @@ $('info').addEventListener('click', (e) => {
   const n = game.world.graph.getNode(li.dataset.node);
   if (!n) return;
   selected = { kind: 'node', id: n.id };
-  map.easeTo({ center: n.ll, zoom: Math.max(map.getZoom(), 11.5) });
+  map.easeTo({ center: n.ll, zoom: Math.max(map.getZoom(), 12.5) });
   refreshInfo();
 });
 
 // ---------- ツール連携 ----------
 const HINTS = {
-  view: 'セル・駅・路線・港湾・空港・地形をクリックすると詳細を確認できます。Esc で地域全体へ戻ります。',
+  view: 'セル・建物・駅・路線・港湾・空港をクリックで詳細表示。右ドラッグで回転・傾き、T で2.5D/2D切替、Esc で地域全体へ。',
   road: 'クリックごとに骨格道路を敷設します。既存路線に繋ぐと自動で分岐・結合します。Q で曲線/直線切替、Shift で直線ロック、Esc/右クリックで終了。',
   rail: 'クリックごとに鉄道・新幹線を敷設します。曲線半径が緩いほど最高速度が上がります。Q で曲線/直線切替、Shift で直線ロック。',
   facility: '在来線に鉄道駅、新幹線に新幹線駅、高速道路に高速ICを配置します。',
   hub: '海岸沿いに港湾、平坦な陸地に空港を配置します。',
-  zone: 'ドラッグで250mメッシュに用途を塗ります（R/C/O/I/A/X キーで用途切替）。水域や急斜面は自動で除外されます。',
+  zone: 'ドラッグで250mメッシュに用途を塗ります（R/C/O/I/A/X で用途切替）。ホイールクリック（中ボタン）ドラッグでマップ移動可能。水域・急斜面は自動除外。',
   remove: '路線や施設ノード（駅・IC・港湾・空港）をクリックして撤去します。初期ゲートウェイは撤去できません。',
 };
 
@@ -281,6 +289,7 @@ function refreshToolUI() {
     if (def) b.title = `${yen(def.perKm)}/km・上限 ${def.maxSpeedKmh}km/h`;
   });
 
+  setZoningHighlight(map, t === 'zone');
   $('toolHint').textContent = HINTS[t] || '';
   $('undoBtn').disabled = !tools.canUndo();
   $('redoBtn').disabled = !tools.canRedo();
@@ -337,6 +346,26 @@ function selectOverlay(modeId) {
 }
 initOverlayUI();
 
+// ---------- 2.5D / 2D 視点切替 ----------
+function syncTiltBtn() {
+  const btn = $('tiltBtn');
+  if (!btn) return;
+  const is3d = map.getPitch() >= 8;
+  btn.classList.toggle('on', is3d);
+  btn.textContent = is3d ? '2.5D' : '2D';
+}
+function toggleTiltView() {
+  const is3d = map.getPitch() >= 8;
+  if (is3d) {
+    map.easeTo({ pitch: 0, bearing: 0, duration: 380 });
+  } else {
+    map.easeTo({ pitch: 46, duration: 380 });
+  }
+}
+$('tiltBtn')?.addEventListener('click', toggleTiltView);
+map.on('pitch', syncTiltBtn);
+syncTiltBtn();
+
 // ---------- 統計ダッシュボード ----------
 const dashboard = createDashboardController({
   containerEl: $('dashboard'),
@@ -345,7 +374,7 @@ const dashboard = createDashboardController({
   formatYen: yen,
   formatPeople: people,
   onFocusLocation: (ll, kind, id) => {
-    map.easeTo({ center: ll, zoom: Math.max(map.getZoom(), kind === 'cell' ? 13 : 11.5) });
+    map.easeTo({ center: ll, zoom: Math.max(map.getZoom(), kind === 'cell' ? 13.5 : 12.5) });
     if (kind === 'node' || kind === 'edge') {
       selected = { kind, id };
       refreshInfo();
@@ -371,7 +400,11 @@ map.on('load', async () => {
 
 map.on('moveend', async () => {
   const z = map.getZoom();
-  if (game?.world?.mesh?.size) updateLocalStreetsLayer(map, game.world.mesh, { zoom: z });
+  if (game?.world?.mesh?.size) {
+    updateLocalStreetsLayer(map, game.world.mesh, { zoom: z });
+    updateBuildingsLayer(map, game.world.mesh, { zoom: z });
+    lastBldLod = bldLodFor(z);
+  }
   if (z < 9) return;
   const b = map.getBounds();
   await ensureTerrain({ west: b.getWest(), east: b.getEast(), south: b.getSouth(), north: b.getNorth() }, 60);
@@ -381,7 +414,13 @@ map.on('moveend', async () => {
 map.on('zoom', () => {
   const z = map.getZoom();
   document.body.classList.toggle('hide-st-lbl', z < 10.5);
-  if (game?.world?.mesh?.size && (z < 9.5) !== lastMeshMacro) refreshMesh();
+  if (!game?.world?.mesh?.size) return;
+  if ((z < 9.5) !== lastMeshMacro) {
+    refreshMesh();
+  } else if (bldLodFor(z) !== lastBldLod) {
+    lastBldLod = bldLodFor(z);
+    updateBuildingsLayer(map, game.world.mesh, { zoom: z });
+  }
 });
 
 // ---------- 時間進行 ----------
@@ -394,7 +433,9 @@ document.querySelectorAll('#speed button').forEach((b) => b.addEventListener('cl
 window.addEventListener('keydown', (e) => {
   if (e.target.closest('input, textarea') || e.ctrlKey || e.metaKey) return;
   if (e.key === ' ') { setSpeed(speed ? 0 : 1); e.preventDefault(); }
-  else if (e.key === 'v' || e.key === 'V') {
+  else if (e.key === 't' || e.key === 'T') {
+    toggleTiltView();
+  } else if (e.key === 'v' || e.key === 'V') {
     const idx = OVERLAY_MODES.findIndex((m) => m.id === activeOverlay);
     selectOverlay(OVERLAY_MODES[(idx + 1) % OVERLAY_MODES.length].id);
   } else if (e.key === 'd' || e.key === 'D') {
@@ -453,7 +494,7 @@ $('newGameBtn').addEventListener('click', async () => {
   selected = null;
   game = await createNewGame();
   setLoading(null);
-  map.easeTo(ACTIVE_REGION.initialCamera);
+  map.easeTo({ ...ACTIVE_REGION.initialCamera, pitch: 36, bearing: 0 });
   refreshAll();
   setSpeed(1);
 });

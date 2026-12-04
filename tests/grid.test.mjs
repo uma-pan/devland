@@ -174,3 +174,62 @@ test('toLocalStreetsGeoJSON generates denser urban grids as localRoadDensity gro
   const empty = grid.toLocalStreetsGeoJSON({ west: 144, east: 145, south: 43, north: 44 });
   assert.equal(empty.features.length, 0);
 });
+
+test('toBuildingsGeoJSON generates deterministic 2.5D buildings across zones, LODs, and growth', () => {
+  seedFlatLandAround(...SAPPORO, 20);
+  const grid = new MeshGrid();
+  const [gx, gy] = llToGrid(...SAPPORO);
+
+  // 未開発セル (dev < 0.04) には建物が出ない
+  grid.setZone(gx, gy, 'O_HIGH');
+  const officeCell = grid.get(gx, gy);
+  officeCell.dev = 0.02;
+  assert.equal(grid.toBuildingsGeoJSON().features.length, 0);
+
+  // 成長途中で現れた建物の足元座標は、さらに dev が増えてもズレない
+  officeCell.dev = 0.35;
+  officeCell.landValue = 250000;
+  const early = grid.toBuildingsGeoJSON(null, { detail: 'high' });
+  assert.ok(early.features.length > 0);
+  const earlyGroundCoords = new Set(
+    early.features.filter((f) => f.properties.base === 0).map((f) => JSON.stringify(f.geometry.coordinates))
+  );
+
+  // 高成長・高地価の O_HIGH は2段セットバック高層ビル（base > 0 の上層タワー）を含む
+  officeCell.dev = 0.95;
+  officeCell.landValue = 1200000;
+  const mature = grid.toBuildingsGeoJSON(null, { detail: 'high' });
+  const matureRepeat = grid.toBuildingsGeoJSON(null, { detail: 'high' });
+  assert.deepEqual(mature, matureRepeat, 'building generation must be deterministic');
+  assert.ok(mature.features.length > early.features.length, 'more buildings form as dev grows');
+  const matureGroundCoords = new Set(
+    mature.features.filter((f) => f.properties.base === 0).map((f) => JSON.stringify(f.geometry.coordinates))
+  );
+  for (const c of earlyGroundCoords) {
+    assert.ok(matureGroundCoords.has(c), 'existing building footprints stay anchored during growth');
+  }
+  const setbackTowers = mature.features.filter((f) => f.properties.base > 0 && f.properties.h > 85);
+  assert.ok(setbackTowers.length > 0, 'high-value O_HIGH should produce 2-tier setback towers');
+
+  // mid LOD は 1 セル 1 棟の軽量シルエット
+  const midLod = grid.toBuildingsGeoJSON(null, { detail: 'mid' });
+  assert.equal(midLod.features.length, 1);
+  assert.equal(midLod.features[0].properties.base, 0);
+  assert.ok(midLod.features[0].properties.h > 80);
+
+  // 低密度住宅 R_LOW は小粒な低層住宅群（h < 20m）を複数生成する
+  grid.setZone(gx + 1, gy, 'R_LOW');
+  const resCell = grid.get(gx + 1, gy);
+  resCell.dev = 0.9;
+  const all = grid.toBuildingsGeoJSON(null, { detail: 'high' });
+  const houses = all.features.filter((f) => f.properties.z === 'R_LOW');
+  assert.ok(houses.length >= 10, `expected >= 10 houses, got ${houses.length}`);
+  for (const h of houses) {
+    assert.ok(h.properties.h > 4 && h.properties.h < 20, `unexpected house height ${h.properties.h}`);
+  }
+
+  // 遠くの bbox を指定するとフィルタリングされる
+  const far = grid.toBuildingsGeoJSON({ west: 144, east: 145, south: 43, north: 44 }, { detail: 'high' });
+  assert.equal(far.features.length, 0);
+});
+
