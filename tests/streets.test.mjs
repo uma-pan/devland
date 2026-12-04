@@ -119,6 +119,7 @@ test('StreetNetwork generates roadside-aligned 2.5D buildings and round-trips th
     const ring = f.geometry.coordinates[0];
     assert.equal(ring.length, 5);
     assert.ok(f.properties.h > 5);
+    assert.match(f.properties.color, /^#[0-9a-f]{6}$/i, `invalid building color: ${f.properties.color}`);
     // GeoJSON 外周リングは反時計回り（正の符号付き面積）でないと MapLibre 3D 法線が反転する
     let area2 = 0;
     for (let i = 0; i < 4; i++) {
