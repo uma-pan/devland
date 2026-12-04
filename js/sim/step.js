@@ -15,7 +15,7 @@ export function stepSimulation(game) {
   const accessInfo = computeAccessibility(world, network);
 
   // Stage 2.5: 自律成長街路の伸長（幹線・拠点から補助幹線・生活街路がにょきにょき伸びる）
-  if (world.streets) world.streets.step(world);
+  const streetsAdded = world.streets ? world.streets.step(world) : 0;
 
   // Stage 3: 地価・需要・250mセル連続成長
   const { demand, tazCtx } = stepLandUse(world, accessInfo);
@@ -27,7 +27,7 @@ export function stepSimulation(game) {
   const stats = stepEconomy(game, { demand, traffic, tazCtx });
 
   game.monthIndex++;
-  return { network, accessInfo, demand, tazCtx, traffic, stats };
+  return { network, accessInfo, demand, tazCtx, traffic, stats, streetsAdded };
 }
 
 // ロード復元時・編集直後に monthIndex や所持金・履歴を進めずに派生状態を再計算する

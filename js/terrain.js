@@ -39,6 +39,12 @@ async function loadTile(x, y) {
   return job;
 }
 
+// basemap.js 等が既にデコード済みの z10 標高配列を共有キャッシュへ注入（二重フェッチ回避）
+export function injectDemTile(x, y, data) {
+  const key = `${x}/${y}`;
+  if (!tiles.has(key)) tiles.set(key, data);
+}
+
 // 範囲内のタイルを読み込む（多すぎる時は max 枚まで）
 export async function ensureTerrain(bbox, max = 80) {
   const x0 = Math.floor(lon2x(bbox.west)), x1 = Math.floor(lon2x(bbox.east));
@@ -46,9 +52,11 @@ export async function ensureTerrain(bbox, max = 80) {
   const jobs = [];
   for (let x = x0; x <= x1; x++) for (let y = y0; y <= y1; y++) {
     if (jobs.length >= max) break;
+    const key = `${x}/${y}`;
+    if (tiles.has(key)) continue;
     jobs.push(loadTile(x, y));
   }
-  await Promise.all(jobs);
+  if (jobs.length) await Promise.all(jobs);
 }
 function kmPerDegLonAt(lat) {
   return Math.max(20, 111.32 * Math.cos(lat * Math.PI / 180));
@@ -71,14 +79,12 @@ export function ensurePath(path, km = 0.5) {
 
 // z10 のグローバルピクセル座標 (gx, gy) から標高を引く（タイル境界を跨いで参照可能）
 function elevationAtPixel(gx, gy) {
-  const tx = Math.floor(gx / 256);
-  const ty = Math.floor(gy / 256);
+  const tx = gx >> 8;
+  const ty = gy >> 8;
   const t = tiles.get(`${tx}/${ty}`);
   if (t === 'sea') return NaN;
   if (!t) return undefined;
-  const px = gx - tx * 256;
-  const py = gy - ty * 256;
-  return t[py * 256 + px];
+  return t[((gy & 255) << 8) | (gx & 255)];
 }
 
 function toGlobalPixel(lon, lat) {
@@ -97,31 +103,98 @@ export function isSea(lon, lat) {
   return h !== undefined && Number.isNaN(h);
 }
 
+function slopeAtPixel(gx, gy, lat, h) {
+  const pxM = pxMetersAt(lat);
+  const tx = gx >> 8;
+  const ty = gy >> 8;
+  const px = gx & 255;
+  const py = gy & 255;
+  const t = tiles.get(`${tx}/${ty}`);
+  const inside = t && t !== 'sea' && px > 0 && px < 255 && py > 0 && py < 255;
+
+  let hw, he, hn, hs;
+  if (inside) {
+    const idx = (py << 8) | px;
+    hw = t[idx - 1];
+    he = t[idx + 1];
+    hn = t[idx - 256];
+    hs = t[idx + 256];
+  } else {
+    hw = elevationAtPixel(gx - 1, gy);
+    he = elevationAtPixel(gx + 1, gy);
+    hn = elevationAtPixel(gx, gy - 1);
+    hs = elevationAtPixel(gx, gy + 1);
+  }
+
+  const vw = hw !== undefined && !Number.isNaN(hw);
+  const ve = he !== undefined && !Number.isNaN(he);
+  let dzdx = 0;
+  if (vw && ve) dzdx = (he - hw) / (2 * pxM);
+  else if (ve) dzdx = (he - h) / pxM;
+  else if (vw) dzdx = (h - hw) / pxM;
+
+  const vn = hn !== undefined && !Number.isNaN(hn);
+  const vs = hs !== undefined && !Number.isNaN(hs);
+  let dzdy = 0;
+  if (vn && vs) dzdy = (hs - hn) / (2 * pxM);
+  else if (vs) dzdy = (hs - h) / pxM;
+  else if (vn) dzdy = (h - hn) / pxM;
+
+  return Math.sqrt(dzdx * dzdx + dzdy * dzdy);
+}
+
 // 傾斜率（tanθ = 標高差 / 水平距離、非負）。海は NaN、未読込は undefined
 export function slope(lon, lat) {
   const [gx, gy] = toGlobalPixel(lon, lat);
   const h = elevationAtPixel(gx, gy);
   if (h === undefined) return undefined;
   if (Number.isNaN(h)) return NaN;
+  return slopeAtPixel(gx, gy, lat, h);
+}
 
+function waterfrontAtPixel(gx, gy, lat, radiusKm = 0.6) {
   const pxM = pxMetersAt(lat);
-  const valid = (v) => v !== undefined && !Number.isNaN(v);
+  const radiusM = radiusKm * 1000;
+  const rPx = Math.max(1, Math.ceil(radiusM / pxM));
+  const maxD2 = (radiusM / pxM) * (radiusM / pxM);
+  let minDistSq = Infinity;
 
-  const hw = elevationAtPixel(gx - 1, gy);
-  const he = elevationAtPixel(gx + 1, gy);
-  let dzdx = 0;
-  if (valid(hw) && valid(he)) dzdx = (he - hw) / (2 * pxM);
-  else if (valid(he)) dzdx = (he - h) / pxM;
-  else if (valid(hw)) dzdx = (h - hw) / pxM;
+  const tx = gx >> 8;
+  const ty = gy >> 8;
+  const px = gx & 255;
+  const py = gy & 255;
+  const t = tiles.get(`${tx}/${ty}`);
+  const inside = t && t !== 'sea' && px >= rPx && px + rPx < 256 && py >= rPx && py + rPx < 256;
 
-  const hn = elevationAtPixel(gx, gy - 1);
-  const hs = elevationAtPixel(gx, gy + 1);
-  let dzdy = 0;
-  if (valid(hn) && valid(hs)) dzdy = (hs - hn) / (2 * pxM);
-  else if (valid(hs)) dzdy = (hs - h) / pxM;
-  else if (valid(hn)) dzdy = (h - hn) / pxM;
+  if (inside) {
+    for (let dy = -rPx; dy <= rPx; dy++) {
+      const dy2 = dy * dy;
+      if (dy2 >= minDistSq || dy2 > maxD2) continue;
+      const row = (py + dy) << 8;
+      for (let dx = -rPx; dx <= rPx; dx++) {
+        const d2 = dx * dx + dy2;
+        if (d2 === 0 || d2 >= minDistSq || d2 > maxD2) continue;
+        const v = t[row | (px + dx)];
+        if (Number.isNaN(v)) minDistSq = d2;
+      }
+    }
+  } else {
+    for (let dy = -rPx; dy <= rPx; dy++) {
+      const dy2 = dy * dy;
+      if (dy2 >= minDistSq || dy2 > maxD2) continue;
+      for (let dx = -rPx; dx <= rPx; dx++) {
+        const d2 = dx * dx + dy2;
+        if (d2 === 0 || d2 >= minDistSq || d2 > maxD2) continue;
+        const v = elevationAtPixel(gx + dx, gy + dy);
+        if (v !== undefined && Number.isNaN(v)) minDistSq = d2;
+      }
+    }
+  }
 
-  return Math.hypot(dzdx, dzdy);
+  if (!Number.isFinite(minDistSq)) return 0;
+  const distM = Math.sqrt(minDistSq) * pxM;
+  if (distM <= pxM) return 1;
+  return Math.max(0, Math.min(1, 1 - (distM - pxM) / Math.max(pxM, radiusM - pxM)));
 }
 
 // 水辺近接度（0..1）。海岸・水域に隣接する陸地ほど高く、水域自体は 0、未読込は undefined
@@ -130,25 +203,7 @@ export function waterfront(lon, lat, radiusKm = 0.6) {
   const h = elevationAtPixel(gx, gy);
   if (h === undefined) return undefined;
   if (Number.isNaN(h)) return 0;
-
-  const pxM = pxMetersAt(lat);
-  const radiusM = radiusKm * 1000;
-  const rPx = Math.max(1, Math.ceil(radiusM / pxM));
-  let minDistPx = Infinity;
-
-  for (let dy = -rPx; dy <= rPx; dy++) {
-    for (let dx = -rPx; dx <= rPx; dx++) {
-      if (dx === 0 && dy === 0) continue;
-      const dPx = Math.hypot(dx, dy);
-      if (dPx >= minDistPx || dPx * pxM > radiusM) continue;
-      const v = elevationAtPixel(gx + dx, gy + dy);
-      if (v !== undefined && Number.isNaN(v)) minDistPx = dPx;
-    }
-  }
-  if (!Number.isFinite(minDistPx)) return 0;
-  const distM = minDistPx * pxM;
-  if (distM <= pxM) return 1;
-  return Math.max(0, Math.min(1, 1 - (distM - pxM) / Math.max(pxM, radiusM - pxM)));
+  return waterfrontAtPixel(gx, gy, lat, radiusKm);
 }
 
 // 標高(m)と傾斜率(tanθ)から開発適性（0..1）を算出する純粋関数
@@ -164,21 +219,35 @@ export function buildability(elev, slopeVal) {
 
 // 任意地点の開発適性（0..1）。水域は 0、未読込は undefined
 export function buildable(lon, lat) {
-  const h = elevation(lon, lat);
+  const [gx, gy] = toGlobalPixel(lon, lat);
+  const h = elevationAtPixel(gx, gy);
   if (h === undefined) return undefined;
   if (Number.isNaN(h)) return 0;
-  return buildability(h, slope(lon, lat));
+  return buildability(h, slopeAtPixel(gx, gy, lat, h));
+}
+
+// 街路伸長などの高頻度判定用（waterfront 近傍探索を省いた軽量地形判定）
+export function sampleTerrainBasic(lon, lat) {
+  const [gx, gy] = toGlobalPixel(lon, lat);
+  const elev = elevationAtPixel(gx, gy);
+  if (elev === undefined) return null;
+  if (Number.isNaN(elev)) {
+    return { elev: NaN, slope: NaN, isWater: true, buildable: 0 };
+  }
+  const s = slopeAtPixel(gx, gy, lat, elev);
+  return { elev, slope: s, isWater: false, buildable: buildability(elev, s) };
 }
 
 // 250m セルの terrain 属性を一括サンプリングする。未読込なら null
 export function sampleTerrain(lon, lat) {
-  const elev = elevation(lon, lat);
+  const [gx, gy] = toGlobalPixel(lon, lat);
+  const elev = elevationAtPixel(gx, gy);
   if (elev === undefined) return null;
   if (Number.isNaN(elev)) {
     return { elev: NaN, slope: NaN, isWater: true, waterfront: 0, buildable: 0 };
   }
-  const s = slope(lon, lat);
-  const wf = waterfront(lon, lat);
+  const s = slopeAtPixel(gx, gy, lat, elev);
+  const wf = waterfrontAtPixel(gx, gy, lat);
   const b = buildability(elev, s);
   return { elev, slope: s, isWater: false, waterfront: wf, buildable: b };
 }

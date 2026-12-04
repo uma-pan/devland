@@ -19,6 +19,7 @@ import {
   setOverlayMode,
   setZoningHighlight,
   updateMeshLayer,
+  updateMeshCellsOnly,
   updateLocalStreetsLayer,
   updateBuildingsLayer,
   updateSpecialBuildingsLayer,
@@ -63,11 +64,22 @@ function setLoading(t) {
 let game = null;
 const yearOf = () => START_YEAR + Math.floor(game.monthIndex / 12);
 
-function save() {
+let saveTimer = null;
+function saveNow() {
+  if (saveTimer) { clearTimeout(saveTimer); saveTimer = null; }
   if (!game?.ready) return;
   try {
     localStorage.setItem(SAVE_KEY, JSON.stringify(serializeGame(game)));
   } catch (e) { /* 保存できない環境 */ }
+}
+
+function scheduleSave() {
+  if (!game?.ready) return;
+  if (saveTimer) clearTimeout(saveTimer);
+  saveTimer = setTimeout(() => {
+    saveTimer = null;
+    saveNow();
+  }, 1200);
 }
 
 function loadSaved() {
@@ -142,7 +154,7 @@ function refreshMesh() {
 }
 window.__refreshMesh = refreshMesh;
 
-const labelMarkers = new Map();
+const labelMarkers = new Map(); // id -> { marker, text, cls, lon, lat }
 function labelClassFor(kind) {
   if (kind === 'port') return 'port';
   if (kind === 'airport') return 'airport';
@@ -163,28 +175,42 @@ function refreshLabels() {
       items.push({ id: `b:${b.id}`, ll: b.ll, text: b.name, cls: 'bld' });
     }
   }
-  const alive = new Set(items.map((i) => i.id));
-  for (const [id, m] of labelMarkers) {
-    if (!alive.has(id)) { m.remove(); labelMarkers.delete(id); }
+  const alive = new Set();
+  for (let i = 0; i < items.length; i++) alive.add(items[i].id);
+  for (const [id, entry] of labelMarkers) {
+    if (!alive.has(id)) { entry.marker.remove(); labelMarkers.delete(id); }
   }
-  for (const it of items) {
-    let m = labelMarkers.get(it.id);
-    if (!m) {
+  for (let i = 0; i < items.length; i++) {
+    const it = items[i];
+    let entry = labelMarkers.get(it.id);
+    if (!entry) {
       const el = document.createElement('div');
       el.className = `lbl ${it.cls}`;
-      m = new maplibregl.Marker({ element: el, offset: [0, 16] }).setLngLat(it.ll).addTo(map);
-      labelMarkers.set(it.id, m);
+      el.textContent = it.text;
+      const marker = new maplibregl.Marker({ element: el, offset: [0, 16] }).setLngLat(it.ll).addTo(map);
+      labelMarkers.set(it.id, { marker, text: it.text, cls: it.cls, lon: it.ll[0], lat: it.ll[1] });
+      continue;
     }
-    const el = m.getElement();
-    el.className = `maplibregl-marker lbl ${it.cls}`;
-    el.textContent = it.text;
-    m.setLngLat(it.ll);
+    const el = entry.marker.getElement();
+    if (entry.cls !== it.cls) {
+      el.className = `maplibregl-marker lbl ${it.cls}`;
+      entry.cls = it.cls;
+    }
+    if (entry.text !== it.text) {
+      el.textContent = it.text;
+      entry.text = it.text;
+    }
+    if (entry.lon !== it.ll[0] || entry.lat !== it.ll[1]) {
+      entry.marker.setLngLat(it.ll);
+      entry.lon = it.ll[0];
+      entry.lat = it.ll[1];
+    }
   }
 }
 
 function refreshBuildings() {
   if (!game?.world?.buildings) return;
-  updateSpecialBuildingsLayer(map, game.world.buildings, { zoom: map.getZoom() });
+  updateSpecialBuildingsLayer(map, game.world.buildings);
   refreshLabels();
 }
 
@@ -324,7 +350,11 @@ const tools = createToolController({
     refreshInfo();
     if (isMobile()) setSheetOpen(!!target);
   },
-  onChanged: ({ mesh, graph, buildings, top, info }) => {
+  onChanged: ({ mesh, meshCellsOnly, graph, buildings, top, info }) => {
+    if (meshCellsOnly) {
+      if (game?.world?.mesh) updateMeshCellsOnly(map, game.world.mesh, { zoom: map.getZoom() });
+      return;
+    }
     if (game) recomputeDerivedState(game);
     if (mesh) refreshMesh();
     if (graph) refreshGraph();
@@ -332,7 +362,7 @@ const tools = createToolController({
     if (top) refreshTop();
     if (info) refreshInfo();
     if (dashboard.isOpen()) dashboard.render();
-    save();
+    scheduleSave();
   },
   onUIUpdate: () => refreshToolUI(),
 });
@@ -498,6 +528,30 @@ const dashboard = createDashboardController({
 });
 
 // ---------- マップイベント ----------
+let rafId = 0;
+const pendingSync = { full: false, streets: false };
+
+function flushPendingVisualSync() {
+  if (!game?.ready) return;
+  if (pendingSync.full) {
+    pendingSync.full = false;
+    pendingSync.streets = false;
+    refreshMesh();
+    refreshGraph();
+    if (selected) refreshInfo();
+  } else if (pendingSync.streets) {
+    pendingSync.streets = false;
+    updateLocalStreetsLayer(map, game.world.mesh, { zoom: map.getZoom(), streets: game.world.streets, force: true });
+  }
+}
+
+function ensureLoop() {
+  if (!rafId && (speed > 0 || pendingSync.full || pendingSync.streets)) {
+    lastT = performance.now();
+    rafId = requestAnimationFrame(animate);
+  }
+}
+
 map.on('load', async () => {
   initWorldLayers(map);
   setOverlayMode(map, activeOverlay);
@@ -507,20 +561,20 @@ map.on('load', async () => {
   refreshAll();
   map.resize();
   setSpeed(1);
-  requestAnimationFrame(animate);
 });
 
 map.on('moveend', async () => {
-  const z = map.getZoom();
-  if (game?.world?.mesh?.size) {
-    updateLocalStreetsLayer(map, game.world.mesh, { zoom: z, streets: game.world.streets });
-    updateBuildingsLayer(map, game.world.mesh, { zoom: z, streets: game.world.streets, buildings: game.world.buildings });
+  if (pendingSync.full || pendingSync.streets) {
+    flushPendingVisualSync();
+  } else if (game?.world?.mesh?.size) {
+    const z = map.getZoom();
+    // 前回パディング範囲内に収まっており LOD 変化もない場合は再構築をスキップ
+    updateLocalStreetsLayer(map, game.world.mesh, { zoom: z, streets: game.world.streets, force: false });
+    updateBuildingsLayer(map, game.world.mesh, { zoom: z, streets: game.world.streets, buildings: game.world.buildings, force: false });
     lastBldLod = bldLodFor(z);
     lastStreetLod = streetLodFor(z);
   }
-  if (game?.world?.buildings?.size) {
-    updateSpecialBuildingsLayer(map, game.world.buildings, { zoom: z });
-  }
+  const z = map.getZoom();
   if (z < 9) return;
   const b = map.getBounds();
   await ensureTerrain({ west: b.getWest(), east: b.getEast(), south: b.getSouth(), north: b.getNorth() }, 60);
@@ -530,9 +584,6 @@ map.on('moveend', async () => {
 map.on('zoom', () => {
   const z = map.getZoom();
   document.body.classList.toggle('hide-st-lbl', z < 10.5);
-  if (game?.world?.buildings?.size) {
-    updateSpecialBuildingsLayer(map, game.world.buildings, { zoom: z });
-  }
   if (!game?.world?.mesh?.size) return;
   if ((z < 9.5) !== lastMeshMacro) {
     refreshMesh();
@@ -540,11 +591,11 @@ map.on('zoom', () => {
   }
   if (bldLodFor(z) !== lastBldLod) {
     lastBldLod = bldLodFor(z);
-    updateBuildingsLayer(map, game.world.mesh, { zoom: z, streets: game.world.streets, buildings: game.world.buildings });
+    updateBuildingsLayer(map, game.world.mesh, { zoom: z, streets: game.world.streets, buildings: game.world.buildings, force: true });
   }
   if (streetLodFor(z) !== lastStreetLod) {
     lastStreetLod = streetLodFor(z);
-    updateLocalStreetsLayer(map, game.world.mesh, { zoom: z, streets: game.world.streets });
+    updateLocalStreetsLayer(map, game.world.mesh, { zoom: z, streets: game.world.streets, force: true });
   }
 });
 
@@ -553,6 +604,7 @@ let speed = 0;
 function setSpeed(s) {
   speed = s;
   document.querySelectorAll('#speed button').forEach((b) => b.classList.toggle('on', Number(b.dataset.speed) === s));
+  ensureLoop();
 }
 document.querySelectorAll('#speed button').forEach((b) => b.addEventListener('click', () => setSpeed(Number(b.dataset.speed))));
 window.addEventListener('keydown', (e) => {
@@ -576,31 +628,45 @@ let lastT = performance.now();
 
 function stepMonthNow() {
   const y0 = yearOf();
-  stepSimulation(game);
-  if (yearOf() !== y0) save();
+  const res = stepSimulation(game);
+  if (yearOf() !== y0) scheduleSave();
+  return res;
 }
 
 function animate(now) {
-  const dt = Math.min(200, now - lastT);
+  rafId = 0;
+  const dt = Math.min(200, Math.max(0, now - lastT));
   lastT = now;
+
   if (speed && game?.ready && !tools.isPainting()) {
     acc += dt * speed;
     let ticked = false;
-    while (acc >= MONTH_MS) { acc -= MONTH_MS; stepMonthNow(); ticked = true; }
+    let totalStreetsAdded = 0;
+    while (acc >= MONTH_MS) {
+      acc -= MONTH_MS;
+      const res = stepMonthNow();
+      totalStreetsAdded += res?.streetsAdded || 0;
+      ticked = true;
+    }
     if (ticked) {
       refreshTop();
       if (dashboard.isOpen()) dashboard.render();
       if (game.monthIndex % 2 === 0) {
-        refreshMesh();
-        refreshGraph();
-        refreshInfo();
-      } else {
-        // 毎ターン自律街路の伸長を即反映（にょきにょき伸びる様子を滑らかに描画）
-        updateLocalStreetsLayer(map, game.world.mesh, { zoom: map.getZoom(), streets: game.world.streets });
+        pendingSync.full = true;
+      } else if (totalStreetsAdded > 0 || game.world.streets?.hasFreshSegments) {
+        pendingSync.streets = true;
       }
     }
   }
-  requestAnimationFrame(animate);
+
+  // カメラ操作・アニメーション中は重たい GeoJSON 再送信を保留し、操作終了後に反映してカクつきを防ぐ
+  if ((pendingSync.full || pendingSync.streets) && !map.isMoving() && !tools.isPainting()) {
+    flushPendingVisualSync();
+  }
+
+  if (speed > 0 || pendingSync.full || pendingSync.streets) {
+    rafId = requestAnimationFrame(animate);
+  }
 }
 
 // ---------- リセット ----------
@@ -613,9 +679,11 @@ $('newGameBtn').addEventListener('click', async () => {
   }
   delete b.dataset.armed; b.textContent = '最初からやり直す';
   setSpeed(0);
+  pendingSync.full = false;
+  pendingSync.streets = false;
   game.ready = false;
   try { localStorage.removeItem(SAVE_KEY); } catch (e) { /* なし */ }
-  for (const m of labelMarkers.values()) m.remove();
+  for (const entry of labelMarkers.values()) entry.marker.remove();
   labelMarkers.clear();
   tools.clearHistory();
   dashboard.setOpen(false);
@@ -627,4 +695,4 @@ $('newGameBtn').addEventListener('click', async () => {
   setSpeed(1);
 });
 
-window.addEventListener('beforeunload', save);
+window.addEventListener('beforeunload', saveNow);

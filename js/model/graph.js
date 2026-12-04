@@ -50,6 +50,9 @@ export class InfraGraph {
     this.adj = new Map();
     this.nextNodeNum = 1;
     this.nextEdgeNum = 1;
+    this._version = 0;
+    this._transferCache = null;
+    this._transferCacheVer = -1;
   }
 
   clear() {
@@ -58,6 +61,8 @@ export class InfraGraph {
     this.adj.clear();
     this.nextNodeNum = 1;
     this.nextEdgeNum = 1;
+    this._version++;
+    this._transferCache = null;
   }
 
   _allocNodeId() {
@@ -113,6 +118,7 @@ export class InfraGraph {
     };
     this.nodes.set(nid, node);
     if (!this.adj.has(nid)) this.adj.set(nid, new Set());
+    this._version++;
     return node;
   }
 
@@ -128,6 +134,7 @@ export class InfraGraph {
     }
     this.nodes.delete(nodeId);
     this.adj.delete(nodeId);
+    this._version++;
     return { node, removedEdges };
   }
 
@@ -206,6 +213,7 @@ export class InfraGraph {
     if (!this.adj.has(to)) this.adj.set(to, new Set());
     this.adj.get(from).add(eid);
     this.adj.get(to).add(eid);
+    this._version++;
     return edge;
   }
 
@@ -324,6 +332,7 @@ export class InfraGraph {
       upgradeCandidate.capacity = nodeDef.capacity * upgradeCandidate.level;
       upgradeCandidate.cost = nodeDef.cost;
       upgradeCandidate.upkeep = nodeDef.upkeep * upgradeCandidate.level;
+      this._version++;
       return { ok: true, node: upgradeCandidate, upgraded: true, splitEvent: null };
     }
 
@@ -348,11 +357,15 @@ export class InfraGraph {
         }
       }
     }
+    this._version++;
     return edge;
   }
 
-  // 異モード・新幹線↔在来線間の自動乗換リンク（Virtual Transfer Edge）を動的生成する
+  // 異モード・新幹線↔在来線間の自動乗換リンク（Virtual Transfer Edge）を動的生成する（トポロジー不変の間はキャッシュ）
   getTransferLinks() {
+    if (this._transferCache && this._transferCacheVer === this._version) {
+      return this._transferCache;
+    }
     const links = [];
     const seen = new Set();
     const list = [...this.nodes.values()];
@@ -360,6 +373,7 @@ export class InfraGraph {
     for (const rule of TRANSFER_RULES) {
       const setA = new Set(rule.kindsA);
       const setB = new Set(rule.kindsB);
+      const maxD2 = rule.maxKm * rule.maxKm;
       for (let i = 0; i < list.length; i++) {
         const a = list[i];
         if (!setA.has(a.kind)) continue;
@@ -367,23 +381,27 @@ export class InfraGraph {
           if (i === j) continue;
           const b = list[j];
           if (!setB.has(b.kind)) continue;
+          const dx = a.xy[0] - b.xy[0];
+          const dy = a.xy[1] - b.xy[1];
+          const d2 = dx * dx + dy * dy;
+          if (d2 > maxD2) continue;
           const pairKey = a.id < b.id ? `${a.id}|${b.id}` : `${b.id}|${a.id}`;
           if (seen.has(pairKey)) continue;
-          const d = Math.hypot(a.xy[0] - b.xy[0], a.xy[1] - b.xy[1]);
-          if (d <= rule.maxKm) {
-            seen.add(pairKey);
-            const walkMin = (d / 4.5) * 60; // 徒歩移動時間（4.5km/h）
-            links.push({
-              from: a.id,
-              to: b.id,
-              distKm: d,
-              timeMin: rule.timeMin + walkMin,
-              transfer: true,
-            });
-          }
+          seen.add(pairKey);
+          const d = Math.sqrt(d2);
+          const walkMin = (d / 4.5) * 60; // 徒歩移動時間（4.5km/h）
+          links.push({
+            from: a.id,
+            to: b.id,
+            distKm: d,
+            timeMin: rule.timeMin + walkMin,
+            transfer: true,
+          });
         }
       }
     }
+    this._transferCache = links;
+    this._transferCacheVer = this._version;
     return links;
   }
 

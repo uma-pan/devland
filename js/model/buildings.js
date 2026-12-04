@@ -179,10 +179,20 @@ function buildModelParts(b) {
   return parts;
 }
 
+const ZERO_EFFECT = Object.freeze({
+  landValueBoost: 0,
+  growthBoost: 0,
+  officeGdpBoost: 0,
+  commercialGdpBoost: 0,
+  industryGdpBoost: 0,
+  pollutionDelta: 0,
+});
+
 export class BuildingRegistry {
   constructor() {
-    this.items = new Map(); // id -> { id, kind, ll, xy, name }
+    this.items = new Map(); // id -> { id, kind, ll, xy, name, _halfFoot, _parts }
     this._seq = 1;
+    this._geoCache = null;
   }
 
   get size() {
@@ -192,6 +202,7 @@ export class BuildingRegistry {
   clear() {
     this.items.clear();
     this._seq = 1;
+    this._geoCache = null;
   }
 
   get(id) {
@@ -214,13 +225,18 @@ export class BuildingRegistry {
       ll: [ll[0], ll[1]],
       xy: toXY(ll),
       name: name || def.name,
+      _halfFoot: (def.footprintKm || 0.15) * 0.56,
+      _parts: null,
     };
     this.items.set(bid, item);
+    this._geoCache = null;
     return item;
   }
 
   remove(id) {
-    return this.items.delete(id);
+    const ok = this.items.delete(id);
+    if (ok) this._geoCache = null;
+    return ok;
   }
 
   findNearest(ll, maxKm = 0.25) {
@@ -248,8 +264,7 @@ export class BuildingRegistry {
   isInsideFootprint(x, y, padKm = 0.015) {
     if (this.items.size === 0) return false;
     for (const b of this.items.values()) {
-      const def = SPECIAL_BUILDINGS[b.kind];
-      const half = (def?.footprintKm || 0.15) * 0.56 + padKm;
+      const half = b._halfFoot + padKm;
       if (Math.abs(x - b.xy[0]) <= half && Math.abs(y - b.xy[1]) <= half) return true;
     }
     return false;
@@ -257,39 +272,42 @@ export class BuildingRegistry {
 
   // 任意の平面座標 xy (km) における全特別建物の累積ボーナスを評価
   evaluateAt(xy) {
-    const out = {
-      landValueBoost: 0,
-      growthBoost: 0,
-      officeGdpBoost: 0,
-      commercialGdpBoost: 0,
-      industryGdpBoost: 0,
-      pollutionDelta: 0,
-    };
-    if (this.items.size === 0) return out;
-    const [x, y] = xy;
+    if (this.items.size === 0) return ZERO_EFFECT;
+    const x = xy[0], y = xy[1];
+    let lv = 0, gr = 0, og = 0, cg = 0, ig = 0, pd = 0;
+    let hit = false;
     for (const b of this.items.values()) {
       const def = SPECIAL_BUILDINGS[b.kind];
       if (!def) continue;
-      const d = Math.hypot(x - b.xy[0], y - b.xy[1]);
-      if (d >= def.radiusKm) continue;
+      const r = def.radiusKm;
+      const dx = x - b.xy[0];
+      if (dx >= r || dx <= -r) continue;
+      const dy = y - b.xy[1];
+      if (dy >= r || dy <= -r) continue;
+      const d2 = dx * dx + dy * dy;
+      if (d2 >= r * r) continue;
+      hit = true;
+      const d = Math.sqrt(d2);
       // 滑らかな二次減衰 (中心 1.0 → 半径端 0.0)
-      const w = (1 - d / def.radiusKm) ** 1.35;
+      const w = (1 - d / r) ** 1.35;
       const e = def.effects;
-      out.landValueBoost += e.landValueBoost * w;
-      out.growthBoost += e.growthBoost * w;
-      out.officeGdpBoost += e.officeGdpBoost * w;
-      out.commercialGdpBoost += e.commercialGdpBoost * w;
-      out.industryGdpBoost += e.industryGdpBoost * w;
-      out.pollutionDelta += e.pollutionDelta * w;
+      lv += e.landValueBoost * w;
+      gr += e.growthBoost * w;
+      og += e.officeGdpBoost * w;
+      cg += e.commercialGdpBoost * w;
+      ig += e.industryGdpBoost * w;
+      pd += e.pollutionDelta * w;
     }
+    if (!hit) return ZERO_EFFECT;
     // 過度なインフレを抑える上限キャップ
-    out.landValueBoost = clamp(out.landValueBoost, -0.35, 0.95);
-    out.growthBoost = clamp(out.growthBoost, 0, 0.65);
-    out.officeGdpBoost = clamp(out.officeGdpBoost, 0, 0.75);
-    out.commercialGdpBoost = clamp(out.commercialGdpBoost, 0, 0.75);
-    out.industryGdpBoost = clamp(out.industryGdpBoost, 0, 0.75);
-    out.pollutionDelta = clamp(out.pollutionDelta, -0.7, 0.35);
-    return out;
+    return {
+      landValueBoost: clamp(lv, -0.35, 0.95),
+      growthBoost: clamp(gr, 0, 0.65),
+      officeGdpBoost: clamp(og, 0, 0.75),
+      commercialGdpBoost: clamp(cg, 0, 0.75),
+      industryGdpBoost: clamp(ig, 0, 0.75),
+      pollutionDelta: clamp(pd, -0.7, 0.35),
+    };
   }
 
   totalUpkeep() {
@@ -322,6 +340,7 @@ export class BuildingRegistry {
   }
 
   toGeoJSON(bbox = null) {
+    if (!bbox && this._geoCache) return this._geoCache;
     const features = [];
     for (const b of this.items.values()) {
       if (bbox) {
@@ -330,9 +349,12 @@ export class BuildingRegistry {
           continue;
         }
       }
-      features.push(...buildModelParts(b));
+      if (!b._parts) b._parts = buildModelParts(b);
+      for (let i = 0; i < b._parts.length; i++) features.push(b._parts[i]);
     }
-    return { type: 'FeatureCollection', features };
+    const fc = { type: 'FeatureCollection', features };
+    if (!bbox) this._geoCache = fc;
+    return fc;
   }
 
   serialize() {

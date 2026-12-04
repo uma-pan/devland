@@ -1,7 +1,19 @@
 // 250m スパースメッシュ（面層）：セル座標変換、地形サンプリング、ゾーン管理、1km TAZ 集約、GeoJSON 生成
-import { toXY, toLL } from '../geo.js';
+import { toXY, toLL, kmPerDegLon } from '../geo.js';
 import { sampleTerrain } from '../terrain.js';
 import { CELL_KM, TAZ_STRIDE, MESH_ZONES } from '../config/constants.js';
+
+const KM_PER_DEG_LAT = 110.574;
+const BLD_PAL = {
+  O_HIGH:  ['#f4f6fa', '#eceff5', '#e4e8f1', '#f8f9fc'],
+  C_HIGH:  ['#f8f6f2', '#f1eee8', '#e8e4dc', '#faf8f5'],
+  R_HIGH:  ['#f5f4f0', '#eceae4', '#e4e2db', '#f9f8f5'],
+  C_LOW:   ['#f6f4ee', '#ede9e0', '#e6e2d8'],
+  R_LOW:   ['#f4f2ec', '#ebe8e0', '#e3dfd6'],
+  I_LIGHT: ['#e9ecf1', '#e0e4eb', '#eceae4'],
+  I_HEAVY: ['#dce0e6', '#cfd5de', '#c5ccd6'],
+  A:       ['#edeae0', '#e5e1d4'],
+};
 
 export function cellKey(gx, gy) {
   return `${gx},${gy}`;
@@ -80,10 +92,14 @@ export function totalJobs(cell) {
   return j.commercial + j.office + j.industry + j.agriculture;
 }
 
+const intKey = (gx, gy) => (gx + 1048576) * 2097152 + (gy + 1048576);
+
 export class MeshGrid {
   constructor() {
     /** @type {Map<string, ReturnType<typeof createCell>>} */
     this.cells = new Map();
+    /** @type {Map<number, ReturnType<typeof createCell>>} */
+    this._byInt = new Map();
   }
 
   get size() {
@@ -92,10 +108,11 @@ export class MeshGrid {
 
   clear() {
     this.cells.clear();
+    this._byInt.clear();
   }
 
   get(gx, gy) {
-    return this.cells.get(cellKey(gx, gy)) || null;
+    return this._byInt.get(intKey(gx, gy)) || null;
   }
 
   getByKey(key) {
@@ -103,18 +120,19 @@ export class MeshGrid {
   }
 
   has(gx, gy) {
-    return this.cells.has(cellKey(gx, gy));
+    return this._byInt.has(intKey(gx, gy));
   }
 
   // セルを取得または生成。sample=true なら読み込み済み標高タイルから地形属性をキャッシュする
   getOrCreate(gx, gy, { sample = true } = {}) {
-    const key = cellKey(gx, gy);
-    let cell = this.cells.get(key);
+    const ik = intKey(gx, gy);
+    let cell = this._byInt.get(ik);
     if (!cell) {
       const ll = gridCenterLL(gx, gy);
       const terrain = sample ? sampleTerrain(ll[0], ll[1]) : null;
       cell = createCell(gx, gy, terrain);
-      this.cells.set(key, cell);
+      this.cells.set(cell.key, cell);
+      this._byInt.set(ik, cell);
     } else if (sample && !cell.terrain) {
       cell.terrain = sampleTerrain(cell.ll[0], cell.ll[1]);
     }
@@ -145,9 +163,9 @@ export class MeshGrid {
 
   // ゾーニング設定・解除。水域や開発不可（buildable <= 0）のセルは塗らない
   setZone(gx, gy, zone) {
-    const key = cellKey(gx, gy);
+    const ik = intKey(gx, gy);
     if (zone === null) {
-      const cell = this.cells.get(key);
+      const cell = this._byInt.get(ik);
       if (!cell) return false;
       cell.zone = null;
       cell.dev = 0;
@@ -157,12 +175,13 @@ export class MeshGrid {
       cell.jobs.industry = 0;
       cell.jobs.agriculture = 0;
       cell.localRoadDensity = 0;
-      this.cells.delete(key);
+      this.cells.delete(cell.key);
+      this._byInt.delete(ik);
       return true;
     }
     if (!MESH_ZONES[zone]) return false;
 
-    const existing = this.cells.get(key);
+    const existing = this._byInt.get(ik);
     const ll = existing ? existing.ll : gridCenterLL(gx, gy);
     const terrain = existing?.terrain || sampleTerrain(ll[0], ll[1]);
     if (terrain && (terrain.isWater || terrain.buildable <= 0)) {
@@ -170,8 +189,10 @@ export class MeshGrid {
     }
 
     const cell = existing || createCell(gx, gy, terrain);
-    if (!existing) this.cells.set(key, cell);
-    else if (!cell.terrain && terrain) cell.terrain = terrain;
+    if (!existing) {
+      this.cells.set(cell.key, cell);
+      this._byInt.set(ik, cell);
+    } else if (!cell.terrain && terrain) cell.terrain = terrain;
 
     if (cell.zone !== zone) {
       cell.zone = zone;
@@ -286,13 +307,25 @@ export class MeshGrid {
   }
 
   // MapLibre 描画用 GeoJSON FeatureCollection を生成
-  toGeoJSON({ macro = false, stride = TAZ_STRIDE } = {}) {
+  toGeoJSON({ macro = false, stride = TAZ_STRIDE, bbox = null } = {}) {
     const features = [];
+    const invLon = 1 / kmPerDegLon();
+    const invLat = 1 / KM_PER_DEG_LAT;
+    const fastPoly = (gx, gy, span) => {
+      const lon0 = gx * CELL_KM * invLon;
+      const lat0 = gy * CELL_KM * invLat;
+      const lon1 = (gx + span) * CELL_KM * invLon;
+      const lat1 = (gy + span) * CELL_KM * invLat;
+      const sw = [lon0, lat0];
+      return [[sw, [lon1, lat0], [lon1, lat1], [lon0, lat1], sw]];
+    };
+
     if (macro) {
       const agg = this.aggregateToMacro(stride);
+      const areaKm2 = stride * CELL_KM * stride * CELL_KM;
       for (const m of agg.values()) {
         if (!m.dominantZone) continue;
-        const popDen = m.pop / (stride * CELL_KM * stride * CELL_KM); // 人/km²
+        const popDen = m.pop / areaKm2; // 人/km²
         const dayRatio = m.pop > 20 ? m.dayPop / m.pop : (m.dayPop > 20 ? 3.0 : 1.0);
         features.push({
           type: 'Feature',
@@ -303,27 +336,39 @@ export class MeshGrid {
             pop: m.pop,
             popDen,
             dayPop: m.dayPop,
-            dayRatio: Math.max(0.2, Math.min(3.5, dayRatio)),
+            dayRatio: dayRatio < 0.2 ? 0.2 : dayRatio > 3.5 ? 3.5 : dayRatio,
             jobs: m.jobs.commercial + m.jobs.office + m.jobs.industry + m.jobs.agriculture,
             lv: m.avgLandValue,
-            lvLog: Math.log10(Math.max(10000, m.avgLandValue)),
+            lvLog: Math.log10(m.avgLandValue > 10000 ? m.avgLandValue : 10000),
             access: m.avgDev,
             cong: 0,
             buildable: 1,
             macro: true,
           },
-          geometry: { type: 'Polygon', coordinates: [gridBoundsPoly(m.gx0, m.gy0, stride)] },
+          geometry: { type: 'Polygon', coordinates: fastPoly(m.gx0, m.gy0, stride) },
         });
       }
       return { type: 'FeatureCollection', features };
     }
 
-    const cellAreaKm2 = CELL_KM * CELL_KM;
+    let gx0 = -Infinity, gy0 = -Infinity, gx1 = Infinity, gy1 = Infinity;
+    if (bbox) {
+      const [x0, y0] = toXY([bbox.west, bbox.south]);
+      const [x1, y1] = toXY([bbox.east, bbox.north]);
+      [gx0, gy0] = xyToGrid(x0, y0);
+      [gx1, gy1] = xyToGrid(x1, y1);
+    }
+
+    const invCellArea = 1 / (CELL_KM * CELL_KM);
     for (const cell of this.cells.values()) {
       if (!cell.zone) continue;
-      const popDen = cell.pop / cellAreaKm2;
-      const dayRatio = cell.pop > 10 ? cell.dayPop / cell.pop : (cell.dayPop > 10 ? 3.0 : 1.0);
-      const accessScore = Math.max(cell.access.job, cell.access.market, cell.access.freight);
+      if (cell.gx < gx0 || cell.gx > gx1 || cell.gy < gy0 || cell.gy > gy1) continue;
+      const popDen = cell.pop * invCellArea;
+      const rawDayRatio = cell.pop > 10 ? cell.dayPop / cell.pop : (cell.dayPop > 10 ? 3.0 : 1.0);
+      const acc = cell.access;
+      const accessScore = acc.job > acc.market
+        ? (acc.job > acc.freight ? acc.job : acc.freight)
+        : (acc.market > acc.freight ? acc.market : acc.freight);
       features.push({
         type: 'Feature',
         properties: {
@@ -333,17 +378,17 @@ export class MeshGrid {
           pop: cell.pop,
           popDen,
           dayPop: cell.dayPop,
-          dayRatio: Math.max(0.2, Math.min(3.5, dayRatio)),
+          dayRatio: rawDayRatio < 0.2 ? 0.2 : rawDayRatio > 3.5 ? 3.5 : rawDayRatio,
           jobs: totalJobs(cell),
           lv: cell.landValue,
-          lvLog: Math.log10(Math.max(10000, cell.landValue)),
+          lvLog: Math.log10(cell.landValue > 10000 ? cell.landValue : 10000),
           access: accessScore,
           cong: cell.congestion || 0,
           localRoad: cell.localRoadDensity || 0,
           buildable: cell.terrain ? cell.terrain.buildable : 1,
           macro: false,
         },
-        geometry: { type: 'Polygon', coordinates: [gridBoundsPoly(cell.gx, cell.gy, 1)] },
+        geometry: { type: 'Polygon', coordinates: fastPoly(cell.gx, cell.gy, 1) },
       });
     }
     return { type: 'FeatureCollection', features };
@@ -361,6 +406,9 @@ export class MeshGrid {
       [gx1, gy1] = xyToGrid(x1, y1);
     }
 
+    const invLon = 1 / kmPerDegLon();
+    const invLat = 1 / KM_PER_DEG_LAT;
+
     for (const cell of this.cells.values()) {
       const d = cell.localRoadDensity || 0;
       if (!cell.zone || d < 0.12) continue;
@@ -375,12 +423,12 @@ export class MeshGrid {
       const lines = [];
 
       const addH = (fracY, f0 = 0, f1 = 1) => {
-        const y = y0 + CELL_KM * fracY;
-        lines.push([toLL([x0 + CELL_KM * f0, y]), toLL([x0 + CELL_KM * f1, y])]);
+        const lat = (y0 + CELL_KM * fracY) * invLat;
+        lines.push([[(x0 + CELL_KM * f0) * invLon, lat], [(x0 + CELL_KM * f1) * invLon, lat]]);
       };
       const addV = (fracX, f0 = 0, f1 = 1) => {
-        const x = x0 + CELL_KM * fracX;
-        lines.push([toLL([x, y0 + CELL_KM * f0]), toLL([x, y0 + CELL_KM * f1])]);
+        const lon = (x0 + CELL_KM * fracX) * invLon;
+        lines.push([[lon, (y0 + CELL_KM * f0) * invLat], [lon, (y0 + CELL_KM * f1) * invLat]]);
       };
 
       if (z === 'A') {
@@ -433,7 +481,7 @@ export class MeshGrid {
 
   // 開発度・用途・地価に応じて 2.5D 立体建物群（fill-extrusion 用）をプロシージャルに生成する
   // detail: 'high' (zoom >= 12.2, 個別ビル・戸建て・セットバックタワー) | 'mid' (zoom 10.2〜12.2, 軽量塊LOD)
-  toBuildingsGeoJSON(bbox = null, { detail = 'high', excludeKeys = null, buildings = null } = {}) {
+  toBuildingsGeoJSON(bbox = null, { detail = 'high', excludeKeys = null, buildings = null, maxFeatures = Infinity } = {}) {
     const features = [];
     let gx0 = -Infinity, gy0 = -Infinity, gx1 = Infinity, gy1 = Infinity;
     if (bbox) {
@@ -443,14 +491,10 @@ export class MeshGrid {
       [gx1, gy1] = xyToGrid(x1, y1);
     }
 
-    const cellAreaKm2 = CELL_KM * CELL_KM;
-    const rectPoly = (rx0, ry0, rx1, ry1) => {
-      const sw = toLL([rx0, ry0]);
-      const se = toLL([rx1, ry0]);
-      const ne = toLL([rx1, ry1]);
-      const nw = toLL([rx0, ry1]);
-      return [[sw, se, ne, nw, sw]];
-    };
+    const invLon = 1 / kmPerDegLon();
+    const invLat = 1 / KM_PER_DEG_LAT;
+    const invCellArea = 1 / (CELL_KM * CELL_KM);
+    const hasSpecial = !!(buildings && buildings.size > 0);
 
     // セル座標ごとの決定論的 PRNG（再描画しても同じ建物が同じ場所で伸びる）
     const makeRand = (gx, gy) => {
@@ -464,6 +508,7 @@ export class MeshGrid {
     };
 
     for (const cell of this.cells.values()) {
+      if (features.length >= maxFeatures) break;
       const dev = cell.dev || 0;
       if (!cell.zone || dev < 0.04) continue;
       if (excludeKeys && excludeKeys.has(cell.key)) continue;
@@ -477,48 +522,51 @@ export class MeshGrid {
       const rnd = makeRand(cell.gx, cell.gy);
 
       // 地価に応じた高さスケーリング（駅近・CBDほど高層タワー化）
-      const lvLog = Math.log10(Math.max(10000, cell.landValue || 15000));
-      const lvScale = Math.max(0.55, Math.min(1.65, 0.55 + (lvLog - 4.0) * 0.44));
+      const lvVal = cell.landValue || 15000;
+      const lvLog = Math.log10(lvVal > 10000 ? lvVal : 10000);
+      const rawLvScale = 0.55 + (lvLog - 4.0) * 0.44;
+      const lvScale = rawLvScale < 0.55 ? 0.55 : rawLvScale > 1.65 ? 1.65 : rawLvScale;
 
-      // GIS ヒートマップと連動させるための共通プロパティ
-      const popDen = cell.pop / cellAreaKm2;
-      const dayRatio = Math.max(0.2, Math.min(3.5, cell.pop > 10 ? cell.dayPop / cell.pop : (cell.dayPop > 10 ? 3.0 : 1.0)));
-      const accessScore = Math.max(cell.access.job, cell.access.market, cell.access.freight);
-      const commonProps = {
-        k: cell.key,
-        z,
-        dev,
-        popDen,
-        dayRatio,
-        lvLog,
-        access: accessScore,
-        cong: cell.congestion || 0,
-        buildable: cell.terrain ? cell.terrain.buildable : 1,
-      };
+      // GIS ヒートマップと連動させるための共通プロパティ値
+      const popDen = cell.pop * invCellArea;
+      const rawDayRatio = cell.pop > 10 ? cell.dayPop / cell.pop : (cell.dayPop > 10 ? 3.0 : 1.0);
+      const dayRatio = rawDayRatio < 0.2 ? 0.2 : rawDayRatio > 3.5 ? 3.5 : rawDayRatio;
+      const acc = cell.access;
+      const accessScore = acc.job > acc.market
+        ? (acc.job > acc.freight ? acc.job : acc.freight)
+        : (acc.market > acc.freight ? acc.market : acc.freight);
+      const cong = cell.congestion || 0;
+      const buildable = cell.terrain ? cell.terrain.buildable : 1;
+      const cellKeyStr = cell.key;
 
       const pushBox = (bx0, by0, bx1, by1, heightM, baseM, color) => {
-        if (heightM <= baseM + 0.5) return;
-        if (buildings && buildings.isInsideFootprint((bx0 + bx1) * 0.5, (by0 + by1) * 0.5, 0.012)) return;
+        if (heightM <= baseM + 0.5 || features.length >= maxFeatures) return;
+        if (hasSpecial && buildings.isInsideFootprint((bx0 + bx1) * 0.5, (by0 + by1) * 0.5, 0.012)) return;
+        const lon0 = bx0 * invLon, lat0 = by0 * invLat;
+        const lon1 = bx1 * invLon, lat1 = by1 * invLat;
+        const sw = [lon0, lat0];
         features.push({
           type: 'Feature',
-          properties: { ...commonProps, h: Math.round(heightM * 10) / 10, base: Math.round(baseM * 10) / 10, color },
-          geometry: { type: 'Polygon', coordinates: rectPoly(bx0, by0, bx1, by1) },
+          properties: {
+            k: cellKeyStr,
+            z,
+            dev,
+            popDen,
+            dayRatio,
+            lvLog,
+            access: accessScore,
+            cong,
+            buildable,
+            h: Math.round(heightM * 10) / 10,
+            base: Math.round(baseM * 10) / 10,
+            color,
+          },
+          geometry: { type: 'Polygon', coordinates: [[sw, [lon1, lat0], [lon1, lat1], [lon0, lat1], sw]] },
         });
       };
 
-      // Subway Builder 風の洗練された建築模型カラーパレット（白〜オフホワイト〜淡グレー）
-      const pickColor = (palette) => palette[Math.floor(rnd() * palette.length)];
-      const PAL = {
-        O_HIGH:  ['#f4f6fa', '#eceff5', '#e4e8f1', '#f8f9fc'],
-        C_HIGH:  ['#f8f6f2', '#f1eee8', '#e8e4dc', '#faf8f5'],
-        R_HIGH:  ['#f5f4f0', '#eceae4', '#e4e2db', '#f9f8f5'],
-        C_LOW:   ['#f6f4ee', '#ede9e0', '#e6e2d8'],
-        R_LOW:   ['#f4f2ec', '#ebe8e0', '#e3dfd6'],
-        I_LIGHT: ['#e9ecf1', '#e0e4eb', '#eceae4'],
-        I_HEAVY: ['#dce0e6', '#cfd5de', '#c5ccd6'],
-        A:       ['#edeae0', '#e5e1d4'],
-      };
-      const palette = PAL[z] || PAL.R_LOW;
+      const palette = BLD_PAL[z] || BLD_PAL.R_LOW;
+      const palLen = palette.length;
 
       // ミドル LOD（ズーム 10.2〜12.2）：1セル 1 棟の軽量な立体シルエット
       if (detail === 'mid') {
@@ -533,7 +581,7 @@ export class MeshGrid {
         else if (z === 'I_LIGHT') hBase = 11 + 24 * dev;
         else hBase = 6 + 5 * dev;
         const h = Math.min(maxH, hBase * (0.85 + rnd() * 0.25));
-        pushBox(x0 + pad, y0 + pad, x0 + CELL_KM - pad, y0 + CELL_KM - pad, h, 0, pickColor(palette));
+        pushBox(x0 + pad, y0 + pad, x0 + CELL_KM - pad, y0 + CELL_KM - pad, h, 0, palette[Math.floor(rnd() * palLen)]);
         continue;
       }
 
@@ -542,7 +590,7 @@ export class MeshGrid {
         if (dev >= 0.2) {
           const cx = x0 + (0.2 + rnd() * 0.55) * CELL_KM;
           const cy = y0 + (0.2 + rnd() * 0.55) * CELL_KM;
-          pushBox(cx, cy, cx + 0.028, cy + 0.018, Math.min(maxH, 5 + rnd() * 2.5), 0, pickColor(palette));
+          pushBox(cx, cy, cx + 0.028, cy + 0.018, Math.min(maxH, 5 + rnd() * 2.5), 0, palette[Math.floor(rnd() * palLen)]);
         }
         continue;
       }
@@ -554,7 +602,7 @@ export class MeshGrid {
           for (let iy = 0; iy < n; iy++) {
             const thresh = rnd() * 0.85;
             const rw = rnd(), rh = rnd(), rhScale = rnd();
-            const col = pickColor(palette);
+            const col = palette[Math.floor(rnd() * palLen)];
             const rStack = rnd(), rStackH = rnd();
             if (dev < thresh) continue;
             const m = z === 'I_LIGHT' ? 0.012 : 0.014;
@@ -586,7 +634,7 @@ export class MeshGrid {
             const order = rnd() * 0.82;
             const rw = rnd(), rlen = rnd(), rox = rnd(), roy = rnd();
             const rSpike = rnd(), rSpikeVal = rnd();
-            const col = pickColor(palette);
+            const col = palette[Math.floor(rnd() * palLen)];
             if (dev < order) continue;
             const localGrow = Math.min(1, (dev - order * 0.5) / Math.max(0.2, 1 - order * 0.5));
             const margin = z === 'C_LOW' ? 0.009 : 0.011;
@@ -628,7 +676,7 @@ export class MeshGrid {
         for (let iy = 0; iy < n; iy++) {
           const order = rnd() * 0.88;
           const rw = rnd(), rlen = rnd(), rox = rnd(), roy = rnd(), rH = rnd();
-          const col = pickColor(palette);
+          const col = palette[Math.floor(rnd() * palLen)];
           if (dev < order) continue;
           const margin = 0.007;
           const maxW = step - margin * 2;

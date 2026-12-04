@@ -1,5 +1,6 @@
 // MapLibre レイヤー定義・2.5D 立体建築(fill-extrusion)・自動生活道路・GIS オーバーレイ切替（7ビュー）
 import { MESH_ZONES } from '../config/constants.js';
+import { toXY } from '../geo.js';
 
 const EMPTY = { type: 'FeatureCollection', features: [] };
 
@@ -164,7 +165,12 @@ export function initWorldLayers(map) {
   initMeshLayers(map);
 
   for (const id of ['local-streets', 'buildings-3d', 'special-buildings-3d', 'infra-edges', 'infra-nodes', 'draft', 'brush', 'snap']) {
-    if (!map.getSource(id)) map.addSource(id, { type: 'geojson', data: EMPTY });
+    if (!map.getSource(id)) {
+      const opts = (id === 'buildings-3d' || id === 'local-streets')
+        ? { type: 'geojson', data: EMPTY, buffer: 48, tolerance: 0.5 }
+        : { type: 'geojson', data: EMPTY };
+      map.addSource(id, opts);
+    }
   }
 
   // 自律成長する補助幹線(tier 2)・生活街路(tier 3)の縁取りと路面
@@ -429,77 +435,173 @@ export function setZoningHighlight(map, active) {
   if (currentOverlay === 'normal') applyPaintState(map);
 }
 
-function viewportBBox(map, padRatio = 0.15) {
+function clampBBoxToCamera(map, padRatio = 0.2, zoom = map.getZoom()) {
   const b = map.getBounds();
-  const dw = (b.getEast() - b.getWest()) * padRatio;
-  const dh = (b.getNorth() - b.getSouth()) * padRatio;
-  return {
-    west: b.getWest() - dw,
-    east: b.getEast() + dw,
-    south: b.getSouth() - dh,
-    north: b.getNorth() + dh,
-  };
+  const w0 = b.getWest(), e0 = b.getEast(), s0 = b.getSouth(), n0 = b.getNorth();
+  const dw = (e0 - w0) * padRatio;
+  const dh = (n0 - s0) * padRatio;
+  let west = w0 - dw;
+  let east = e0 + dw;
+  let south = s0 - dh;
+  let north = n0 + dh;
+
+  // 2.5D チルト視点では水平線方向の bounds が実視認域の数倍に膨張するため、カメラ中心基準の半径でクランプ
+  const pitch = typeof map.getPitch === 'function' ? map.getPitch() : 0;
+  if (pitch > 5 && typeof map.getCenter === 'function') {
+    const c = map.getCenter();
+    const cosLat = Math.max(0.2, Math.cos((c.lat * Math.PI) / 180));
+    const kmPerPx = (40075 * cosLat) / (512 * Math.pow(2, zoom));
+    const canvas = typeof map.getCanvas === 'function' ? map.getCanvas() : null;
+    const cw = canvas?.clientWidth || 1280;
+    const ch = canvas?.clientHeight || 800;
+    const maxRadKm = Math.max(1.8, Math.hypot(cw, ch) * kmPerPx * 0.72);
+    const maxDLon = maxRadKm / (111.32 * cosLat);
+    const maxDLat = maxRadKm / 110.574;
+    west = Math.max(west, c.lng - maxDLon);
+    east = Math.min(east, c.lng + maxDLon);
+    south = Math.max(south, c.lat - maxDLat);
+    north = Math.min(north, c.lat + maxDLat);
+  }
+  return { west, east, south, north };
 }
 
-// ズームレベルに応じて 250m セルまたは 1km マクロ集約、自律街路・2.5D立体建物を更新する
-export function updateMeshLayer(map, grid, { zoom = map.getZoom(), bounds = null, streets = null, buildings = null } = {}) {
+function bboxContains(outer, inner) {
+  if (!outer || !inner) return false;
+  return outer.west <= inner.west && outer.east >= inner.east && outer.south <= inner.south && outer.north >= inner.north;
+}
+
+const layerState = {
+  streetsEmpty: true,
+  streetsBBox: null,
+  streetsTier: -1,
+  bldEmpty: true,
+  bldBBox: null,
+  bldDetail: null,
+  specialSig: '',
+};
+
+// ゾーニングドラッグ中など、250m メッシュ面だけを超軽量更新する
+export function updateMeshCellsOnly(map, grid, { zoom = map.getZoom() } = {}) {
   const src = map.getSource('mesh-cells');
   if (!src || !grid) return;
   const macro = zoom < 9.5;
   src.setData(grid.toGeoJSON({ macro }));
-  updateLocalStreetsLayer(map, grid, { zoom, bounds, streets });
-  updateBuildingsLayer(map, grid, { zoom, bounds, streets, buildings });
-  if (buildings) updateSpecialBuildingsLayer(map, buildings, { zoom, bounds });
 }
 
-export function updateLocalStreetsLayer(map, grid, { zoom = map.getZoom(), bounds = null, streets = null } = {}) {
+// ズームレベルに応じて 250m セルまたは 1km マクロ集約、自律街路・2.5D立体建物を更新する
+export function updateMeshLayer(map, grid, { zoom = map.getZoom(), bounds = null, streets = null, buildings = null, skipBuildings = false } = {}) {
+  const src = map.getSource('mesh-cells');
+  if (!src || !grid) return;
+  const macro = zoom < 9.5;
+  src.setData(grid.toGeoJSON({ macro }));
+  updateLocalStreetsLayer(map, grid, { zoom, bounds, streets, force: true });
+  if (!skipBuildings) {
+    updateBuildingsLayer(map, grid, { zoom, bounds, streets, buildings, force: true });
+  }
+}
+
+export function updateLocalStreetsLayer(map, grid, { zoom = map.getZoom(), bounds = null, streets = null, force = true } = {}) {
   const src = map.getSource('local-streets');
   if (!src || !grid) return;
   if (zoom < 10.4) {
-    src.setData(EMPTY);
+    if (!layerState.streetsEmpty) {
+      src.setData(EMPTY);
+      layerState.streetsEmpty = true;
+      layerState.streetsBBox = null;
+      layerState.streetsTier = -1;
+    }
     return;
   }
-  const bbox = bounds || viewportBBox(map, 0.14);
+  const minTier = zoom >= 11.3 ? 3 : 2;
+  if (!force && !bounds && !layerState.streetsEmpty && layerState.streetsTier === minTier) {
+    const viewNow = clampBBoxToCamera(map, 0.02, zoom);
+    if (bboxContains(layerState.streetsBBox, viewNow)) return;
+  }
+  const bbox = bounds || clampBBoxToCamera(map, 0.24, zoom);
   if (streets) {
-    const minTier = zoom >= 11.3 ? 3 : 2;
-    src.setData(streets.toGeoJSON(bbox, { minTier }));
+    src.setData(streets.toGeoJSON(bbox, { minTier, maxFeatures: 4500 }));
+    layerState.streetsEmpty = false;
+    layerState.streetsBBox = bbox;
+    layerState.streetsTier = minTier;
   } else if (zoom >= 11.2) {
     src.setData(grid.toLocalStreetsGeoJSON(bbox));
-  } else {
+    layerState.streetsEmpty = false;
+    layerState.streetsBBox = bbox;
+    layerState.streetsTier = minTier;
+  } else if (!layerState.streetsEmpty) {
     src.setData(EMPTY);
+    layerState.streetsEmpty = true;
+    layerState.streetsBBox = null;
+    layerState.streetsTier = -1;
   }
 }
 
-export function updateBuildingsLayer(map, grid, { zoom = map.getZoom(), bounds = null, streets = null, buildings = null } = {}) {
+export function updateBuildingsLayer(map, grid, { zoom = map.getZoom(), bounds = null, streets = null, buildings = null, force = true } = {}) {
   const src = map.getSource('buildings-3d');
   if (!src || !grid) return;
   if (zoom < 10.2) {
-    src.setData(EMPTY);
+    if (!layerState.bldEmpty) {
+      src.setData(EMPTY);
+      layerState.bldEmpty = true;
+      layerState.bldBBox = null;
+      layerState.bldDetail = null;
+    }
     return;
   }
   const detail = zoom >= 12.2 ? 'high' : 'mid';
-  const bbox = bounds || viewportBBox(map, 0.18);
+  if (!force && !bounds && !layerState.bldEmpty && layerState.bldDetail === detail) {
+    const viewNow = clampBBoxToCamera(map, 0.02, zoom);
+    if (bboxContains(layerState.bldBBox, viewNow)) return;
+  }
+  const bbox = bounds || clampBBoxToCamera(map, 0.26, zoom);
+  const c = typeof map.getCenter === 'function' ? map.getCenter() : null;
+  const centerXY = c ? toXY([c.lng, c.lat]) : null;
+  const maxFeats = detail === 'high' ? 3600 : 2400;
+
   if (detail === 'high' && streets && streets.segmentCount > 0) {
-    const { fc, coveredCells } = streets.toRoadsideBuildingsGeoJSON(grid, bbox, { buildings });
-    const fallback = grid.toBuildingsGeoJSON(bbox, { detail: 'high', excludeKeys: coveredCells, buildings });
-    if (fallback.features.length) {
-      fc.features.push(...fallback.features);
+    const { fc, coveredCells } = streets.toRoadsideBuildingsGeoJSON(grid, bbox, {
+      buildings,
+      maxFeatures: maxFeats,
+      centerXY,
+    });
+    const remain = maxFeats - fc.features.length;
+    if (remain > 0) {
+      const fallback = grid.toBuildingsGeoJSON(bbox, {
+        detail: 'high',
+        excludeKeys: coveredCells,
+        buildings,
+        maxFeatures: remain,
+      });
+      if (fallback.features.length) {
+        fc.features.push(...fallback.features);
+      }
     }
     src.setData(fc);
   } else {
-    src.setData(grid.toBuildingsGeoJSON(bbox, { detail, buildings }));
+    src.setData(grid.toBuildingsGeoJSON(bbox, { detail, buildings, maxFeatures: maxFeats }));
   }
+  layerState.bldEmpty = false;
+  layerState.bldBBox = bbox;
+  layerState.bldDetail = detail;
 }
 
-export function updateSpecialBuildingsLayer(map, buildings, { zoom = map.getZoom(), bounds = null } = {}) {
+export function updateSpecialBuildingsLayer(map, buildings) {
   const src = map.getSource('special-buildings-3d');
   if (!src || !buildings) return;
-  if (zoom < 9.2 || buildings.size === 0) {
-    src.setData(EMPTY);
+  if (buildings.size === 0) {
+    if (layerState.specialSig !== '') {
+      src.setData(EMPTY);
+      layerState.specialSig = '';
+    }
     return;
   }
-  const bbox = bounds || viewportBBox(map, 0.25);
-  src.setData(buildings.toGeoJSON(bbox));
+  // 特別建物はキャッシュ済み全量 GeoJSON を変更時のみ送信（minzoom=9.2 は MapLibre GPU 側で自動制御）
+  const fc = buildings.toGeoJSON();
+  const sig = `${buildings.size}:${fc.features.length}`;
+  if (layerState.specialSig === sig && fc === buildings._lastUploaded) return;
+  src.setData(fc);
+  buildings._lastUploaded = fc;
+  layerState.specialSig = sig;
 }
 
 export function updateGraphLayers(map, graph) {

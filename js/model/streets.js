@@ -1,18 +1,21 @@
 // 自律成長街路ネットワーク（L-System / フロンティア伸長型）＋沿道2.5D建築生成
 // 骨格インフラ（主要幹線・駅・港・IC）から補助幹線(tier 2)・生活街路(tier 3)を毎ターン自律的に伸長させ、
 // 実地形（海・急斜面回避）と用途別街区パターンに従って街を形成する。
-import { toXY, toLL } from '../geo.js';
-import { sampleTerrain } from '../terrain.js';
+import { toXY, toLL, kmPerDegLon } from '../geo.js';
+import { sampleTerrainBasic } from '../terrain.js';
 import { CELL_KM, INFRA_NODES, MESH_ZONES } from '../config/constants.js';
 import { xyToGrid, cellKey } from './grid.js';
 
+const KM_PER_DEG_LAT = 110.574;
 const BUCKET_KM = 0.14;
+const INV_BUCKET_KM = 1 / BUCKET_KM;
 const MAX_SEGMENTS = 14000;
 const MAX_FRONTIERS = 600;
 const TWO_PI = Math.PI * 2;
 
 const round4 = (v) => Math.round(v * 10000) / 10000;
 const clamp = (v, lo, hi) => (v < lo ? lo : v > hi ? hi : v);
+const bucketKey = (bx, by) => (bx + 1048576) * 2097152 + (by + 1048576);
 
 function normAngle(a) {
   let r = a % TWO_PI;
@@ -29,14 +32,20 @@ function hash01(a, b = 0, c = 0) {
   return (s >>> 0) / 4294967296;
 }
 
-// 点と線分の最短距離の2乗と最近傍パラメータ t (0..1)
-function pointSegDistSq(px, py, ax, ay, bx, by) {
+// 点と線分の最短距離の2乗（アロケーションなし高速版）
+function pointSegDistSqVal(px, py, ax, ay, bx, by) {
   const vx = bx - ax, vy = by - ay;
   const lenSq = vx * vx + vy * vy;
-  if (lenSq < 1e-12) return { d2: (px - ax) ** 2 + (py - ay) ** 2, t: 0, x: ax, y: ay };
-  const t = clamp(((px - ax) * vx + (py - ay) * vy) / lenSq, 0, 1);
-  const qx = ax + vx * t, qy = ay + vy * t;
-  return { d2: (px - qx) ** 2 + (py - qy) ** 2, t, x: qx, y: qy };
+  if (lenSq < 1e-12) {
+    const dx = px - ax, dy = py - ay;
+    return dx * dx + dy * dy;
+  }
+  let t = ((px - ax) * vx + (py - ay) * vy) / lenSq;
+  if (t < 0) t = 0;
+  else if (t > 1) t = 1;
+  const dx = px - (ax + vx * t);
+  const dy = py - (ay + vy * t);
+  return dx * dx + dy * dy;
 }
 
 // 2線分の交点判定（端点ちょうどは除外）
@@ -91,7 +100,7 @@ const BLD_PAL = {
 export class StreetNetwork {
   constructor() {
     this.nodes = [];      // [{ id, x, y, deg, tier }]
-    this.segments = [];   // [{ id, a, b, x0, y0, x1, y1, mx, my, len, ang, tier, cellKey, age }]
+    this.segments = [];   // [{ id, a, b, x0, y0, x1, y1, mx, my, len, ang, ux, uy, tier, cellKey, age }]
     this.frontiers = [];  // [{ nodeId, ang, tier, stepsLeft, bridgeLeft }]
     this.nodeBuckets = new Map();
     this.segBuckets = new Map();
@@ -99,6 +108,9 @@ export class StreetNetwork {
     this.seededAnchors = new Set();
     this.lastSeedSig = '';
     this.stepCount = 0;
+    this.hasFreshSegments = false;
+    this._segMark = new Uint32Array(MAX_SEGMENTS + 64);
+    this._segMarkGen = 0;
   }
 
   get segmentCount() {
@@ -119,20 +131,21 @@ export class StreetNetwork {
     this.seededAnchors.clear();
     this.lastSeedSig = '';
     this.stepCount = 0;
+    this.hasFreshSegments = false;
   }
 
   // ---------- 空間ハッシュ ----------
   _bKey(bx, by) {
-    return `${bx},${by}`;
+    return bucketKey(bx, by);
   }
 
   _addNode(x, y, tier = 3) {
     const id = this.nodes.length;
     const node = { id, x, y, deg: 0, tier };
     this.nodes.push(node);
-    const bx = Math.floor(x / BUCKET_KM);
-    const by = Math.floor(y / BUCKET_KM);
-    const k = this._bKey(bx, by);
+    const bx = Math.floor(x * INV_BUCKET_KM);
+    const by = Math.floor(y * INV_BUCKET_KM);
+    const k = bucketKey(bx, by);
     let arr = this.nodeBuckets.get(k);
     if (!arr) { arr = []; this.nodeBuckets.set(k, arr); }
     arr.push(id);
@@ -140,27 +153,34 @@ export class StreetNetwork {
   }
 
   _indexSegment(seg) {
-    const xMin = Math.floor(Math.min(seg.x0, seg.x1) / BUCKET_KM);
-    const xMax = Math.floor(Math.max(seg.x0, seg.x1) / BUCKET_KM);
-    const yMin = Math.floor(Math.min(seg.y0, seg.y1) / BUCKET_KM);
-    const yMax = Math.floor(Math.max(seg.y0, seg.y1) / BUCKET_KM);
+    const xMin = Math.floor((seg.x0 < seg.x1 ? seg.x0 : seg.x1) * INV_BUCKET_KM);
+    const xMax = Math.floor((seg.x0 > seg.x1 ? seg.x0 : seg.x1) * INV_BUCKET_KM);
+    const yMin = Math.floor((seg.y0 < seg.y1 ? seg.y0 : seg.y1) * INV_BUCKET_KM);
+    const yMax = Math.floor((seg.y0 > seg.y1 ? seg.y0 : seg.y1) * INV_BUCKET_KM);
     for (let bx = xMin; bx <= xMax; bx++) {
       for (let by = yMin; by <= yMax; by++) {
-        const k = this._bKey(bx, by);
+        const k = bucketKey(bx, by);
         let arr = this.segBuckets.get(k);
         if (!arr) { arr = []; this.segBuckets.set(k, arr); }
         arr.push(seg.id);
       }
     }
-    // 250mセル索引（始点・中点・終点のセルへ登録）
-    const seen = new Set();
-    for (const [px, py] of [[seg.x0, seg.y0], [seg.mx, seg.my], [seg.x1, seg.y1]]) {
-      const [gx, gy] = xyToGrid(px, py);
-      const ck = cellKey(gx, gy);
-      if (seen.has(ck)) continue;
-      seen.add(ck);
-      let list = this.cellSegs.get(ck);
-      if (!list) { list = []; this.cellSegs.set(ck, list); }
+    // 250mセル索引（始点・中点・終点のセルへ整数キー登録）
+    const invCell = 1 / CELL_KM;
+    const k0 = bucketKey(Math.floor(seg.x0 * invCell), Math.floor(seg.y0 * invCell));
+    const km = bucketKey(Math.floor(seg.mx * invCell), Math.floor(seg.my * invCell));
+    const k1 = bucketKey(Math.floor(seg.x1 * invCell), Math.floor(seg.y1 * invCell));
+    let list = this.cellSegs.get(k0);
+    if (!list) { list = []; this.cellSegs.set(k0, list); }
+    list.push(seg.id);
+    if (km !== k0) {
+      list = this.cellSegs.get(km);
+      if (!list) { list = []; this.cellSegs.set(km, list); }
+      list.push(seg.id);
+    }
+    if (k1 !== k0 && k1 !== km) {
+      list = this.cellSegs.get(k1);
+      if (!list) { list = []; this.cellSegs.set(k1, list); }
       list.push(seg.id);
     }
   }
@@ -172,13 +192,13 @@ export class StreetNetwork {
     if (!na || !nb) return null;
     const dx = nb.x - na.x;
     const dy = nb.y - na.y;
-    const len = Math.hypot(dx, dy);
+    const len = Math.sqrt(dx * dx + dy * dy);
     if (len < 0.018) return null;
 
     // 同一ノード対の重複チェック
     const nearby = this._querySegIds(na.x, na.y, nb.x, nb.y, 0.01);
-    for (const sid of nearby) {
-      const s = this.segments[sid];
+    for (let i = 0; i < nearby.length; i++) {
+      const s = this.segments[nearby[i]];
       if (!s) continue;
       if ((s.a === aId && s.b === bId) || (s.a === bId && s.b === aId)) return null;
     }
@@ -186,6 +206,7 @@ export class StreetNetwork {
     const mx = (na.x + nb.x) * 0.5;
     const my = (na.y + nb.y) * 0.5;
     const [gx, gy] = xyToGrid(mx, my);
+    const ang = normAngle(Math.atan2(dy, dx));
     const seg = {
       id: this.segments.length,
       a: aId,
@@ -197,12 +218,15 @@ export class StreetNetwork {
       mx,
       my,
       len,
-      ang: normAngle(Math.atan2(dy, dx)),
+      ang,
+      ux: dx / len,
+      uy: dy / len,
       tier,
       cellKey: cellKey(gx, gy),
       age,
     };
     this.segments.push(seg);
+    if (age < 3) this.hasFreshSegments = true;
     na.deg++;
     nb.deg++;
     if (tier < na.tier) na.tier = tier;
@@ -212,33 +236,47 @@ export class StreetNetwork {
   }
 
   _queryNodeIds(x, y, radiusKm) {
-    const r = Math.ceil(radiusKm / BUCKET_KM);
-    const bx0 = Math.floor(x / BUCKET_KM);
-    const by0 = Math.floor(y / BUCKET_KM);
+    const r = Math.ceil(radiusKm * INV_BUCKET_KM);
+    const bx0 = Math.floor(x * INV_BUCKET_KM);
+    const by0 = Math.floor(y * INV_BUCKET_KM);
     const out = [];
     for (let bx = bx0 - r; bx <= bx0 + r; bx++) {
       for (let by = by0 - r; by <= by0 + r; by++) {
-        const arr = this.nodeBuckets.get(this._bKey(bx, by));
+        const arr = this.nodeBuckets.get(bucketKey(bx, by));
         if (arr) for (let i = 0; i < arr.length; i++) out.push(arr[i]);
       }
     }
     return out;
   }
 
+  _nextSegMarkGen() {
+    this._segMarkGen++;
+    if (this._segMarkGen >= 0xffffffff) {
+      this._segMark.fill(0);
+      this._segMarkGen = 1;
+    }
+    if (this.segments.length >= this._segMark.length) {
+      this._segMark = new Uint32Array(this.segments.length + 2048);
+      this._segMarkGen = 1;
+    }
+    return this._segMarkGen;
+  }
+
   _querySegIds(x0, y0, x1, y1, padKm = 0.06) {
-    const xMin = Math.floor((Math.min(x0, x1) - padKm) / BUCKET_KM);
-    const xMax = Math.floor((Math.max(x0, x1) + padKm) / BUCKET_KM);
-    const yMin = Math.floor((Math.min(y0, y1) - padKm) / BUCKET_KM);
-    const yMax = Math.floor((Math.max(y0, y1) + padKm) / BUCKET_KM);
-    const seen = new Set();
+    const xMin = Math.floor(((x0 < x1 ? x0 : x1) - padKm) * INV_BUCKET_KM);
+    const xMax = Math.floor(((x0 > x1 ? x0 : x1) + padKm) * INV_BUCKET_KM);
+    const yMin = Math.floor(((y0 < y1 ? y0 : y1) - padKm) * INV_BUCKET_KM);
+    const yMax = Math.floor(((y0 > y1 ? y0 : y1) + padKm) * INV_BUCKET_KM);
+    const mark = this._segMark;
+    const gen = this._nextSegMarkGen();
     const out = [];
     for (let bx = xMin; bx <= xMax; bx++) {
       for (let by = yMin; by <= yMax; by++) {
-        const arr = this.segBuckets.get(this._bKey(bx, by));
+        const arr = this.segBuckets.get(bucketKey(bx, by));
         if (!arr) continue;
         for (let i = 0; i < arr.length; i++) {
           const sid = arr[i];
-          if (!seen.has(sid)) { seen.add(sid); out.push(sid); }
+          if (mark[sid] !== gen) { mark[sid] = gen; out.push(sid); }
         }
       }
     }
@@ -246,14 +284,24 @@ export class StreetNetwork {
   }
 
   _findNearestNode(x, y, maxDistKm, excludeId = -1) {
-    const ids = this._queryNodeIds(x, y, maxDistKm);
+    const r = Math.ceil(maxDistKm * INV_BUCKET_KM);
+    const bx0 = Math.floor(x * INV_BUCKET_KM);
+    const by0 = Math.floor(y * INV_BUCKET_KM);
     let best = null;
     let bestD2 = maxDistKm * maxDistKm;
-    for (const id of ids) {
-      if (id === excludeId) continue;
-      const n = this.nodes[id];
-      const d2 = (n.x - x) ** 2 + (n.y - y) ** 2;
-      if (d2 < bestD2) { bestD2 = d2; best = n; }
+    for (let bx = bx0 - r; bx <= bx0 + r; bx++) {
+      for (let by = by0 - r; by <= by0 + r; by++) {
+        const arr = this.nodeBuckets.get(bucketKey(bx, by));
+        if (!arr) continue;
+        for (let i = 0; i < arr.length; i++) {
+          const id = arr[i];
+          if (id === excludeId) continue;
+          const n = this.nodes[id];
+          const dx = n.x - x, dy = n.y - y;
+          const d2 = dx * dx + dy * dy;
+          if (d2 < bestD2) { bestD2 = d2; best = n; }
+        }
+      }
     }
     return best;
   }
@@ -261,8 +309,8 @@ export class StreetNetwork {
   _findCrossing(ax, ay, bx, by, fromNodeId) {
     const sids = this._querySegIds(ax, ay, bx, by, 0.02);
     let best = null;
-    for (const sid of sids) {
-      const s = this.segments[sid];
+    for (let i = 0; i < sids.length; i++) {
+      const s = this.segments[sids[i]];
       if (s.a === fromNodeId || s.b === fromNodeId) continue;
       const hit = segIntersect(ax, ay, bx, by, s.x0, s.y0, s.x1, s.y1);
       if (hit && (!best || hit.t < best.t)) best = { ...hit, seg: s };
@@ -278,8 +326,8 @@ export class StreetNetwork {
     const sids = this._querySegIds(ax, ay, bx, by, minClearKm);
     const ang = normAngle(Math.atan2(by - ay, bx - ax));
 
-    for (const sid of sids) {
-      const s = this.segments[sid];
+    for (let i = 0; i < sids.length; i++) {
+      const s = this.segments[sids[i]];
       const sharesFrom = s.a === fromNodeId || s.b === fromNodeId;
       const sharesTo = toNodeId >= 0 && (s.a === toNodeId || s.b === toNodeId);
 
@@ -301,13 +349,11 @@ export class StreetNetwork {
       }
 
       // 中点が既存街路に近すぎる場合は却下
-      const dm = pointSegDistSq(mx, my, s.x0, s.y0, s.x1, s.y1);
-      if (dm.d2 < minC2) return true;
+      if (pointSegDistSqVal(mx, my, s.x0, s.y0, s.x1, s.y1) < minC2) return true;
 
       // 終点がスナップ先でない既存街路に近すぎる場合は却下
       if (toNodeId < 0) {
-        const de = pointSegDistSq(bx, by, s.x0, s.y0, s.x1, s.y1);
-        if (de.d2 < endC2) return true;
+        if (pointSegDistSqVal(bx, by, s.x0, s.y0, s.x1, s.y1) < endC2) return true;
       }
     }
     return false;
@@ -316,7 +362,7 @@ export class StreetNetwork {
   // ---------- 地形・ゾーニング判定 ----------
   _terrainInfo(x, y) {
     const [lon, lat] = toLL([x, y]);
-    const t = sampleTerrain(lon, lat);
+    const t = sampleTerrainBasic(lon, lat);
     if (!t) return { ok: true, buildable: 1 };
     if (t.isWater || t.buildable < 0.16 || t.slope > 0.16) {
       return { ok: false, buildable: 0 };
@@ -493,10 +539,14 @@ export class StreetNetwork {
     const { mesh, graph } = world;
     this.stepCount++;
 
-    // 既存街路のエージング
+    // 既存街路のエージング（フェードイン中の新しい街路があるかも同時に追跡）
+    let fresh = false;
     for (let i = 0; i < this.segments.length; i++) {
-      if (this.segments[i].age < 120) this.segments[i].age++;
+      const s = this.segments[i];
+      if (s.age < 120) s.age++;
+      if (s.age < 3) fresh = true;
     }
+    this.hasFreshSegments = fresh;
 
     if (!mesh || mesh.size === 0) {
       if (this.segments.length > 0) this.clear();
@@ -514,17 +564,16 @@ export class StreetNetwork {
       return 0;
     }
 
-    // 補助幹線と生活街路をバランスよく混在させつつ、高地価エリアから優先的に伸ばす
-    this.frontiers.sort((a, b) => {
-      const na = this.nodes[a.nodeId], nb = this.nodes[b.nodeId];
-      const ca = na ? this._cellAt(mesh, na.x, na.y) : null;
-      const cb = nb ? this._cellAt(mesh, nb.x, nb.y) : null;
-      const jitA = 0.85 + hash01(a.nodeId, this.stepCount, 41) * 0.35;
-      const jitB = 0.85 + hash01(b.nodeId, this.stepCount, 41) * 0.35;
-      const scoreA = (a.tier === 2 ? 1.1 : 1.0) * (1 + (ca?.landValue || 15000) / 140000) * jitA;
-      const scoreB = (b.tier === 2 ? 1.1 : 1.0) * (1 + (cb?.landValue || 15000) / 140000) * jitB;
-      return scoreB - scoreA;
-    });
+    // 補助幹線と生活街路をバランスよく混在させつつ、高地価エリアから優先的に伸ばす（事前スコア算出）
+    const sc = this.stepCount;
+    for (let i = 0; i < this.frontiers.length; i++) {
+      const f = this.frontiers[i];
+      const n = this.nodes[f.nodeId];
+      const c = n ? this._cellAt(mesh, n.x, n.y) : null;
+      const jit = 0.85 + hash01(f.nodeId, sc, 41) * 0.35;
+      f._score = (f.tier === 2 ? 1.1 : 1.0) * (1 + (c?.landValue || 15000) / 140000) * jit;
+    }
+    this.frontiers.sort((a, b) => b._score - a._score);
 
     let added = 0;
     let cursor = 0;
@@ -678,59 +727,83 @@ export class StreetNetwork {
   // ---------- 街路到達度（streetReach: 0..1）を 250m セルへ反映 ----------
   applyStreetReachToMesh(mesh, graph = null) {
     if (!mesh) return;
-    // 幹線道路・施設ノードの直近セルも街路到達扱いとする
-    const infraCells = new Set();
+    // 幹線道路・施設ノードの直近セルも街路到達扱いとする（グラフトポロジー不変の間はキャッシュ）
+    let infraCells = null;
     if (graph) {
-      for (const n of graph.nodes.values()) {
-        const def = INFRA_NODES[n.kind];
-        if (!def || !def.isFacility) continue;
-        const [gx, gy] = xyToGrid(...toXY(n.ll));
-        for (let dx = -1; dx <= 1; dx++) {
-          for (let dy = -1; dy <= 1; dy++) infraCells.add(cellKey(gx + dx, gy + dy));
+      const gVer = graph._version ?? -1;
+      if (this._infraCellsCache && this._infraCellsVer === gVer && this._infraCellsGraph === graph) {
+        infraCells = this._infraCellsCache;
+      } else {
+        infraCells = new Set();
+        const invCell = 1 / CELL_KM;
+        for (const n of graph.nodes.values()) {
+          const def = INFRA_NODES[n.kind];
+          if (!def || !def.isFacility) continue;
+          const gx = Math.floor(n.xy[0] * invCell);
+          const gy = Math.floor(n.xy[1] * invCell);
+          for (let dx = -1; dx <= 1; dx++) {
+            for (let dy = -1; dy <= 1; dy++) infraCells.add(bucketKey(gx + dx, gy + dy));
+          }
         }
-      }
-      for (const e of graph.edges.values()) {
-        if (e.kind !== 'arterial' || !e.path) continue;
-        for (const ll of e.path) {
-          const [gx, gy] = xyToGrid(...toXY(ll));
-          infraCells.add(cellKey(gx, gy));
+        for (const e of graph.edges.values()) {
+          if (e.kind !== 'arterial' || !e.xy) continue;
+          for (let i = 0; i < e.xy.length; i++) {
+            const p = e.xy[i];
+            infraCells.add(bucketKey(Math.floor(p[0] * invCell), Math.floor(p[1] * invCell)));
+          }
         }
+        this._infraCellsCache = infraCells;
+        this._infraCellsVer = gVer;
+        this._infraCellsGraph = graph;
       }
     }
 
+    const cellSegs = this.cellSegs;
     for (const cell of mesh.cells.values()) {
       if (!cell.zone) { cell.streetReach = 0; continue; }
-      const segsHere = this.cellSegs.get(cell.key);
-      if ((segsHere && segsHere.length > 0) || infraCells.has(cell.key)) {
+      const cx = cell.gx, cy = cell.gy;
+      const ck = bucketKey(cx, cy);
+      if (cellSegs.has(ck) || (infraCells && infraCells.has(ck))) {
         cell.streetReach = 1.0;
         continue;
       }
+      // まず3×3近傍をチェック（見つかれば即 0.62 確定）
       let near1 = false;
-      let near2 = false;
-      for (let dx = -2; dx <= 2 && !near1; dx++) {
-        for (let dy = -2; dy <= 2; dy++) {
+      for (let dx = -1; dx <= 1 && !near1; dx++) {
+        for (let dy = -1; dy <= 1; dy++) {
           if (dx === 0 && dy === 0) continue;
-          const k = cellKey(cell.gx + dx, cell.gy + dy);
-          const has = this.cellSegs.has(k) || infraCells.has(k);
-          if (!has) continue;
-          if (Math.abs(dx) <= 1 && Math.abs(dy) <= 1) { near1 = true; break; }
-          near2 = true;
+          const k = bucketKey(cx + dx, cy + dy);
+          if (cellSegs.has(k) || (infraCells && infraCells.has(k))) { near1 = true; break; }
         }
       }
-      cell.streetReach = near1 ? 0.62 : (near2 ? 0.32 : 0.0);
+      if (near1) { cell.streetReach = 0.62; continue; }
+
+      // 外周リング（チェビシェフ距離 2）のみチェック
+      let near2 = false;
+      for (let dx = -2; dx <= 2 && !near2; dx++) {
+        for (let dy = -2; dy <= 2; dy++) {
+          if (dx >= -1 && dx <= 1 && dy >= -1 && dy <= 1) continue;
+          const k = bucketKey(cx + dx, cy + dy);
+          if (cellSegs.has(k) || (infraCells && infraCells.has(k))) { near2 = true; break; }
+        }
+      }
+      cell.streetReach = near2 ? 0.32 : 0.0;
     }
   }
 
   // ---------- GeoJSON 出力（街路網） ----------
-  toGeoJSON(bbox = null, { minTier = 3 } = {}) {
+  toGeoJSON(bbox = null, { minTier = 3, maxFeatures = Infinity } = {}) {
     let xMin = -Infinity, yMin = -Infinity, xMax = Infinity, yMax = Infinity;
     if (bbox) {
       [xMin, yMin] = toXY([bbox.west, bbox.south]);
       [xMax, yMax] = toXY([bbox.east, bbox.north]);
     }
+    const invLon = 1 / kmPerDegLon();
+    const invLat = 1 / KM_PER_DEG_LAT;
     const features = [];
-    for (let i = 0; i < this.segments.length; i++) {
-      const s = this.segments[i];
+    const segs = this.segments;
+    for (let i = 0; i < segs.length; i++) {
+      const s = segs[i];
       if (s.tier > minTier) continue;
       if (s.mx < xMin - 0.25 || s.mx > xMax + 0.25 || s.my < yMin - 0.25 || s.my > yMax + 0.25) continue;
       features.push({
@@ -738,15 +811,19 @@ export class StreetNetwork {
         properties: { tier: s.tier, age: s.age },
         geometry: {
           type: 'LineString',
-          coordinates: [toLL([s.x0, s.y0]), toLL([s.x1, s.y1])],
+          coordinates: [
+            [s.x0 * invLon, s.y0 * invLat],
+            [s.x1 * invLon, s.y1 * invLat],
+          ],
         },
       });
+      if (features.length >= maxFeatures) break;
     }
     return { type: 'FeatureCollection', features };
   }
 
   // ---------- 沿道2.5D建築群の生成（伸びた街路の両側に建物を整列配置） ----------
-  toRoadsideBuildingsGeoJSON(mesh, bbox = null, { buildings = null } = {}) {
+  toRoadsideBuildingsGeoJSON(mesh, bbox = null, { buildings = null, maxFeatures = Infinity, centerXY = null } = {}) {
     const features = [];
     const coveredCells = new Set();
     if (!mesh || this.segments.length === 0) {
@@ -759,68 +836,125 @@ export class StreetNetwork {
       [xMax, yMax] = toXY([bbox.east, bbox.north]);
     }
 
-    // 建物同士の重なり防止用軽量空間ハッシュ（セル 22m）
-    const BLD_CELL = 0.022;
+    const invLon = 1 / kmPerDegLon();
+    const invLat = 1 / KM_PER_DEG_LAT;
+    const invCellKm = 1 / CELL_KM;
+    const invCellArea = 1 / (CELL_KM * CELL_KM);
+    const hasSpecial = !!(buildings && buildings.size > 0);
+    const segs = this.segments;
+    const segBuckets = this.segBuckets;
+
+    // 画面内の候補セグメントを抽出（maxFeatures が有限かつ中心座標があれば中心に近い街路から優先配置）
+    const candSegs = [];
+    for (let si = 0; si < segs.length; si++) {
+      const seg = segs[si];
+      if (seg.mx < xMin - 0.25 || seg.mx > xMax + 0.25 || seg.my < yMin - 0.25 || seg.my > yMax + 0.25) continue;
+      candSegs.push(seg);
+    }
+    if (centerXY && Number.isFinite(maxFeatures) && candSegs.length > 260) {
+      const cpx = centerXY[0], cpy = centerXY[1];
+      candSegs.sort((a, b) => {
+        const da = (a.mx - cpx) * (a.mx - cpx) + (a.my - cpy) * (a.my - cpy);
+        const db = (b.mx - cpx) * (b.mx - cpx) + (b.my - cpy) * (b.my - cpy);
+        return da - db;
+      });
+    }
+
+    // 建物同士の重なり防止用軽量空間ハッシュ（セル 22m、整数キー＋フラット数値配列でGCゼロ）
+    const INV_BLD_CELL = 1 / 0.022;
     const placed = new Map();
     const overlapsExisting = (cx, cy, r) => {
-      const bx0 = Math.floor(cx / BLD_CELL);
-      const by0 = Math.floor(cy / BLD_CELL);
+      const bx0 = Math.floor(cx * INV_BLD_CELL);
+      const by0 = Math.floor(cy * INV_BLD_CELL);
       for (let bx = bx0 - 1; bx <= bx0 + 1; bx++) {
         for (let by = by0 - 1; by <= by0 + 1; by++) {
-          const arr = placed.get(`${bx},${by}`);
+          const arr = placed.get(bucketKey(bx, by));
           if (!arr) continue;
-          for (let i = 0; i < arr.length; i++) {
-            const p = arr[i];
-            const minD = r + p.r;
-            if ((cx - p.x) ** 2 + (cy - p.y) ** 2 < minD * minD) return true;
+          for (let i = 0; i < arr.length; i += 3) {
+            const dx = cx - arr[i];
+            const dy = cy - arr[i + 1];
+            const minD = r + arr[i + 2];
+            if (dx * dx + dy * dy < minD * minD) return true;
           }
         }
       }
       return false;
     };
     const recordPlaced = (cx, cy, r) => {
-      const k = `${Math.floor(cx / BLD_CELL)},${Math.floor(cy / BLD_CELL)}`;
+      const k = bucketKey(Math.floor(cx * INV_BLD_CELL), Math.floor(cy * INV_BLD_CELL));
       let arr = placed.get(k);
       if (!arr) { arr = []; placed.set(k, arr); }
-      arr.push({ x: cx, y: cy, r });
+      arr.push(cx, cy, r);
     };
 
-    // 建物中心が他の街路（交差点や隣接道路）に被っていないかチェック
+    // 建物中心が他の街路（交差点や隣接道路）に被っていないかチェック（直接バケット走査・アロケーションゼロ）
     const hitsOtherStreet = (cx, cy, clearance, ownSegId) => {
-      const sids = this._querySegIds(cx, cy, cx, cy, clearance + 0.01);
+      const pad = clearance + 0.01;
+      const x0b = Math.floor((cx - pad) * INV_BUCKET_KM);
+      const x1b = Math.floor((cx + pad) * INV_BUCKET_KM);
+      const y0b = Math.floor((cy - pad) * INV_BUCKET_KM);
+      const y1b = Math.floor((cy + pad) * INV_BUCKET_KM);
       const c2 = clearance * clearance;
-      for (let i = 0; i < sids.length; i++) {
-        const sid = sids[i];
-        if (sid === ownSegId) continue;
-        const s = this.segments[sid];
-        const d = pointSegDistSq(cx, cy, s.x0, s.y0, s.x1, s.y1);
-        if (d.d2 < c2) return true;
+      for (let bx = x0b; bx <= x1b; bx++) {
+        for (let by = y0b; by <= y1b; by++) {
+          const arr = segBuckets.get(bucketKey(bx, by));
+          if (!arr) continue;
+          for (let i = 0; i < arr.length; i++) {
+            const sid = arr[i];
+            if (sid === ownSegId) continue;
+            const s = segs[sid];
+            if (pointSegDistSqVal(cx, cy, s.x0, s.y0, s.x1, s.y1) < c2) return true;
+          }
+        }
       }
       return false;
     };
 
-    const rotatedRectPoly = (cx, cy, halfW, halfD, ux, uy, nx, ny) => {
-      const wx = ux * halfW, wy = uy * halfW;
-      const dx = nx * halfD, dy = ny * halfD;
-      const p0 = toLL([cx - wx - dx, cy - wy - dy]);
-      const p1 = toLL([cx + wx - dx, cy + wy - dy]);
-      const p2 = toLL([cx + wx + dx, cy + wy + dy]);
-      const p3 = toLL([cx - wx + dx, cy - wy + dy]);
-      return [[p0, p1, p2, p3, p0]];
+    // セルごとの派生プロパティを1回だけ算出して再利用
+    const cellMetaCache = new Map();
+    const getCellMeta = (cell) => {
+      let m = cellMetaCache.get(cell);
+      if (m) return m;
+      const z = cell.zone;
+      const lvVal = cell.landValue || 15000;
+      const lvLog = Math.log10(lvVal > 10000 ? lvVal : 10000);
+      const rawLvScale = 0.55 + (lvLog - 4.0) * 0.44;
+      const lvScale = rawLvScale < 0.55 ? 0.55 : rawLvScale > 1.65 ? 1.65 : rawLvScale;
+      const popDen = cell.pop * invCellArea;
+      const rawDayRatio = cell.pop > 10 ? cell.dayPop / cell.pop : (cell.dayPop > 10 ? 3.0 : 1.0);
+      const dayRatio = rawDayRatio < 0.2 ? 0.2 : rawDayRatio > 3.5 ? 3.5 : rawDayRatio;
+      const acc = cell.access;
+      const accessScore = acc.job > acc.market
+        ? (acc.job > acc.freight ? acc.job : acc.freight)
+        : (acc.market > acc.freight ? acc.market : acc.freight);
+      m = {
+        k: cell.key,
+        z,
+        dev: cell.dev || 0,
+        lvLog,
+        lvScale,
+        popDen,
+        dayRatio,
+        accessScore,
+        cong: cell.congestion || 0,
+        buildable: cell.terrain ? cell.terrain.buildable : 1,
+        maxH: MESH_ZONES[z]?.maxHeightM || 60,
+        palette: BLD_PAL[z] || BLD_PAL.R_LOW,
+      };
+      cellMetaCache.set(cell, m);
+      return m;
     };
 
-    const cellAreaKm2 = CELL_KM * CELL_KM;
+    for (let si = 0; si < candSegs.length; si++) {
+      if (features.length >= maxFeatures) break;
+      const seg = candSegs[si];
 
-    for (let si = 0; si < this.segments.length; si++) {
-      const seg = this.segments[si];
-      if (seg.mx < xMin - 0.25 || seg.mx > xMax + 0.25 || seg.my < yMin - 0.25 || seg.my > yMax + 0.25) continue;
-
-      const ux = Math.cos(seg.ang);
-      const uy = Math.sin(seg.ang);
+      const ux = seg.ux !== undefined ? seg.ux : Math.cos(seg.ang);
+      const uy = seg.uy !== undefined ? seg.uy : Math.sin(seg.ang);
       const roadHalfW = seg.tier === 2 ? 0.0065 : 0.0045;
 
       // 沿道の代表的な用途を中点セルから取得
-      const midCell = this._cellAt(mesh, seg.mx, seg.my);
+      const midCell = mesh.get(Math.floor(seg.mx * invCellKm), Math.floor(seg.my * invCellKm));
       if (midCell && midCell.zone && midCell.dev >= 0.04) coveredCells.add(midCell.key);
 
       const zoneSample = midCell?.zone || 'R_LOW';
@@ -844,76 +978,87 @@ export class StreetNetwork {
       if (seg.len < endMargin * 2 + pitch * 0.5) continue;
       const count = Math.max(1, Math.floor((seg.len - endMargin * 2) / pitch));
       const actualPitch = (seg.len - endMargin * 2) / count;
+      const segId = seg.id;
 
       for (let k = 0; k < count; k++) {
+        if (features.length >= maxFeatures) break;
         const along = endMargin + (k + 0.5) * actualPitch;
         const ax = seg.x0 + ux * along;
         const ay = seg.y0 + uy * along;
 
         for (let sideIdx = 0; sideIdx < 2; sideIdx++) {
+          if (features.length >= maxFeatures) break;
           const sign = sideIdx === 0 ? 1 : -1;
           const nx = -uy * sign;
           const ny = ux * sign;
+          const sBase = sideIdx * 17;
 
-          const rOrder = hash01(seg.id, k, sideIdx * 17 + 1);
-          const rW = hash01(seg.id, k, sideIdx * 17 + 2);
-          const rD = hash01(seg.id, k, sideIdx * 17 + 3);
-          const rSpike = hash01(seg.id, k, sideIdx * 17 + 4);
-          const rH = hash01(seg.id, k, sideIdx * 17 + 5);
-          const rCol = hash01(seg.id, k, sideIdx * 17 + 6);
+          const rOrder = hash01(segId, k, sBase + 1);
+          const rW = hash01(segId, k, sBase + 2);
+          const rD = hash01(segId, k, sBase + 3);
 
           const depth = depthMin + (depthMax - depthMin) * rD;
           const width = actualPitch * (0.68 + rW * 0.24);
-          const setback = 0.0028;
-          const offset = roadHalfW + setback + depth * 0.5;
+          const offset = roadHalfW + 0.0028 + depth * 0.5;
 
           const cx = ax + nx * offset;
           const cy = ay + ny * offset;
 
-          const cell = this._cellAt(mesh, cx, cy);
+          const cell = mesh.get(Math.floor(cx * invCellKm), Math.floor(cy * invCellKm));
           if (!cell || !cell.zone || cell.zone === 'A') continue;
           const dev = cell.dev || 0;
           if (dev < 0.04) continue;
           coveredCells.add(cell.key);
 
-          const z = cell.zone;
-          const maxH = MESH_ZONES[z]?.maxHeightM || 60;
           const threshold = rOrder * 0.84;
           if (dev < threshold) continue;
 
-          const rad = Math.hypot(width * 0.5, depth * 0.5) * 0.78;
-          if (buildings && buildings.isInsideFootprint(cx, cy, rad)) continue;
-          if (hitsOtherStreet(cx, cy, rad + 0.005, seg.id)) continue;
+          const hw = width * 0.5;
+          const hd = depth * 0.5;
+          const rad = Math.sqrt(hw * hw + hd * hd) * 0.78;
+          if (hasSpecial && buildings.isInsideFootprint(cx, cy, rad)) continue;
+          if (hitsOtherStreet(cx, cy, rad + 0.005, segId)) continue;
           if (overlapsExisting(cx, cy, rad)) continue;
           recordPlaced(cx, cy, rad);
 
-          const lvLog = Math.log10(Math.max(10000, cell.landValue || 15000));
-          const lvScale = clamp(0.55 + (lvLog - 4.0) * 0.44, 0.55, 1.65);
-          const popDen = cell.pop / cellAreaKm2;
-          const dayRatio = clamp(cell.pop > 10 ? cell.dayPop / cell.pop : (cell.dayPop > 10 ? 3.0 : 1.0), 0.2, 3.5);
-          const accessScore = Math.max(cell.access.job, cell.access.market, cell.access.freight);
-          const commonProps = {
-            k: cell.key,
-            z,
-            dev,
-            popDen,
-            dayRatio,
-            lvLog,
-            access: accessScore,
-            cong: cell.congestion || 0,
-            buildable: cell.terrain ? cell.terrain.buildable : 1,
-          };
+          const rSpike = hash01(segId, k, sBase + 4);
+          const rH = hash01(segId, k, sBase + 5);
+          const rCol = hash01(segId, k, sBase + 6);
 
-          const palette = BLD_PAL[z] || BLD_PAL.R_LOW;
-          const color = palette[Math.floor(rCol * palette.length)];
-          const localGrow = clamp((dev - threshold * 0.5) / Math.max(0.2, 1 - threshold * 0.5), 0.1, 1);
+          const m = getCellMeta(cell);
+          const z = m.z;
+          const maxH = m.maxH;
+          const lvScale = m.lvScale;
+          const color = m.palette[Math.floor(rCol * m.palette.length)];
+          const denomGrow = 1 - threshold * 0.5;
+          const rawGrow = (dev - threshold * 0.5) / (denomGrow > 0.2 ? denomGrow : 0.2);
+          const localGrow = rawGrow < 0.1 ? 0.1 : rawGrow > 1 ? 1 : rawGrow;
 
-          const pushRotBox = (hw, hd, heightM, baseM, col) => {
-            if (heightM <= baseM + 0.5) return;
+          const pushRotBox = (bhw, bhd, heightM, baseM, col) => {
+            if (heightM <= baseM + 0.5 || features.length >= maxFeatures) return;
+            const wx = ux * bhw, wy = uy * bhw;
+            const dx = -uy * bhd, dy = ux * bhd;
+            const p0 = [(cx - wx - dx) * invLon, (cy - wy - dy) * invLat];
+            const p1 = [(cx + wx - dx) * invLon, (cy + wy - dy) * invLat];
+            const p2 = [(cx + wx + dx) * invLon, (cy + wy + dy) * invLat];
+            const p3 = [(cx - wx + dx) * invLon, (cy - wy + dy) * invLat];
             features.push({
               type: 'Feature',
-              properties: { ...commonProps, h: Math.round(heightM * 10) / 10, base: Math.round(baseM * 10) / 10, color: col },
-              geometry: { type: 'Polygon', coordinates: rotatedRectPoly(cx, cy, hw, hd, ux, uy, -uy, ux) },
+              properties: {
+                k: m.k,
+                z,
+                dev,
+                popDen: m.popDen,
+                dayRatio: m.dayRatio,
+                lvLog: m.lvLog,
+                access: m.accessScore,
+                cong: m.cong,
+                buildable: m.buildable,
+                h: Math.round(heightM * 10) / 10,
+                base: Math.round(baseM * 10) / 10,
+                color: col,
+              },
+              geometry: { type: 'Polygon', coordinates: [[p0, p1, p2, p3, p0]] },
             });
           };
 
@@ -924,10 +1069,10 @@ export class StreetNetwork {
             const totalH = Math.min(maxH, (minH + spanH * localGrow * lvScale) * spike);
             if (totalH > 85 && width > 0.022 && depth > 0.018) {
               const podiumH = Math.min(28, totalH * 0.24);
-              pushRotBox(width * 0.5, depth * 0.5, podiumH, 0, color);
+              pushRotBox(hw, hd, podiumH, 0, color);
               pushRotBox(width * 0.34, depth * 0.34, totalH, podiumH, '#f8f9fc');
             } else {
-              pushRotBox(width * 0.5, depth * 0.5, totalH, 0, color);
+              pushRotBox(hw, hd, totalH, 0, color);
             }
           } else if (z === 'I_LIGHT' || z === 'I_HEAVY') {
             // 準工業は町工場・倉庫とマンションが混在
@@ -936,18 +1081,18 @@ export class StreetNetwork {
               ? (12 + 34 * localGrow * lvScale * (0.72 + rH * 0.45))
               : ((z === 'I_HEAVY' ? 12 : 9) + (z === 'I_HEAVY' ? 15 : 10) * dev * (0.75 + rH * 0.5));
             const h = Math.min(maxH, rawH);
-            pushRotBox(width * 0.5, depth * 0.5, h, 0, color);
+            pushRotBox(hw, hd, h, 0, color);
             if (z === 'I_HEAVY' && dev > 0.45 && rSpike > 0.66) {
               pushRotBox(width * 0.14, depth * 0.14, h + 18 + rH * 22, h, '#cfd5de');
             }
           } else if (z === 'C_LOW') {
             // 住居地域：低〜中層マンション・ロードサイド店舗混在（最大60m）
             const h = Math.min(maxH, 8 + 36 * localGrow * lvScale * (0.62 + rH * 0.55));
-            pushRotBox(width * 0.5, depth * 0.5, h, 0, color);
+            pushRotBox(hw, hd, h, 0, color);
           } else {
             // 低層住居専用：高さ12m制限の戸建て
             const h = Math.min(maxH, 5.5 + 5.5 * dev * (0.7 + rH * 0.5));
-            pushRotBox(width * 0.5, depth * 0.5, h, 0, color);
+            pushRotBox(hw, hd, h, 0, color);
           }
         }
       }

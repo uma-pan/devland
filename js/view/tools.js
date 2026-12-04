@@ -74,6 +74,33 @@ export function createToolController({
   let committing = false;
   let painting = null;
   let paintTimer = null;
+  let brushActive = false;
+  let snapActive = false;
+  let mouseMoveRaf = 0;
+  let pendingMouseEvent = null;
+  let lastHoverCheck = 0;
+
+  function setBrushData(data) {
+    if (!data) {
+      if (!brushActive) return;
+      map.getSource('brush')?.setData(EMPTY);
+      brushActive = false;
+      return;
+    }
+    map.getSource('brush')?.setData(data);
+    brushActive = true;
+  }
+
+  function setSnapPoint(ll) {
+    if (!ll) {
+      if (!snapActive) return;
+      map.getSource('snap')?.setData(EMPTY);
+      snapActive = false;
+      return;
+    }
+    map.getSource('snap')?.setData(fc([{ type: 'Feature', properties: {}, geometry: { type: 'Point', coordinates: ll } }]));
+    snapActive = true;
+  }
 
   const speedTag = (() => {
     const el = document.createElement('div');
@@ -221,9 +248,7 @@ export function createToolController({
 
   // ---------- 骨格敷設（円弧＋直線） ----------
   function showChainPoint(ll) {
-    map.getSource('snap')?.setData(
-      ll ? fc([{ type: 'Feature', properties: {}, geometry: { type: 'Point', coordinates: ll } }]) : EMPTY
-    );
+    setSnapPoint(ll);
   }
 
   function startChain(lngLat) {
@@ -499,8 +524,9 @@ export function createToolController({
     if (paintTimer) return;
     paintTimer = setTimeout(() => {
       paintTimer = null;
-      onChanged({ mesh: true });
-    }, 100);
+      // ドラッグ中はメッシュ面だけを超軽量更新（シミュレーション再計算・2.5D建物再生成・セーブは指を離した時のみ）
+      onChanged({ meshCellsOnly: true });
+    }, 60);
   }
 
   function paintMeshAt(ll) {
@@ -573,8 +599,8 @@ export function createToolController({
     if (!game?.ready) return;
     tool = t;
     endChain();
-    map.getSource('snap')?.setData(EMPTY);
-    map.getSource('brush')?.setData(EMPTY);
+    setSnapPoint(null);
+    setBrushData(null);
     mapEl()?.classList.toggle('cursor-draw', t !== 'view');
     onUIUpdate();
   }
@@ -632,10 +658,11 @@ export function createToolController({
   // ---------- MapLibre & DOM イベント結線 ----------
   function finishPainting({ clearBrush = false } = {}) {
     if (!painting) return;
+    if (paintTimer) { clearTimeout(paintTimer); paintTimer = null; }
     map.dragPan.enable();
     const p = painting;
     painting = null;
-    if (clearBrush) map.getSource('brush')?.setData(EMPTY);
+    if (clearBrush) setBrushData(null);
     if (!p.changes.size) return;
     const game = getGame();
     const entries = [...p.changes.values()];
@@ -679,7 +706,7 @@ export function createToolController({
     await ensureAround(ll[0], ll[1], BRUSH_KM[opt.brush] + 0.5);
     if (!painting) return;
     paintMeshAt(ll);
-    onChanged({ mesh: true });
+    onChanged({ meshCellsOnly: true });
   });
 
   window.addEventListener('mouseup', () => finishPainting());
@@ -696,11 +723,11 @@ export function createToolController({
     map.dragPan.disable();
     painting = { changes: new Map(), dirty: false };
     const ll = [e.lngLat.lng, e.lngLat.lat];
-    map.getSource('brush')?.setData(brushCircle(ll, BRUSH_KM[opt.brush]));
+    setBrushData(brushCircle(ll, BRUSH_KM[opt.brush]));
     await ensureAround(ll[0], ll[1], BRUSH_KM[opt.brush] + 0.5);
     if (!painting) return;
     paintMeshAt(ll);
-    onChanged({ mesh: true });
+    onChanged({ meshCellsOnly: true });
   });
 
   map.on('touchmove', (e) => {
@@ -714,7 +741,7 @@ export function createToolController({
     if (!painting) return;
     e.preventDefault();
     const ll = [e.lngLat.lng, e.lngLat.lat];
-    map.getSource('brush')?.setData(brushCircle(ll, BRUSH_KM[opt.brush]));
+    setBrushData(brushCircle(ll, BRUSH_KM[opt.brush]));
     paintMeshAt(ll);
     if (painting.dirty) { painting.dirty = false; throttleMeshPaint(); }
   });
@@ -728,7 +755,7 @@ export function createToolController({
     if (tool === 'zone') map.dragPan.enable();
   });
 
-  map.on('mousemove', (e) => {
+  function processMouseMove(e) {
     const game = getGame();
     if (!game?.ready || midPan) return;
     shiftHeld = e.originalEvent.shiftKey;
@@ -746,31 +773,50 @@ export function createToolController({
         refreshDraft();
         showTip(e.point);
       }
-      map.getSource('brush')?.setData(EMPTY);
+      setBrushData(null);
     } else if (tool === 'zone') {
-      map.getSource('brush')?.setData(brushCircle(ll, BRUSH_KM[opt.brush]));
-      if (painting) {
-        paintMeshAt(ll);
-        if (painting.dirty) { painting.dirty = false; throttleMeshPaint(); }
-      }
+      setBrushData(brushCircle(ll, BRUSH_KM[opt.brush]));
     } else if (tool === 'facility') {
       const targetKind = facilityTargetEdgeKind(opt.facility);
       const hit = game.world.graph.findNearestEdgePoint(ll, Math.max(0.25, kmPerPx(e.lngLat.lat) * pickPx(16)), (ed) => ed.kind === targetKind);
       if (hit) snap = hit.ll;
-      map.getSource('brush')?.setData(EMPTY);
+      setBrushData(null);
     } else if (tool === 'building') {
       const def = SPECIAL_BUILDINGS[opt.building];
       const rKm = (def?.footprintKm || 0.16) * 0.55;
-      map.getSource('brush')?.setData(brushCircle(ll, rKm));
+      setBrushData(brushCircle(ll, rKm));
     } else {
-      map.getSource('brush')?.setData(EMPTY);
+      setBrushData(null);
     }
 
-    map.getSource('snap')?.setData(snap ? fc([{ type: 'Feature', properties: {}, geometry: { type: 'Point', coordinates: snap } }]) : EMPTY);
+    setSnapPoint(snap);
 
     if (tool === 'view') {
-      const f = map.queryRenderedFeatures(e.point, { layers: ['infra-nodes', 'special-buildings-3d', 'infra-edges', 'buildings-3d', 'mesh-fill'] });
-      map.getCanvas().style.cursor = f.length ? 'pointer' : '';
+      const now = performance.now();
+      if (!map.isMoving() && now - lastHoverCheck >= 100) {
+        lastHoverCheck = now;
+        const f = map.queryRenderedFeatures(e.point, { layers: ['infra-nodes', 'special-buildings-3d', 'infra-edges', 'buildings-3d', 'mesh-fill'] });
+        map.getCanvas().style.cursor = f.length ? 'pointer' : '';
+      }
+    }
+  }
+
+  map.on('mousemove', (e) => {
+    const game = getGame();
+    if (!game?.ready || midPan) return;
+    // ゾーニングのドラッグ塗りは取りこぼさないよう即時セル反映し、GeoJSON/UI プレビュー更新は rAF で 1 フレーム1回にまとめる
+    if (tool === 'zone' && painting) {
+      paintMeshAt([e.lngLat.lng, e.lngLat.lat]);
+      if (painting.dirty) { painting.dirty = false; throttleMeshPaint(); }
+    }
+    pendingMouseEvent = e;
+    if (!mouseMoveRaf) {
+      mouseMoveRaf = requestAnimationFrame(() => {
+        mouseMoveRaf = 0;
+        const ev = pendingMouseEvent;
+        pendingMouseEvent = null;
+        if (ev) processMouseMove(ev);
+      });
     }
   });
 

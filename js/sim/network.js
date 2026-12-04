@@ -1,42 +1,47 @@
 // インフラグラフの BPR 混雑実効所要時間計算と、拠点 Node 単位のモード別 Dijkstra 最短経路探索
 import { INFRA_NODES } from '../config/constants.js';
 
-// 軽量バイナリ最小ヒープ（Dijkstra 用）
+// 軽量バイナリ最小ヒープ（Dijkstra 用・並列配列でペア配列アロケーションを回避）
 class MinHeap {
-  constructor() { this.a = []; }
-  get size() { return this.a.length; }
+  constructor() { this.keys = []; this.vals = []; }
+  get size() { return this.keys.length; }
   push(key, val) {
-    const a = this.a;
-    a.push([key, val]);
-    let i = a.length - 1;
+    const keys = this.keys, vals = this.vals;
+    let i = keys.length;
+    keys.push(key);
+    vals.push(val);
     while (i > 0) {
       const p = (i - 1) >> 1;
-      if (a[p][0] <= a[i][0]) break;
-      [a[p], a[i]] = [a[i], a[p]];
+      if (keys[p] <= keys[i]) break;
+      const tk = keys[p]; keys[p] = keys[i]; keys[i] = tk;
+      const tv = vals[p]; vals[p] = vals[i]; vals[i] = tv;
       i = p;
     }
   }
   pop() {
-    const a = this.a;
-    if (!a.length) return null;
-    const top = a[0];
-    const last = a.pop();
-    if (a.length) {
-      a[0] = last;
+    const keys = this.keys, vals = this.vals;
+    const n0 = keys.length;
+    if (!n0) return null;
+    const topK = keys[0], topV = vals[0];
+    const lastK = keys.pop(), lastV = vals.pop();
+    const n = n0 - 1;
+    if (n) {
+      keys[0] = lastK;
+      vals[0] = lastV;
       let i = 0;
-      const n = a.length;
       while (true) {
         let s = i;
-        const l = i * 2 + 1;
+        const l = (i << 1) + 1;
         const r = l + 1;
-        if (l < n && a[l][0] < a[s][0]) s = l;
-        if (r < n && a[r][0] < a[s][0]) s = r;
+        if (l < n && keys[l] < keys[s]) s = l;
+        if (r < n && keys[r] < keys[s]) s = r;
         if (s === i) break;
-        [a[i], a[s]] = [a[s], a[i]];
+        const tk = keys[i]; keys[i] = keys[s]; keys[s] = tk;
+        const tv = vals[i]; vals[i] = vals[s]; vals[s] = tv;
         i = s;
       }
     }
-    return top;
+    return [topK, topV];
   }
 }
 
