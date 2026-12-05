@@ -146,3 +146,18 @@ test('InfraGraph serialize / deserialize and toGeoJSON preserve topology', () =>
     assert.equal(g2.degree(id), g.degree(id), `degree mismatch for ${n.id}`);
   }
 });
+
+test('arcThenStraight forms wide sweeping curves without sharp kinks when drawing smooth roads and rails', async () => {
+  const { INFRA_EDGES } = await import('../js/config/constants.js');
+  // 幹線道路で東向きから北東30°・距離4km先へ引く場合、大きく滑らかな円弧になること
+  const target = offsetLL(ORIGIN, 4.0, 1.6);
+  const res = arcThenStraight(ORIGIN, [1, 0], target, INFRA_EDGES.arterial.rCapKm);
+  assert.ok(res.path.length >= 12, `expected smoothly tessellated arc, got ${res.path.length} points`);
+  assert.ok(res.radiusKm > 3.5, `expected wide curve radius (>3.5km), got ${res.radiusKm}`);
+
+  // 135°の鋭角折り返しでも発散せず安全に有限パスを返すこと
+  const hairpinTarget = offsetLL(ORIGIN, -2.0, 1.5);
+  const hp = arcThenStraight(ORIGIN, [1, 0], hairpinTarget, INFRA_EDGES.arterial.rCapKm);
+  assert.ok(hp.path.length >= 10 && hp.path.length <= 200);
+  assert.ok(Number.isFinite(hp.radiusKm) && hp.radiusKm > 0.2);
+});

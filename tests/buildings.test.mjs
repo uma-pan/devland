@@ -36,19 +36,29 @@ function signedArea2(ring) {
   return a;
 }
 
-test('all 10 special 2.5D buildings emit valid CCW multi-part polygons and valid hex colors', () => {
+function hexChroma(hex) {
+  const r = parseInt(hex.slice(1, 3), 16);
+  const g = parseInt(hex.slice(3, 5), 16);
+  const b = parseInt(hex.slice(5, 7), 16);
+  return Math.max(r, g, b) - Math.min(r, g, b);
+}
+
+test('all special 2.5D buildings emit valid CCW multi-part polygons and vibrant hex colors', () => {
   const game = createGameState(region);
   const { buildings } = game.world;
 
   SPECIAL_BUILDING_LIST.forEach((def, idx) => {
+    assert.match(def.accent, /^#[0-9a-f]{6}$/i, `invalid accent color on ${def.id}`);
     const ll = offsetLL(ORIGIN, idx * 0.6, 0.4);
     const created = buildings.add({ kind: def.id, ll, name: `テスト${def.suffix}` });
     assert.ok(created, `failed to add ${def.id}`);
   });
-  assert.equal(buildings.size, 10);
+  assert.equal(buildings.size, SPECIAL_BUILDING_LIST.length);
+  assert.ok(buildings.size >= 20, `expected >= 20 unique buildings, got ${buildings.size}`);
 
   const fc = buildings.toGeoJSON();
-  assert.ok(fc.features.length >= 40, `expected rich multi-part models (>=40 parts), got ${fc.features.length}`);
+  assert.ok(fc.features.length >= 100, `expected rich multi-part models (>=100 parts), got ${fc.features.length}`);
+  const maxChromaByKind = new Map();
   for (const f of fc.features) {
     assert.equal(f.geometry.type, 'Polygon');
     const ring = f.geometry.coordinates[0];
@@ -56,6 +66,12 @@ test('all 10 special 2.5D buildings emit valid CCW multi-part polygons and valid
     assert.ok(signedArea2(ring) > 0, `building ${f.properties.kind} part must be CCW`);
     assert.match(f.properties.color, /^#[0-9a-f]{6}$/i, `invalid color on ${f.properties.kind}`);
     assert.ok(f.properties.h > f.properties.base, `h (${f.properties.h}) must exceed base (${f.properties.base})`);
+    const c = hexChroma(f.properties.color);
+    maxChromaByKind.set(f.properties.kind, Math.max(maxChromaByKind.get(f.properties.kind) || 0, c));
+  }
+  for (const def of SPECIAL_BUILDING_LIST) {
+    const chroma = maxChromaByKind.get(def.id) || 0;
+    assert.ok(chroma >= 28, `building ${def.id} should have visibly colored parts (max chroma=${chroma})`);
   }
 });
 

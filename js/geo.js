@@ -128,7 +128,9 @@ export function arcThenStraight(P, h, T, rCapKm) {
   if (theta < 0.004) return straight();
   const s = cross > 0 ? 1 : -1; // 1 = 左に曲がる
   const rFit = L / (2 * Math.sin(theta));
-  let R = Math.min(rFit, rCapKm);
+  // 90度超の急折り返し時だけ過度な大回りを抑え、通常のカーブは緩やかな大円弧で滑らかに結ぶ
+  const effectiveCap = theta > Math.PI * 0.5 ? Math.min(rCapKm, Math.max(0.35, L * 0.65)) : rCapKm;
+  let R = Math.min(rFit, effectiveCap);
   const nrm = [-h[1] * s, h[0] * s];
   const C = [p[0] + nrm[0] * R, p[1] + nrm[1] * R];
   let Q = t;
@@ -157,7 +159,7 @@ export function arcThenStraight(P, h, T, rCapKm) {
   while (sweep < 0) sweep += 2 * Math.PI;
   while (sweep >= 2 * Math.PI) sweep -= 2 * Math.PI;
   const arcLen = sweep * R;
-  const na = Math.max(2, Math.ceil(arcLen / 0.05));
+  const na = Math.min(180, Math.max(8, Math.ceil(arcLen / 0.06)));
   const arc = [];
   for (let k = 0; k <= na; k++) {
     const b = b0 + s * sweep * k / na;

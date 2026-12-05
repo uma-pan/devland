@@ -21,7 +21,7 @@
     </div>
     <div class="pop" id="pop"></div>
     <div class="pop" id="gdp"></div>
-    <button id="statsBtn" class="header-btn" title="統計ダッシュボード（D）">統計</button>
+    <button id="statsBtn" class="header-btn" title="統計ダッシュボード（G）">統計</button>
     <div class="speed" id="speed">
       <button data-speed="0" title="一時停止（Space）" class="on">❚❚</button>
       <button data-speed="1">▶</button>
@@ -102,27 +102,6 @@
         </div>
       </div>
 
-      <div id="buildingOpts" hidden>
-        <div class="seg bcat-seg" data-opt="bcat">
-          <button data-v="civic">都市核</button>
-          <button data-v="edu">教育医療</button>
-          <button data-v="leisure">商業集客</button>
-          <button data-v="infra">産業電力</button>
-        </div>
-        <div class="seg bld-seg" data-opt="building">
-          <button data-v="park" data-cat="civic">大公園</button>
-          <button data-v="city_hall" data-cat="civic">庁舎</button>
-          <button data-v="landmark_tower" data-cat="civic">タワー</button>
-          <button data-v="university" data-cat="edu">大学</button>
-          <button data-v="hospital" data-cat="edu">大病院</button>
-          <button data-v="mall" data-cat="leisure">モール</button>
-          <button data-v="stadium" data-cat="leisure">ドーム</button>
-          <button data-v="power_plant" data-cat="infra">発電所</button>
-          <button data-v="logistics" data-cat="infra">物流拠点</button>
-          <button data-v="datacenter" data-cat="infra">DC</button>
-        </div>
-      </div>
-
       <p class="hint" id="toolHint"></p>
       <div class="undo"><button id="undoBtn" title="元に戻す（Ctrl+Z）" disabled>↶ 元に戻す</button><button id="redoBtn" title="やり直す（Ctrl+Y）" disabled>↷ やり直す</button></div>
     </section>
@@ -143,7 +122,22 @@
     </div>
     <div id="overlayLegend" hidden></div>
   </div>
-  <button id="chainFinishBtn" class="chain-finish" type="button" hidden>敷設を終了 ✓</button>
+  <div id="drawQuickBar" class="draw-quick-bar" hidden>
+    <div class="seg dq-curve" data-opt="curve">
+      <button data-v="smooth" title="なめらか曲線（Q / C で切替）">なめらか</button>
+      <button data-v="straight" title="直線（Q / C で切替・Shift押下で一時直線）">直線</button>
+    </div>
+    <span class="dq-key" title="Q または C キーでなめらか⇔直線を瞬時切替">Q / C</span>
+    <button id="chainFinishBtn" class="chain-finish" type="button" hidden>敷設を終了 ✓</button>
+  </div>
+  <section id="buildingDock" class="building-dock" aria-label="特別建物カタログ" hidden>
+    <div class="bdock-head">
+      <div id="bdockTabs" class="bdock-tabs" role="tablist"></div>
+      <div id="bdockSummary" class="bdock-summary"></div>
+      <button id="bdockClose" class="bdock-close" type="button" title="閉じる（Esc）">✕</button>
+    </div>
+    <div id="bdockCards" class="bdock-cards"></div>
+  </section>
   <div id="dashboard" hidden></div>
   <div id="tip" hidden></div>
   <div id="log"></div>

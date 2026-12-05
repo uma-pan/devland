@@ -4,7 +4,7 @@ import { setRefLat } from './geo.js';
 import { ensureAround, ensurePath, ensureTerrain } from './terrain.js';
 import { getRegion, DEFAULT_REGION_ID } from './config/regions.js';
 import { START_YEAR, INFRA_EDGES, INFRA_NODES, MESH_ZONES } from './config/constants.js';
-import { SPECIAL_BUILDINGS } from './config/buildings.js';
+import { BUILDING_CATEGORIES, SPECIAL_BUILDINGS, SPECIAL_BUILDING_LIST } from './config/buildings.js';
 import {
   SAVE_KEY,
   createGameState,
@@ -131,6 +131,7 @@ const map = new maplibregl.Map({
   maxBounds: [[B.west - 1, B.south - 0.8], [B.east + 1, B.north + 0.8]],
   doubleClickZoom: false,
   boxZoom: false,
+  keyboard: false,
   attributionControl: { compact: true },
 });
 window.__map = map;
@@ -326,13 +327,13 @@ $('info').addEventListener('click', (e) => {
 
 // ---------- ツール連携 ----------
 const HINTS = {
-  view: 'セル・建物・駅・路線・港湾・空港をタップ/クリックで詳細表示。2本指ドラッグまたは右ドラッグで回転・傾き、T で2.5D/2D切替。',
-  road: 'タップ/クリックごとに骨格道路を敷設します。既存路線に繋ぐと自動で分岐・結合。下の「敷設を終了」または右クリック/Escで終了。',
-  rail: 'タップ/クリックごとに鉄道・新幹線を敷設します。曲線半径が緩いほど最高速度が上がります。「敷設を終了」またはEscで終了。',
+  view: 'セル・建物・駅・路線・港湾・空港をクリックで詳細表示。WASDで移動、右ドラッグで回転・傾き、T で2.5D/2D切替。',
+  road: 'クリックごとに骨格道路を敷設。Q / C / Tab または下部バーでなめらか⇔直線切替、Shiftで一時直線、右クリック/Escで終了。',
+  rail: 'クリックごとに鉄道・新幹線を敷設。Q / C / Tab でなめらか⇔直線切替、大カーブほど最高速度アップ。右クリック/Escで終了。',
   facility: '在来線に鉄道駅、新幹線に新幹線駅、高速道路に高速ICを配置します。',
   hub: '海岸沿いに港湾、平坦な陸地に空港を配置します。',
-  zone: 'ドラッグで日本式用途地域を指定します（2本指/中ボタンドラッグで地図移動）。',
-  building: '平坦な陸地をタップ/クリックして特別建物を建設します。',
+  zone: 'ドラッグで日本式用途地域を指定します（WASD / 中ボタンドラッグ / 2本指で移動）。',
+  building: 'マップ下部の建物カタログから選び、平坦な陸地をクリックして建設します（Escで閉じる）。',
   remove: '路線・駅・IC・港湾・空港・特別建物をタップ/クリックして撤去します。初期ゲートウェイは撤去できません。',
 };
 
@@ -367,6 +368,73 @@ const tools = createToolController({
   onUIUpdate: () => refreshToolUI(),
 });
 
+// ---------- CS2 風ボトム特別建物ドック ----------
+let renderedDockCat = null;
+function initBuildingDock() {
+  const tabsEl = $('bdockTabs');
+  const cardsEl = $('bdockCards');
+  if (!tabsEl || !cardsEl) return;
+
+  tabsEl.innerHTML = BUILDING_CATEGORIES.map((cat) => {
+    const cnt = SPECIAL_BUILDING_LIST.filter((b) => b.category === cat.id).length;
+    return `<button type="button" role="tab" data-bcat="${cat.id}"><span>${cat.icon}</span><span>${cat.label}</span><span class="cnt">${cnt}</span></button>`;
+  }).join('');
+
+  tabsEl.addEventListener('click', (e) => {
+    const b = e.target.closest('button[data-bcat]');
+    if (b) tools.setOption('bcat', b.dataset.bcat);
+  });
+
+  cardsEl.addEventListener('click', (e) => {
+    const card = e.target.closest('button[data-building]');
+    if (card) tools.setOption('building', card.dataset.building);
+  });
+
+  $('bdockClose')?.addEventListener('click', () => tools.setTool('view'));
+}
+initBuildingDock();
+
+function refreshBuildingDock(isBuildingTool, opt) {
+  const dock = $('buildingDock');
+  if (!dock) return;
+  dock.hidden = !isBuildingTool;
+  document.body.classList.toggle('building-dock-open', isBuildingTool);
+  if (!isBuildingTool) return;
+
+  const tabsEl = $('bdockTabs');
+  const cardsEl = $('bdockCards');
+  const sumEl = $('bdockSummary');
+
+  tabsEl?.querySelectorAll('button[data-bcat]').forEach((b) => {
+    const on = b.dataset.bcat === opt.bcat;
+    b.classList.toggle('on', on);
+    b.setAttribute('aria-selected', String(on));
+  });
+
+  if (cardsEl && renderedDockCat !== opt.bcat) {
+    renderedDockCat = opt.bcat;
+    const list = SPECIAL_BUILDING_LIST.filter((b) => b.category === opt.bcat);
+    cardsEl.innerHTML = list.map((def) => `
+      <button type="button" class="bdock-card" data-building="${def.id}" style="--card-accent:${def.accent || '#3b82f6'}" title="${def.name}（建設 ${yen(def.cost)}・年維持 ${yen(def.upkeep)}・半径${def.radiusKm}km）：${def.desc}">
+        <div class="bc-top">
+          <span class="bc-icon">${def.icon || '🏛️'}</span>
+          <span class="bc-name">${def.name}</span>
+        </div>
+        <div class="bc-cost">${yen(def.cost)}</div>
+        <div class="bc-tag">${def.tag || ''}</div>
+      </button>`).join('');
+  }
+
+  cardsEl?.querySelectorAll('button[data-building]').forEach((c) => {
+    c.classList.toggle('on', c.dataset.building === opt.building);
+  });
+
+  const def = SPECIAL_BUILDINGS[opt.building];
+  if (sumEl && def) {
+    sumEl.innerHTML = `<b>${def.icon || ''} ${def.name}</b>建設 ${yen(def.cost)}・年維持 ${yen(def.upkeep)}・半径${def.radiusKm}km — ${def.desc}`;
+  }
+}
+
 function refreshToolUI() {
   const t = tools.getTool();
   const opt = tools.getOpt();
@@ -380,18 +448,17 @@ function refreshToolUI() {
   $('facilityOpts').hidden = t !== 'facility';
   $('hubOpts').hidden = t !== 'hub';
   $('zoneOpts').hidden = t !== 'zone';
-  if ($('buildingOpts')) $('buildingOpts').hidden = t !== 'building';
   document.querySelector('#side .opts')?.classList.toggle(
     'has-active-opt',
-    t === 'road' || t === 'rail' || t === 'facility' || t === 'hub' || t === 'zone' || t === 'building'
+    t === 'road' || t === 'rail' || t === 'facility' || t === 'hub' || t === 'zone'
   );
 
-  // 特別建物カテゴリに応じて建物ボタンをフィルタ
-  document.querySelectorAll('#buildingOpts [data-opt="building"] button').forEach((b) => {
-    b.hidden = b.dataset.cat !== opt.bcat;
-    const def = SPECIAL_BUILDINGS[b.dataset.v];
-    if (def) b.title = `${def.name}：建設 ${yen(def.cost)}・年維持 ${yen(def.upkeep)}`;
-  });
+  // 道路・鉄道敷設時の下部中央フローティング切替バー
+  const dqBar = $('drawQuickBar');
+  if (dqBar) dqBar.hidden = !(t === 'road' || t === 'rail');
+
+  // CS2 風マップ下部特別建物ドック
+  refreshBuildingDock(t === 'building', opt);
 
   document.querySelectorAll('#zoneOpts [data-opt="zone"] button').forEach((b) => {
     const zDef = MESH_ZONES[b.dataset.v];
@@ -414,7 +481,7 @@ function refreshToolUI() {
     if (def) hintText = `${def.name}（建設 ${yen(def.cost)}・年維持 ${yen(def.upkeep)}）：${def.desc}`;
   } else if (t === 'zone') {
     const zDef = MESH_ZONES[opt.zone];
-    if (zDef) hintText = `${zDef.name}（容積率${zDef.far}%・高さ${zDef.maxHeightM}m）：${zDef.note}。2本指/中ボタンドラッグで移動。`;
+    if (zDef) hintText = `${zDef.name}（容積率${zDef.far}%・高さ${zDef.maxHeightM}m）：${zDef.note}。WASD / 中ボタンドラッグで移動。`;
   }
   $('toolHint').textContent = hintText;
   const noUndo = !tools.canUndo();
@@ -563,7 +630,9 @@ map.on('load', async () => {
   setSpeed(1);
 });
 
-map.on('moveend', async () => {
+let isWasdPanning = false;
+
+async function handleCameraSettle() {
   if (pendingSync.full || pendingSync.streets) {
     flushPendingVisualSync();
   } else if (game?.world?.mesh?.size) {
@@ -579,7 +648,96 @@ map.on('moveend', async () => {
   const b = map.getBounds();
   await ensureTerrain({ west: b.getWest(), east: b.getEast(), south: b.getSouth(), north: b.getNorth() }, 60);
   game?.world?.mesh?.refreshAllTerrain();
+}
+
+map.on('moveend', () => {
+  if (isWasdPanning) return;
+  handleCameraSettle();
 });
+
+// ---------- WASD / 矢印キーによる滑らかな連続パン ----------
+const PAN_KEY_MAP = {
+  KeyW: 'up',
+  ArrowUp: 'up',
+  KeyS: 'down',
+  ArrowDown: 'down',
+  KeyA: 'left',
+  ArrowLeft: 'left',
+  KeyD: 'right',
+  ArrowRight: 'right',
+};
+const activePanKeys = new Set();
+let panRafId = 0;
+let panLastT = 0;
+let panFast = false;
+
+function stopWasdPan() {
+  if (panRafId) {
+    cancelAnimationFrame(panRafId);
+    panRafId = 0;
+  }
+  const wasPanning = isWasdPanning;
+  activePanKeys.clear();
+  isWasdPanning = false;
+  if (wasPanning) {
+    handleCameraSettle();
+    ensureLoop();
+  }
+}
+
+function stepWasdPan(now) {
+  panRafId = 0;
+  if (!activePanKeys.size) {
+    stopWasdPan();
+    return;
+  }
+  const dt = Math.min(50, Math.max(4, now - panLastT)) / 1000;
+  panLastT = now;
+
+  let vx = 0, vy = 0;
+  for (const code of activePanKeys) {
+    const dir = PAN_KEY_MAP[code];
+    if (dir === 'up') vy -= 1;
+    else if (dir === 'down') vy += 1;
+    else if (dir === 'left') vx -= 1;
+    else if (dir === 'right') vx += 1;
+  }
+  if (vx !== 0 && vy !== 0) {
+    vx *= Math.SQRT1_2;
+    vy *= Math.SQRT1_2;
+  }
+  if (vx !== 0 || vy !== 0) {
+    const pxPerSec = panFast ? 1150 : 620;
+    isWasdPanning = true;
+    map.panBy([vx * pxPerSec * dt, vy * pxPerSec * dt], { animate: false });
+  }
+  panRafId = requestAnimationFrame(stepWasdPan);
+}
+
+window.addEventListener('keydown', (e) => {
+  if (e.target.closest('input, textarea') || e.ctrlKey || e.metaKey || e.altKey) return;
+  panFast = e.shiftKey;
+  if (PAN_KEY_MAP[e.code]) {
+    if (e.code.startsWith('Arrow')) e.preventDefault();
+    if (!activePanKeys.has(e.code)) {
+      activePanKeys.add(e.code);
+      if (!panRafId) {
+        const now = performance.now();
+        panLastT = now - 16;
+        stepWasdPan(now);
+      }
+    }
+  }
+});
+
+window.addEventListener('keyup', (e) => {
+  panFast = e.shiftKey;
+  if (activePanKeys.delete(e.code) && activePanKeys.size === 0) {
+    stopWasdPan();
+  }
+});
+
+window.addEventListener('blur', stopWasdPan);
 
 map.on('zoom', () => {
   const z = map.getZoom();
@@ -608,14 +766,14 @@ function setSpeed(s) {
 }
 document.querySelectorAll('#speed button').forEach((b) => b.addEventListener('click', () => setSpeed(Number(b.dataset.speed))));
 window.addEventListener('keydown', (e) => {
-  if (e.target.closest('input, textarea') || e.ctrlKey || e.metaKey) return;
+  if (e.target.closest('input, textarea') || e.ctrlKey || e.metaKey || e.altKey) return;
   if (e.key === ' ') { setSpeed(speed ? 0 : 1); e.preventDefault(); }
   else if (e.key === 't' || e.key === 'T') {
     toggleTiltView();
   } else if (e.key === 'v' || e.key === 'V') {
     const idx = OVERLAY_MODES.findIndex((m) => m.id === activeOverlay);
     selectOverlay(OVERLAY_MODES[(idx + 1) % OVERLAY_MODES.length].id);
-  } else if (e.key === 'd' || e.key === 'D') {
+  } else if (e.key === 'g' || e.key === 'G') {
     dashboard.toggle();
   } else if (e.key === 'Escape' && dashboard.isOpen()) {
     dashboard.setOpen(false);
@@ -660,7 +818,7 @@ function animate(now) {
   }
 
   // カメラ操作・アニメーション中は重たい GeoJSON 再送信を保留し、操作終了後に反映してカクつきを防ぐ
-  if ((pendingSync.full || pendingSync.streets) && !map.isMoving() && !tools.isPainting()) {
+  if ((pendingSync.full || pendingSync.streets) && !isWasdPanning && !map.isMoving() && !tools.isPainting()) {
     flushPendingVisualSync();
   }
 

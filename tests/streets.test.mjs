@@ -139,3 +139,23 @@ test('StreetNetwork generates roadside-aligned 2.5D buildings and round-trips th
   restored.world.streets.pruneUnzoned(mesh);
   assert.equal(restored.world.streets.segmentCount, 0);
 });
+
+test('StreetNetwork keeps Urban Control / Agricultural zone (A) sparse compared to residential zones', () => {
+  seedFlat(...ORIGIN, 2);
+
+  function buildScenario(zone) {
+    const game = createGameState(region);
+    const { graph, mesh, streets } = game.world;
+    graph.addEdgePath([offsetLL(ORIGIN, 0.1, 0.1), offsetLL(ORIGIN, 2.0, 1.2)], 'arterial');
+    for (const [gx, gy] of mesh.gridCoordsInRadius(offsetLL(ORIGIN, 1.0, 0.65), 1.0)) {
+      mesh.setZone(gx, gy, zone);
+    }
+    for (let i = 0; i < 12; i++) streets.step(game.world);
+    return streets.segmentCount;
+  }
+
+  const urbanCount = buildScenario('R_LOW');
+  const agriCount = buildScenario('A');
+  assert.ok(urbanCount >= 25, `expected dense urban streets, got ${urbanCount}`);
+  assert.ok(agriCount <= Math.max(8, urbanCount * 0.25), `expected sparse streets in zone A (got ${agriCount} vs urban ${urbanCount})`);
+});

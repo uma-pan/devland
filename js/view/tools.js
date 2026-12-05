@@ -62,7 +62,7 @@ export function createToolController({
     brush: 'm',
     curve: 'smooth',
     bcat: 'civic',
-    building: 'park',
+    building: 'city_hall',
   };
 
   let history = [];
@@ -322,8 +322,11 @@ export function createToolController({
     if (!tip || !game) return;
     if (!chain || !preview) { tip.hidden = true; return; }
     const ev = preview.ev;
+    const modeLabel = shiftHeld
+      ? '直線ロック (Shift)'
+      : (opt.curve === 'smooth' ? 'なめらか [Q/Cで直線]' : '直線 [Q/Cでなめらか]');
     tip.innerHTML = `<b>${ev.lengthKm.toFixed(2)} km　${formatYen(ev.cost)}</b>　倍率 ${ev.mult.toFixed(2)}x<br>
-      最高 ${Math.round(ev.designSpeedKmh)} km/h・所要 ${ev.freeFlowTimeMin.toFixed(1)}分<br>
+      最高 ${Math.round(ev.designSpeedKmh)} km/h・所要 ${ev.freeFlowTimeMin.toFixed(1)}分・${modeLabel}<br>
       <span class="adds"><span>起伏 +${ev.adds.hill.toFixed(2)}</span><span>海上 +${ev.adds.water.toFixed(2)}</span></span>
       ${!ev.terrainKnown ? '<br><span class="warn">地形を読み込み中</span>' : ''}${ev.cost > game.money ? '<br><span class="warn">資金が足りません</span>' : ''}`;
     const rect = mapEl().getBoundingClientRect();
@@ -882,7 +885,7 @@ export function createToolController({
     c: ['C_HIGH', 'O_HIGH'],
     o: ['O_HIGH'],
     i: ['I_LIGHT', 'I_HEAVY'],
-    a: ['A'],
+    f: ['A'],
     x: ['X'],
   };
 
@@ -901,6 +904,7 @@ export function createToolController({
     }
     if (e.ctrlKey || e.metaKey) return;
 
+    const lk = e.key.toLowerCase();
     const keys = { 1: 'road', 2: 'rail', 3: 'facility', 4: 'hub', 5: 'zone', 6: 'remove', 7: 'building' };
     if (keys[e.key]) setTool(keys[e.key]);
     else if (e.key === 'Escape') {
@@ -908,12 +912,13 @@ export function createToolController({
       else if (tool !== 'view') setTool('view');
       else onInspect(null);
     }
-    else if (tool === 'zone' && ZONE_SHORTCUTS[e.key.toLowerCase()]) {
-      const cycle = ZONE_SHORTCUTS[e.key.toLowerCase()];
+    else if (tool === 'zone' && ZONE_SHORTCUTS[lk]) {
+      const cycle = ZONE_SHORTCUTS[lk];
       const idx = cycle.indexOf(opt.zone);
       opt.zone = cycle[(idx + 1) % cycle.length];
       onUIUpdate();
-    } else if ((tool === 'road' || tool === 'rail') && (e.key === 'q' || e.key === 'Q')) {
+    } else if ((tool === 'road' || tool === 'rail') && (lk === 'q' || lk === 'c' || e.key === 'Tab')) {
+      if (e.key === 'Tab') e.preventDefault();
       opt.curve = opt.curve === 'smooth' ? 'straight' : 'smooth';
       onUIUpdate();
       redrawPreview();

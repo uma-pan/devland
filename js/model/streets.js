@@ -79,7 +79,7 @@ function zoneStreetSpec(zone) {
     case 'I_HEAVY':
       return { stepMin: 0.13, stepMax: 0.165, jitter: 0.04, branchProb: 0.56, minClear: 0.096, steps: 10, organic: false };
     case 'A':
-      return { stepMin: 0.16, stepMax: 0.21, jitter: 0.04, branchProb: 0.26, minClear: 0.145, steps: 7, organic: false };
+      return { stepMin: 0.36, stepMax: 0.48, jitter: 0.04, branchProb: 0.06, minClear: 0.38, steps: 2, organic: false };
     default:
       return { stepMin: 0.1, stepMax: 0.125, jitter: 0.08, branchProb: 0.55, minClear: 0.068, steps: 8, organic: false };
   }
@@ -403,13 +403,13 @@ export class StreetNetwork {
     this.lastSeedSig = sig;
     let addedSeeds = false;
 
-    // 1. 施設ノード（駅・新幹線駅・IC・港湾・空港）から放射状に補助幹線を発芽
+    // 1. 施設ノード（駅・新幹線駅・IC・港湾・空港）から放射状に補助幹線を発芽（調整区域のみの場合は発芽しない）
     for (const n of graph.nodes.values()) {
       const def = INFRA_NODES[n.kind];
       if (!def || !def.isFacility) continue;
       const [nx, ny] = toXY(n.ll);
       const nearZoned = this._hasZonedNearby(mesh, nx, ny, 3);
-      if (!nearZoned) continue;
+      if (!nearZoned || nearZoned.zone === 'A') continue;
 
       const anchorKey = `node:${n.id}`;
       if (this.seededAnchors.has(anchorKey)) continue;
@@ -445,13 +445,26 @@ export class StreetNetwork {
           const py = y0 + (y1 - y0) * t;
           const nearZoned = this._hasZonedNearby(mesh, px, py, 2);
           if (nearZoned) {
-            const anchorKey = `art:${edge.id}:${Math.round(px * 25)},${Math.round(py * 25)}`;
+            const isAgri = nearZoned.zone === 'A';
+            // 市街化調整区域は農道がごく疎ら（約1kmおきに細い支線1本程度）に留める
+            const anchorKey = isAgri
+              ? `artA:${edge.id}:${Math.round(px * 1.1)},${Math.round(py * 1.1)}`
+              : `art:${edge.id}:${Math.round(px * 25)},${Math.round(py * 25)}`;
             if (!this.seededAnchors.has(anchorKey)) {
               this.seededAnchors.add(anchorKey);
-              addedSeeds = true;
-              const root = this._findNearestNode(px, py, 0.055) || this._addNode(px, py, 2);
-              this._pushFrontier(root.id, ang + Math.PI / 2, 2, 7, 2);
-              this._pushFrontier(root.id, ang - Math.PI / 2, 2, 7, 2);
+              if (isAgri) {
+                if (hash01(Math.round(px * 10), Math.round(py * 10), 77) < 0.35) {
+                  addedSeeds = true;
+                  const root = this._findNearestNode(px, py, 0.055) || this._addNode(px, py, 3);
+                  const side = hash01(Math.round(px * 10), Math.round(py * 10), 88) < 0.5 ? 1 : -1;
+                  this._pushFrontier(root.id, ang + side * (Math.PI / 2), 3, 2, 1);
+                }
+              } else {
+                addedSeeds = true;
+                const root = this._findNearestNode(px, py, 0.055) || this._addNode(px, py, 2);
+                this._pushFrontier(root.id, ang + Math.PI / 2, 2, 7, 2);
+                this._pushFrontier(root.id, ang - Math.PI / 2, 2, 7, 2);
+              }
             }
           }
           d += spacing;
@@ -473,7 +486,7 @@ export class StreetNetwork {
       if (n.deg >= 3 || activeNodes.has(n.id)) continue;
       const c = this._cellAt(mesh, n.x, n.y);
       const near = c && c.zone ? c : this._hasZonedNearby(mesh, n.x, n.y, 1);
-      if (!near || !near.zone) continue;
+      if (!near || !near.zone || near.zone === 'A') continue;
 
       // このノードに接続している既存街路の向きを取得
       const sids = this._querySegIds(n.x, n.y, n.x, n.y, 0.02);
@@ -654,14 +667,17 @@ export class StreetNetwork {
         }
       }
 
-      // 3. 密集・鋭角重複チェック
-      const clearMin = tip.tier === 2 ? spec.minClear * 0.92 : spec.minClear;
+      // 3. 密集・鋭角重複チェック（市街化調整区域は農道間隔を大きく空けて過密を防ぐ）
+      const isAgriEnd = chosen.endCell?.zone === 'A';
+      const baseClear = isAgriEnd ? Math.max(spec.minClear, 0.38) : spec.minClear;
+      const clearMin = tip.tier === 2 && !isAgriEnd ? baseClear * 0.92 : baseClear;
       if (this._isCrowded(from.x, from.y, tx, ty, clearMin, from.id, toNode ? toNode.id : -1)) {
         continue;
       }
 
-      if (!toNode) toNode = this._addNode(tx, ty, tip.tier);
-      const seg = this._addSegment(from.id, toNode.id, tip.tier, 0);
+      const segTier = isAgriEnd ? 3 : tip.tier;
+      if (!toNode) toNode = this._addNode(tx, ty, segTier);
+      const seg = this._addSegment(from.id, toNode.id, segTier, 0);
       if (!seg) continue;
       added++;
 
@@ -669,12 +685,12 @@ export class StreetNetwork {
       if (snapped) continue;
 
       const nextBridge = chosen.inZoned ? 0 : Math.max(0, tip.bridgeLeft - 1);
-      const nextSteps = tip.stepsLeft - 1;
+      const nextSteps = isAgriEnd ? Math.min(tip.stepsLeft - 1, 1) : (tip.stepsLeft - 1);
       const endSpec = chosen.endCell?.zone ? zoneStreetSpec(chosen.endCell.zone) : spec;
 
       // 直進継続（補助幹線も一定距離進んだら自然に生活街路へ移行）
       if (nextSteps > 0) {
-        const contTier = (tip.tier === 2 && nextSteps <= 3) ? 3 : tip.tier;
+        const contTier = (segTier === 2 && nextSteps <= 3) ? 3 : segTier;
         nextFrontiers.push({
           nodeId: toNode.id,
           ang: chosen.ang,
@@ -684,15 +700,15 @@ export class StreetNetwork {
         });
       }
 
-      // 左右への直交分岐（にょきにょき枝分かれ！）
-      if (chosen.inZoned) {
-        const bProb = tip.tier === 2 ? Math.min(0.92, endSpec.branchProb + 0.14) : endSpec.branchProb;
+      // 左右への直交分岐（市街化調整区域ではほとんど分岐させず田園景観を保つ）
+      if (chosen.inZoned && !isAgriEnd) {
+        const bProb = segTier === 2 ? Math.min(0.92, endSpec.branchProb + 0.14) : endSpec.branchProb;
         const rLeft = hash01(toNode.id, this.stepCount, 19);
         const rRight = hash01(toNode.id, this.stepCount, 31);
         const turnNoise = endSpec.organic ? (r3 - 0.5) * 0.24 : 0;
 
         if (rLeft < bProb) {
-          const bTier = (tip.tier === 2 && rLeft < 0.14 && nextSteps > 4) ? 2 : 3;
+          const bTier = (segTier === 2 && rLeft < 0.14 && nextSteps > 4) ? 2 : 3;
           nextFrontiers.push({
             nodeId: toNode.id,
             ang: normAngle(chosen.ang + Math.PI / 2 + turnNoise),
@@ -702,7 +718,7 @@ export class StreetNetwork {
           });
         }
         if (rRight < bProb) {
-          const bTier = (tip.tier === 2 && rRight < 0.14 && nextSteps > 4) ? 2 : 3;
+          const bTier = (segTier === 2 && rRight < 0.14 && nextSteps > 4) ? 2 : 3;
           nextFrontiers.push({
             nodeId: toNode.id,
             ang: normAngle(chosen.ang - Math.PI / 2 - turnNoise),
