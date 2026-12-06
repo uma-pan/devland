@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { setRefLat, toXY, toLL } from '../js/geo.js';
 import { getRegion } from '../js/config/regions.js';
 import { InfraGraph } from '../js/model/graph.js';
-import { junctionType, junctionDelayMin, junctionEdgeDelayMin, junctionFeatures, rampLinks, formsFor, formOf, junctionGeometry, updateJunctionLoads, JUNCTION_FORMS } from '../js/model/junctions.js';
+import { junctionType, junctionDelayMin, junctionEdgeDelayMin, junctionFeatures, junctionPictogram, rampLinks, formsFor, formOf, junctionGeometry, updateJunctionLoads, JUNCTION_FORMS } from '../js/model/junctions.js';
 import { computeNetworkState } from '../js/sim/network.js';
 
 setRefLat(getRegion('hokkaido').refLat);
@@ -42,7 +42,9 @@ test('intersection types, delays by control and save/load', () => {
   assert.equal(g2.getNode(n.id).capacity, n.capacity);
   const f = junctionFeatures(g2);
   assert.equal(f.points.features.length, 1);
-  assert.equal(f.shapes.features.length, 4, 'cloverleaf loops');
+  assert.equal(f.points.features[0].properties.icon, 'jf-intersection-cloverleaf');
+  assert.equal(f.shapes.features.length, 0, 'no to-scale shapes drawn on the map');
+  assert.equal(junctionPictogram('cloverleaf', 'intersection').shapes.length, 4, 'cloverleaf loops in the icon');
   // 旧セーブの「立体交差」はクローバー型として読み込む
   const old = g.serialize();
   old.nodes.find((x) => x.id === n.id).control = 'interchange';
@@ -84,7 +86,7 @@ test('flyover: the main road passes freely while the side road waits at the sign
   assert.ok(!formsFor(g, n).includes('trumpet'));
   assert.ok(formsFor(g, n).includes('diamond'));
   assert.equal(g.setJunctionControl(n.id, 'trumpet'), null);
-  assert.ok(junctionFeatures(g).shapes.features.some((f) => f.properties.s === 'deck'));
+  assert.ok(junctionPictogram('flyover', 'intersection').shapes.some((x) => x.s === 'deck'));
 });
 
 test('JCT forms: trumpet by default on a 3-way split; turbine speeds up the transfer', () => {
@@ -104,8 +106,8 @@ test('JCT forms: trumpet by default on a 3-way split; turbine speeds up the tran
   assert.ok(tMain < tBranch * 0.4, 'the through route barely slows down');
   g.setJunctionControl(n.id, 'y_direct');
   assert.ok(junctionEdgeDelayMin(g, n, branch) < tBranch * 0.5);
-  const shapes = junctionFeatures(g).shapes.features;
-  assert.equal(shapes.filter((f) => f.properties.s === 'ramp').length, 2, 'Y: two direct ramps');
+  assert.equal(junctionPictogram('y_direct', 'jct').shapes.filter((x) => x.s === 'ramp').length, 2, 'Y: two direct ramps');
+  assert.equal(junctionFeatures(g).points.features.find((x) => x.properties.id === n.id).properties.icon, 'jf-jct-y_direct');
 });
 
 test('highway connects to general roads through an IC', () => {
@@ -137,7 +139,7 @@ test('IC forms: smart IC is cheap to run but small', () => {
   const g2 = new InfraGraph();
   g2.deserialize(g.serialize());
   assert.equal(formOf(g2, g2.getNode(ic.id)), 'smart');
-  assert.ok(junctionFeatures(g2).shapes.features.length > 0);
+  assert.ok(junctionFeatures(g2).points.features.some((x) => x.properties.icon === 'jf-ic-smart'));
 });
 
 test('custom JCT from one-way ramps between two crossing highways', async () => {

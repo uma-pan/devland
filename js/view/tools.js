@@ -1512,9 +1512,8 @@ export function createToolController({
       if (nearNode) { onInspect({ kind: 'node', id: nearNode.node.id }); return; }
       // 交差点・JCT
       const jr = 7;
-      const jFeat = map.getLayer('infra-junctions')
-        ? map.queryRenderedFeatures([[e.point.x - jr, e.point.y - jr], [e.point.x + jr, e.point.y + jr]], { layers: ['infra-junctions'] })[0]
-        : null;
+      const jFeat = (map.getLayer('junction-badges') ? map.queryRenderedFeatures(e.point, { layers: ['junction-badges'] })[0] : null)
+        || (map.getLayer('infra-junctions') ? map.queryRenderedFeatures([[e.point.x - jr, e.point.y - jr], [e.point.x + jr, e.point.y + jr]], { layers: ['infra-junctions'] })[0] : null);
       if (jFeat) { onInspect({ kind: 'node', id: jFeat.properties.id }); return; }
       const sbFeat = map.queryRenderedFeatures(e.point, { layers: ['special-buildings-3d'] })[0];
       if (sbFeat && sbFeat.properties.id) { onInspect({ kind: 'building', id: sbFeat.properties.id }); return; }

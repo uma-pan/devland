@@ -2,7 +2,7 @@
 import { MESH_ZONES } from '../config/constants.js';
 import { toXY } from '../geo.js';
 import { buildHubBuildingsGeoJSON } from '../model/buildings.js';
-import { junctionFeatures } from '../model/junctions.js';
+import { junctionFeatures, junctionPictogram } from '../model/junctions.js';
 
 const EMPTY = { type: 'FeatureCollection', features: [] };
 
@@ -980,43 +980,73 @@ export function updateSpecialBuildingsLayer(map, buildings) {
   layerState.specialSig = sig;
 }
 
-// 交差点（信号・ラウンドアバウト・立体交差）と高速 JCT の表示
+// 交差点・JCT・IC の形式アイコン（地図の縮尺に関係なく一定の大きさ。形は模式図）
+export function drawJunctionIcon(id) {
+  const m = /^jf-(\w+)-(\w+)$/.exec(id);
+  if (!m) return null;
+  const [, type, form] = m;
+  const pic = junctionPictogram(form, type);
+  const S = 64, pad = 9;
+  const cv = document.createElement('canvas');
+  cv.width = S; cv.height = S;
+  const cx = cv.getContext('2d');
+  // 背景（白い角丸）
+  const r = 12;
+  cx.beginPath();
+  cx.moveTo(r, 1); cx.arcTo(S - 1, 1, S - 1, S - 1, r); cx.arcTo(S - 1, S - 1, 1, S - 1, r); cx.arcTo(1, S - 1, 1, 1, r); cx.arcTo(1, 1, S - 1, 1, r); cx.closePath();
+  cx.fillStyle = 'rgba(255,255,255,0.96)'; cx.fill();
+  cx.lineWidth = 2; cx.strokeStyle = type === 'intersection' ? '#94a3b8' : '#fb923c'; cx.stroke();
+  cx.save();
+  cx.beginPath(); cx.rect(3, 3, S - 6, S - 6); cx.clip();
+  let ext = 0.2;
+  for (const sh of pic.shapes) for (const [x, y] of sh.pts) ext = Math.max(ext, Math.abs(x), Math.abs(y));
+  const k = (S / 2 - pad) / ext;
+  const X = (p) => [S / 2 + p[0] * k, S / 2 - p[1] * k];
+  const stroke = (pts, color, w, dash = null) => {
+    cx.beginPath();
+    pts.forEach((p, i) => { const [x, y] = X(p); if (i) cx.lineTo(x, y); else cx.moveTo(x, y); });
+    cx.setLineDash(dash || []); cx.strokeStyle = color; cx.lineWidth = w; cx.lineCap = 'round'; cx.lineJoin = 'round'; cx.stroke();
+  };
+  // 道路（主道路＝太線、分岐＝細線）。道路は枠いっぱいまで伸ばす
+  const roadCol = type === 'intersection' ? '#475569' : '#f26a4b';
+  const busyRoads = pic.shapes.length >= 8;
+  const far = (ext / 0.2) * 10;
+  for (const rd of pic.roads) {
+    const pts = rd.pts.map(([x, y]) => [x * far, y * far]);
+    if (!rd.main && type === 'ic') stroke(pts, '#475569', 3.5);
+    else stroke(pts, roadCol, busyRoads ? 3 : (rd.main ? 5 : 4));
+  }
+  // ランプの多い形式（タービン・ダイレクト）は細い線で描いて潰れないようにする
+  const busy = pic.shapes.length >= 8;
+  const dw = busy ? [3.4, 1.6] : [6, 3.4];
+  for (const sh of pic.shapes) if (sh.s === 'ramp') stroke(sh.pts, '#78716c', busy ? 1.8 : 2.6);
+  for (const sh of pic.shapes) {
+    if (sh.s === 'deck') { stroke(sh.pts, '#334155', dw[0]); stroke(sh.pts, '#f8fafc', dw[1]); }
+    else if (sh.s === 'ring') stroke(sh.pts, '#475569', 3.2);
+    else if (sh.s !== 'ramp') stroke(sh.pts, '#64748b', 2.6);
+  }
+  cx.restore();
+  return cx.getImageData(0, 0, S, S);
+}
+
 function ensureJunctionLayers(map) {
   if (map.getSource('junctions')) return;
   map.addSource('junctions', { type: 'geojson', data: EMPTY });
-  map.addSource('junction-shapes', { type: 'geojson', data: EMPTY });
+  if (!map.__jfMissing) {
+    map.__jfMissing = true;
+    map.on('styleimagemissing', (ev) => {
+      if (!ev.id?.startsWith('jf-') || map.hasImage(ev.id)) return;
+      const img = drawJunctionIcon(ev.id);
+      if (img) map.addImage(ev.id, img, { pixelRatio: 2 });
+    });
+  }
   const before = map.getLayer('infra-nodes') ? 'infra-nodes' : undefined;
-  // 高架部（片側高架・ダイレクト型の内側ランプ）は白抜きの太線
-  map.addLayer({
-    id: 'junction-deck-casing',
-    type: 'line',
-    source: 'junction-shapes',
-    minzoom: 11,
-    filter: ['==', ['get', 's'], 'deck'],
-    layout: { 'line-cap': 'butt', 'line-join': 'round' },
-    paint: {
-      'line-color': '#475569',
-      'line-width': ['interpolate', ['linear'], ['zoom'], 11, 3, 15, 10],
-      'line-opacity': 0.9,
-    },
-  }, before);
-  map.addLayer({
-    id: 'junction-shapes',
-    type: 'line',
-    source: 'junction-shapes',
-    minzoom: 11,
-    layout: { 'line-cap': 'round', 'line-join': 'round' },
-    paint: {
-      'line-color': ['match', ['get', 's'], 'ring', '#64748b', 'deck', '#f8fafc', 'ramp', '#a8a29e', 'loop', '#94a3b8', '#94a3b8'],
-      'line-width': ['interpolate', ['linear'], ['zoom'], 11, ['match', ['get', 's'], 'deck', 1.8, 1.5], 15, ['match', ['get', 's'], 'deck', 6.5, 5]],
-      'line-opacity': 0.9,
-    },
-  }, before);
   map.addLayer({
     id: 'infra-junctions',
     type: 'circle',
     source: 'junctions',
     minzoom: 10,
+    filter: ['!=', ['get', 'jt'], 'ic'],
     paint: {
       'circle-radius': ['interpolate', ['linear'], ['zoom'],
         10, ['match', ['get', 'ctl'], 'signal', 1.5, 'merge', 1.2, 3],
@@ -1027,6 +1057,21 @@ function ensureJunctionLayers(map) {
       'circle-opacity': ['interpolate', ['linear'], ['zoom'], 10, 0.6, 12, 1],
     },
   }, before);
+  map.addLayer({
+    id: 'junction-badges',
+    type: 'symbol',
+    source: 'junctions',
+    minzoom: 11.5,
+    filter: ['==', ['get', 'badge'], true],
+    layout: {
+      'icon-image': ['get', 'icon'],
+      'icon-size': ['interpolate', ['linear'], ['zoom'], 11.5, 0.8, 15, 1.15],
+      'icon-anchor': 'bottom-left',
+      'icon-offset': [6, -6],
+      'icon-allow-overlap': true,
+      'icon-ignore-placement': true,
+    },
+  });
 }
 
 export function updateGraphLayers(map, graph) {
@@ -1035,7 +1080,6 @@ export function updateGraphLayers(map, graph) {
   ensureJunctionLayers(map);
   const jf = junctionFeatures(graph);
   map.getSource('junctions')?.setData(jf.points);
-  map.getSource('junction-shapes')?.setData(jf.shapes);
   map.getSource('infra-edges')?.setData(edges);
   map.getSource('infra-nodes')?.setData(nodes);
   map.getSource('infra-crossings')?.setData(crossings);

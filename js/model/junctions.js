@@ -312,13 +312,16 @@ const add = (a, b, k = 1) => [a[0] + b[0] * k, a[1] + b[1] * k];
 const perp = (d) => [-d[1], d[0]];
 const norm = (d) => { const L = Math.hypot(d[0], d[1]) || 1; return [d[0] / L, d[1] / L]; };
 
+// 座標の出力先（地図用は経緯度、アイコン用はそのままの平面座標）
+let OUT = toLL;
+
 function ring(cxy, rKm, steps = 20, a0 = 0, a1 = Math.PI * 2, r1 = rKm) {
   const out = [];
   for (let i = 0; i <= steps; i++) {
     const u = i / steps;
     const a = a0 + (a1 - a0) * u;
     const r = rKm + (r1 - rKm) * u;
-    out.push(toLL([cxy[0] + Math.cos(a) * r, cxy[1] + Math.sin(a) * r]));
+    out.push(OUT([cxy[0] + Math.cos(a) * r, cxy[1] + Math.sin(a) * r]));
   }
   return out;
 }
@@ -326,31 +329,19 @@ function bezier(p0, p1, p2, steps = 12) {
   const out = [];
   for (let i = 0; i <= steps; i++) {
     const u = i / steps, v = 1 - u;
-    out.push(toLL([v * v * p0[0] + 2 * u * v * p1[0] + u * u * p2[0], v * v * p0[1] + 2 * u * v * p1[1] + u * u * p2[1]]));
+    out.push(OUT([v * v * p0[0] + 2 * u * v * p1[0] + u * u * p2[0], v * v * p0[1] + 2 * u * v * p1[1] + u * u * p2[1]]));
   }
   return out;
 }
 const line = (s, coords) => ({ type: 'Feature', properties: { s }, geometry: { type: 'LineString', coordinates: coords } });
 
 // 形式ごとの模式的な形（ランプ・ループ・高架）
-function formShapes(graph, node, formId, type) {
-  const c = node.xy;
-  const geo = junctionGeometry(graph, node);
-  const arms = geo.arms;
-  const mainA = geo.main ? arms[geo.main[0]].dir : [1, 0];
-  const mainB = geo.main ? arms[geo.main[1]].dir : [-1, 0];
-  const others = arms.filter((a) => geo.roles.get(a.edge.id) !== 'main');
-  // 分岐の方向：一般道（IC）／残りの道路。なければ主道路に直角
-  let branch = others[0]?.dir || null;
-  if (!branch && type === T_IC) {
-    const r = rampLinks(graph).find((x) => x.from === node.id);
-    const to = r && graph.getNode(r.to);
-    if (to) branch = norm([to.xy[0] - c[0], to.xy[1] - c[1]]);
-  }
-  if (!branch) branch = perp(mainA);
+function formShapes(ctx, formId, type) {
+  const { c, arms, mainA, mainB, others } = ctx;
+  const branch = ctx.branch || others[0]?.dir || perp(mainA);
   const sc = type === T_JCT ? 1.3 : 1;
   const out = [];
-  const deck = (d1, d2, k = 0.16 * sc) => out.push(line('deck', [toLL(add(c, d1, k)), toLL(add(c, d2, k))]));
+  const deck = (d1, d2, k = 0.16 * sc) => out.push(line('deck', [OUT(add(c, d1, k)), OUT(add(c, d2, k))]));
   switch (formId) {
     case 'roundabout':
       out.push(line('ring', ring(c, 0.06)));
@@ -365,7 +356,7 @@ function formShapes(graph, node, formId, type) {
       // ひし形のランプ：主道路の前後の点と交差道路の左右の点を結ぶ
       for (const m of [mainA, mainB]) {
         for (const s of [side, sideB]) {
-          out.push(line('ramp', [toLL(add(c, m, 0.22 * sc)), toLL(add(c, s, 0.09 * sc))]));
+          out.push(line('ramp', [OUT(add(c, m, 0.22 * sc)), OUT(add(c, s, 0.09 * sc))]));
         }
       }
       break;
@@ -428,12 +419,12 @@ function formShapes(graph, node, formId, type) {
         const steps = 32;
         for (let i = 1; i < steps; i++) { const t = i / steps; arc.push(at(th0 + (th1 - th0) * t, r + (r2 - r) * t)); }
         const tail = cubic(a1, add(a1, cw(th1), h2), add(p3, uj, -h2), p3);
-        out.push(line('deck', [...lead, ...arc, ...tail].map(toLL)));
+        out.push(line('deck', [...lead, ...arc, ...tail].map((p) => OUT(p))));
         // 左折（時計回りの隣へ）は四隅の短い直結ランプ
         const P = ds[(k - 1 + ds.length) % ds.length].d;
         const q0 = add(add(c, ui, D * 0.85), rotCW(ui), off * 2);
         const q3 = add(add(c, P, D * 0.85), rotCCW(P), off * 2);
-        out.push(line('ramp', cubic(q0, add(q0, ui, -D * 0.35), add(q3, P, -D * 0.35), q3).map(toLL)));
+        out.push(line('ramp', cubic(q0, add(q0, ui, -D * 0.35), add(q3, P, -D * 0.35), q3).map((p) => OUT(p))));
       }
       break;
     }
@@ -450,7 +441,7 @@ function formShapes(graph, node, formId, type) {
       break;
     }
     case 'smart':
-      out.push(line('ramp', [toLL(add(c, mainA, 0.1)), toLL(add(c, branch, 0.12)), toLL(add(c, mainB, 0.1))]));
+      out.push(line('ramp', [OUT(add(c, mainA, 0.1)), OUT(add(c, branch, 0.12)), OUT(add(c, mainB, 0.1))]));
       break;
     default:
       break;
@@ -458,21 +449,44 @@ function formShapes(graph, node, formId, type) {
   return out;
 }
 
+
+// 形式を表す小さなアイコン用の模式図（主道路を横向き、分岐を上向きに置いた平面座標 km）
+export function junctionPictogram(formId, type) {
+  const f = JUNCTION_FORMS[formId];
+  const four = f && (f.legs === 4 || (f.legs === 0 && type === T_INT));
+  const otherDirs = four ? [[0, 1], [0, -1]] : [[0, 1]];
+  const ctx = {
+    c: [0, 0],
+    mainA: [1, 0],
+    mainB: [-1, 0],
+    others: otherDirs.map((dir) => ({ dir })),
+    arms: [[1, 0], [-1, 0], ...otherDirs].map((dir) => ({ dir })),
+    branch: [0, 1],
+  };
+  const prev = OUT;
+  OUT = (xy) => [xy[0], xy[1]];
+  try {
+    const shapes = formShapes(ctx, formId, type).map((ft) => ({ s: ft.properties.s, pts: ft.geometry.coordinates }));
+    const roads = [{ main: true, pts: [[-1, 0], [1, 0]] }, ...otherDirs.map((d) => ({ main: false, pts: [[0, 0], d] }))];
+    return { shapes, roads, scale: type === T_JCT ? 1.3 : 1 };
+  } finally {
+    OUT = prev;
+  }
+}
+
 export function junctionFeatures(graph) {
+  // 形式は地図上に縮尺どおりの形を描かず（実際の道路と食い違うため）、交差点の脇のアイコンで示す
   const points = [];
-  const shapes = [];
   for (const n of graph.nodes.values()) {
     const t = junctionType(graph, n);
     if (t === 'none') continue;
     const ctl = formOf(graph, n);
-    if (t !== T_IC) {
-      points.push({ type: 'Feature', properties: { id: n.id, jt: t, ctl, name: n.name || '' }, geometry: { type: 'Point', coordinates: n.ll } });
-    }
-    for (const f of formShapes(graph, n, ctl, t)) shapes.push(f);
+    const badge = ctl !== 'signal' && ctl !== 'merge';
+    points.push({ type: 'Feature', properties: { id: n.id, jt: t, ctl, name: n.name || '', badge, icon: badge ? `jf-${t}-${ctl}` : '' }, geometry: { type: 'Point', coordinates: n.ll } });
   }
   return {
     points: { type: 'FeatureCollection', features: points },
-    shapes: { type: 'FeatureCollection', features: shapes },
+    shapes: { type: 'FeatureCollection', features: [] },
   };
 }
 
