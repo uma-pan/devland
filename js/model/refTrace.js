@@ -223,7 +223,7 @@ export function buildRefGraph(features = [], { mergeKm = 0.04 } = {}) {
   for (let i = 0; i < edges.length; i++) indexEdge(i);
 
   // T字合流・タイル境界のわずかな隙間を自動接続（次数1端点を近傍エッジへ接続）
-  const stitchR = Math.max(mergeKm * 1.8, 0.06);
+  const stitchR = Math.max(mergeKm * 1.8, 0.018);
   const stitchR2 = stitchR * stitchR;
   const origNodeCount = nodes.length;
   for (let nid = 0; nid < origNodeCount; nid++) {
@@ -350,7 +350,7 @@ export function traceRefPath(
   const [sx, sy] = sSnap.xy;
   const [ex, ey] = eSnap.xy;
   const straightKm = Math.hypot(ex - sx, ey - sy);
-  if (straightKm < 0.03) return null;
+  if (straightKm < 0.015) return null;
 
   let rawXY = null;
 

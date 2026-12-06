@@ -310,3 +310,36 @@ test('winding / curvy routes decelerate realistically compared to straight route
   assert.ok(tramRatio > shinkRatio + 0.25, `tram (${tramRatio}) should keep much higher speed ratio than shinkansen (${shinkRatio})`);
 });
 
+test('zoomed-in precision drawing allows close parallel roads, short segments, and tight T-branches without false snapping', () => {
+  seedFlatLand(...ORIGIN, 20);
+  const g = new InfraGraph();
+
+  // 既存道路 (0,0) -> (0.5, 0)
+  const base = g.addEdgePath([ORIGIN, offsetLL(ORIGIN, 0.5, 0)], 'arterial');
+  assert.ok(base);
+
+  // 30m (0.03km) 離れた並行道路を未スナップ (fromSnapKm=0, toSnapKm=0) で引いても既存道路へ吸い付かないこと
+  const parallel = g.addEdgePath(
+    [offsetLL(ORIGIN, 0.05, 0.03), offsetLL(ORIGIN, 0.45, 0.03)],
+    'arterial',
+    { fromSnapKm: 0, toSnapKm: 0 },
+  );
+  assert.ok(parallel);
+  assert.equal(parallel.splitEvents.length, 0);
+  assert.equal(g.edges.size, 2);
+
+  // 25m (0.025km) の短い接続道路が縮退せずに引けること
+  const shortSeg = g.addEdgePath(
+    [offsetLL(ORIGIN, 0.2, 0.03), offsetLL(ORIGIN, 0.2, 0.055)],
+    'local_road',
+    { fromSnapKm: 0.01, toSnapKm: 0 },
+  );
+  assert.ok(shortSeg && shortSeg.edge.lengthKm >= 0.02);
+
+  // 既存端点から 25m (0.025km) の位置へ拡大時スナップ半径(0.015km)で分岐しても端点に吸収されずT字分割されること
+  const hit = g.findNearestEdgePoint(offsetLL(ORIGIN, 0.025, 0.002), 0.015, (e) => e.id === base.edge.id);
+  assert.ok(hit);
+  assert.equal(hit.atStart, false, '25m away from start node should not collapse to atStart when zoomed in');
+});
+
+

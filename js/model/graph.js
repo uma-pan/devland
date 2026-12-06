@@ -164,6 +164,9 @@ export class InfraGraph {
   // 指定半径内で既存エッジの折れ線上の最近点を探す
   findNearestEdgePoint(ll, radiusKm, filter = () => true) {
     const p = toXY(ll);
+    const endTol = Number.isFinite(radiusKm)
+      ? Math.min(0.02, Math.max(0.005, radiusKm * 0.45))
+      : 0.015;
     let best = null;
     for (const edge of this.edges.values()) {
       if (!filter(edge)) continue;
@@ -183,8 +186,8 @@ export class InfraGraph {
             xy: res.proj,
             ll: hitLL,
             distKm: res.dist,
-            atStart: dStart < 0.04,
-            atEnd: dEnd < 0.04,
+            atStart: dStart < endTol,
+            atEnd: dEnd < endTol,
           };
         }
       }
@@ -260,7 +263,19 @@ export class InfraGraph {
   }
 
   // 始点・終点の自動スナップ＆エッジ分割結合を行いながら新しいエッジを敷設する
-  addEdgePath(path, kind, { tracks = null, maxSpeedKmh = null, snapKm = 0.08, fromNodeId = null, toNodeId = null } = {}) {
+  addEdgePath(
+    path,
+    kind,
+    {
+      tracks = null,
+      maxSpeedKmh = null,
+      snapKm = 0.08,
+      fromSnapKm = snapKm,
+      toSnapKm = snapKm,
+      fromNodeId = null,
+      toNodeId = null,
+    } = {},
+  ) {
     if (!INFRA_EDGES[kind]) throw new Error(`Unknown infra edge kind: ${kind}`);
     if (!path || path.length < 2) return null;
 
@@ -269,27 +284,29 @@ export class InfraGraph {
     const splitEvents = [];
     const createdNodes = [];
 
-    const resolveEndpoint = (pt, explicitId) => {
+    const resolveEndpoint = (pt, explicitId, rKm) => {
       if (explicitId && this.nodes.has(explicitId)) return this.nodes.get(explicitId);
 
-      // 1. 同一モード（または互換エッジを持つ）近接ノードへスナップ
-      const nearNode = this.findNearestNode(pt, snapKm, (n) => {
-        if (n.mode !== mode) return false;
-        const inc = this.edgesOf(n.id);
-        if (!inc.length) return true;
-        return inc.some((e) => edgeKindsCompatible(e.kind, kind));
-      });
-      if (nearNode) return nearNode.node;
+      if (rKm > 0) {
+        // 1. 同一モード（または互換エッジを持つ）近接ノードへスナップ
+        const nearNode = this.findNearestNode(pt, rKm, (n) => {
+          if (n.mode !== mode) return false;
+          const inc = this.edgesOf(n.id);
+          if (!inc.length) return true;
+          return inc.some((e) => edgeKindsCompatible(e.kind, kind));
+        });
+        if (nearNode) return nearNode.node;
 
-      // 2. 互換エッジの線上に接触していれば自動分割して分岐ノードを生成
-      const nearEdge = this.findNearestEdgePoint(pt, snapKm, (e) => edgeKindsCompatible(e.kind, kind));
-      if (nearEdge) {
-        const res = this.splitEdgeAt(nearEdge.edge.id, nearEdge.ll, { nodeKind: defaultNodeKindForEdge(kind) });
-        if (res.split) {
-          splitEvents.push(res);
-          createdNodes.push(res.node);
+        // 2. 互換エッジの線上に接触していれば自動分割して分岐ノードを生成
+        const nearEdge = this.findNearestEdgePoint(pt, rKm, (e) => edgeKindsCompatible(e.kind, kind));
+        if (nearEdge) {
+          const res = this.splitEdgeAt(nearEdge.edge.id, nearEdge.ll, { nodeKind: defaultNodeKindForEdge(kind) });
+          if (res.split) {
+            splitEvents.push(res);
+            createdNodes.push(res.node);
+          }
+          return res.node;
         }
-        return res.node;
       }
 
       // 3. 新規ジャンクションノードを生成
@@ -298,14 +315,14 @@ export class InfraGraph {
       return node;
     };
 
-    const fromNode = resolveEndpoint(cleanPath[0], fromNodeId);
-    const toNode = resolveEndpoint(cleanPath[cleanPath.length - 1], toNodeId);
+    const fromNode = resolveEndpoint(cleanPath[0], fromNodeId, fromSnapKm);
+    const toNode = resolveEndpoint(cleanPath[cleanPath.length - 1], toNodeId, toSnapKm);
 
     // 端点座標をスナップ済みノードへ正確に一致させる
     cleanPath[0] = [fromNode.ll[0], fromNode.ll[1]];
     cleanPath[cleanPath.length - 1] = [toNode.ll[0], toNode.ll[1]];
 
-    if (fromNode.id === toNode.id || pathLengthKm(cleanPath) < 0.02) {
+    if (fromNode.id === toNode.id || pathLengthKm(cleanPath) < 0.008) {
       // 縮退エッジは作成しない
       return null;
     }
