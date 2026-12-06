@@ -11,6 +11,7 @@ import { buildRefGraph, snapToRefGraph, traceRefPath } from '../model/refTrace.j
 import { REF_ROAD_LAYERS, REF_RAIL_LAYERS } from './mapLayers.js';
 import { stationSiteInfo, nearestStationFromNode, STATION_LEVELS } from '../sim/stationInfo.js';
 import { analyzeProfile, profileSVG } from '../model/profile.js';
+import { planInterchange, buildInterchange, IC_FORMS, IC_FORM_IDS } from '../model/interchange.js';
 import { JUNCTION_FORMS, formOf, formsFor, formCost, junctionType } from '../model/junctions.js';
 
 const EMPTY = { type: 'FeatureCollection', features: [] };
@@ -75,6 +76,7 @@ export function createToolController({
     railSpeed: INFRA_EDGES.rail.maxSpeedKmh,
     railGrade: resolveEdgeGrade(INFRA_EDGES.rail),
     facility: 'station',
+    icForm: 'auto',
     hub: 'port',
     zone: 'R_LOW',
     brush: 'm',
@@ -793,6 +795,115 @@ export function createToolController({
     return '在来線・地下鉄・LRT・モノレール';
   }
 
+  // ---------- IC の自動設計（高速の地点 → 一般道の地点を選ぶとランプを組んだ IC を生成） ----------
+  let icPick = null; // { ll } 高速上で選んだ地点
+  let icPlan = null;
+  function ensureIcLayers() {
+    if (map.getSource('ic-plan')) return;
+    map.addSource('ic-plan', { type: 'geojson', data: EMPTY });
+    map.addLayer({
+      id: 'ic-plan-casing', type: 'line', source: 'ic-plan', filter: ['==', ['geometry-type'], 'LineString'],
+      layout: { 'line-cap': 'round', 'line-join': 'round' },
+      paint: { 'line-color': '#ffffff', 'line-width': ['interpolate', ['linear'], ['zoom'], 11, 3, 16, 9], 'line-opacity': 0.85 },
+    });
+    map.addLayer({
+      id: 'ic-plan-line', type: 'line', source: 'ic-plan', filter: ['==', ['geometry-type'], 'LineString'],
+      layout: { 'line-cap': 'round', 'line-join': 'round' },
+      paint: {
+        'line-color': ['case', ['get', 'bad'], '#ef4444', ['get', 'ramp'], '#f97316', '#475569'],
+        'line-width': ['interpolate', ['linear'], ['zoom'], 11, 1.6, 16, 5],
+        'line-dasharray': [2, 1.2],
+      },
+    });
+    map.addLayer({
+      id: 'ic-plan-pt', type: 'circle', source: 'ic-plan', filter: ['==', ['geometry-type'], 'Point'],
+      paint: {
+        'circle-radius': ['case', ['get', 'ic'], 7, 6],
+        'circle-color': ['case', ['get', 'ic'], '#ea580c', '#ffffff'],
+        'circle-stroke-color': '#ea580c', 'circle-stroke-width': 2.5,
+      },
+    });
+  }
+  function setIcPlanData(fcData) {
+    ensureIcLayers();
+    map.getSource('ic-plan')?.setData(fcData || EMPTY);
+  }
+  function cancelIcPick() {
+    icPick = null;
+    icPlan = null;
+    setIcPlanData(null);
+    const tip = tipEl();
+    if (tip) tip.hidden = true;
+  }
+  const isHwEdge = (ed) => { const d = INFRA_EDGES[ed.kind]; return d?.mode === 'road' && !d.directAccess && !d.ramp; };
+  function icHover(e) {
+    const game = getGame();
+    const g = game.world.graph;
+    const ll = [e.lngLat.lng, e.lngLat.lat];
+    const tip = tipEl();
+    const formName = IC_FORMS[opt.icForm].name;
+    if (!icPick) {
+      const hit = g.findNearestEdgePoint(ll, snapKmAt(e.lngLat, 15, { minKm: 0.008, maxKm: 1.5 }), isHwEdge);
+      setSnapPoint(hit ? hit.ll : null);
+      if (tip) {
+        tip.innerHTML = hit
+          ? `🔁 <b>ICを作る</b>：ここで高速から分かれます（クリック）<br><small>次に一般道を選ぶとランプを自動で組みます・形式 <b>${formName}</b>（Qで切替）・Shift+クリックでランプなしの簡易IC</small>`
+          : '🔁 まず<b>高速道路・バイパス</b>の上をクリック';
+        placeTip(tip, e.point);
+      }
+      return;
+    }
+    const plan = planInterchange(g, icPick.ll, ll, opt.icForm, { snapKm: snapKmAt(e.lngLat, 18, { minKm: 0.01, maxKm: 1.5 }) });
+    icPlan = plan;
+    if (plan.ok) {
+      setIcPlanData({ type: 'FeatureCollection', features: [...plan.preview.features, { type: 'Feature', properties: { ic: false }, geometry: { type: 'Point', coordinates: icPick.ll } }] });
+      setSnapPoint(null);
+      const ramps = plan.edges.filter((x) => x.kind === 'ramp').length;
+      const short = plan.cost > game.money;
+      if (tip) {
+        tip.innerHTML = `${IC_FORMS[plan.form].icon} <b>${IC_FORMS[plan.form].name}</b>・ランプ${ramps}本・計${plan.lengthKm.toFixed(1)}km<br>`
+          + `<b class="${short ? 'neg' : ''}">${formatYen(plan.cost)}</b>${short ? ' <span class="warn">資金不足</span>' : ''}<small>　クリックで建設・Qで形式（${formName}）・Escで取消</small>`;
+        placeTip(tip, e.point);
+      }
+    } else {
+      const feats = [{ type: 'Feature', properties: { ic: false }, geometry: { type: 'Point', coordinates: icPick.ll } }];
+      feats.push({ type: 'Feature', properties: { bad: true, ramp: false }, geometry: { type: 'LineString', coordinates: [icPick.ll, ll] } });
+      setIcPlanData({ type: 'FeatureCollection', features: feats });
+      if (tip) { tip.innerHTML = `🔁 ${plan.reason}<br><small>形式 ${formName}（Qで切替）・Escで取消</small>`; placeTip(tip, e.point); }
+    }
+  }
+  function icClick(lngLat) {
+    const game = getGame();
+    const g = game.world.graph;
+    const ll = [lngLat.lng, lngLat.lat];
+    if (!icPick) {
+      if (shiftHeld) { placeFacility(lngLat); return; }
+      const hit = g.findNearestEdgePoint(ll, snapKmAt(lngLat, 15, { minKm: 0.008, maxKm: 1.5 }), isHwEdge);
+      if (!hit) { log('ICは高速道路・バイパスの上から作り始めてください'); return; }
+      icPick = { ll: hit.ll };
+      setIcPlanData({ type: 'FeatureCollection', features: [{ type: 'Feature', properties: { ic: false }, geometry: { type: 'Point', coordinates: hit.ll } }] });
+      return;
+    }
+    const plan = planInterchange(g, icPick.ll, ll, opt.icForm, { snapKm: snapKmAt(lngLat, 18, { minKm: 0.01, maxKm: 1.5 }) });
+    if (!plan.ok) { log(`ICを作れません：${plan.reason}`); return; }
+    if (blockedByLock('ic')) return;
+    if (plan.cost > game.money) { log(`資金が足りません（${formatYen(plan.cost)}）`); return; }
+    const icLL = toLL(plan.points.find((p) => p.key === plan.icKey).xy);
+    const name = autoFacilityName(icLL, 'ic');
+    const res = commitGraphAction((gr) => buildInterchange(gr, plan, { name }), plan.cost);
+    if (!res?.icNode) { log('ICの建設に失敗しました'); return; }
+    log(`${IC_FORMS[plan.form].icon} ${res.icNode.name}（${IC_FORMS[plan.form].name}・ランプ${plan.edges.filter((x) => x.kind === 'ramp').length}本）を建設しました（${formatYen(plan.cost)}）`);
+    cancelIcPick();
+    onChanged({ graph: true, top: true, info: true });
+    onBuilt({ type: 'node', node: res.icNode });
+  }
+  function cycleIcForm() {
+    const i = IC_FORM_IDS.indexOf(opt.icForm);
+    opt.icForm = IC_FORM_IDS[(i + 1) % IC_FORM_IDS.length];
+    log(`IC の形式：${IC_FORMS[opt.icForm].name}`);
+    onUIUpdate();
+  }
+
   function placeFacility(lngLat) {
     const game = getGame();
     const kind = opt.facility;
@@ -1222,6 +1333,7 @@ export function createToolController({
     if (!game?.ready) return;
     tool = t;
     endChain();
+    cancelIcPick();
     setSnapPoint(null);
     setBrushData(null);
     hideTip();
@@ -1267,6 +1379,7 @@ export function createToolController({
     } else if (key === 'building' && SPECIAL_BUILDINGS[val]) {
       opt.bcat = SPECIAL_BUILDINGS[val].category;
     }
+    if (key === 'facility' && val !== 'ic') cancelIcPick();
     if (chain) redrawPreview();
     onUIUpdate();
   }
@@ -1429,6 +1542,9 @@ export function createToolController({
       setBrushData(null);
     } else if (tool === 'zone') {
       setBrushData(brushCircle(ll, BRUSH_KM[opt.brush]));
+    } else if (tool === 'facility' && opt.facility === 'ic') {
+      icHover(e);
+      return;
     } else if (tool === 'facility') {
       const hit = game.world.graph.findNearestEdgePoint(ll, snapKmAt(e.lngLat, 15, { minKm: 0.008, maxKm: 1.5 }), (ed) => facilityMatchesEdge(opt.facility, ed));
       if (hit) snap = hit.ll;
@@ -1490,6 +1606,8 @@ export function createToolController({
       const T = hit ? hit.ll : ll;
       if (distKm(chain.P, T) < 0.012) return;
       commitPiece(T, hit);
+    } else if (tool === 'facility' && opt.facility === 'ic') {
+      icClick(e.lngLat);
     } else if (tool === 'facility') {
       placeFacility(e.lngLat);
     } else if (tool === 'hub') {
@@ -1582,7 +1700,8 @@ export function createToolController({
     const keys = { 1: 'road', 2: 'rail', 3: 'facility', 4: 'hub', 5: 'zone', 6: 'remove', 7: 'building', 8: 'line' };
     if (keys[e.key]) setTool(keys[e.key]);
     else if (e.key === 'Escape') {
-      if (chain) endChain();
+      if (icPick) cancelIcPick();
+      else if (chain) endChain();
       else if (tool !== 'view') setTool('view');
       else onInspect(null);
     }
@@ -1591,6 +1710,9 @@ export function createToolController({
       const idx = cycle.indexOf(opt.zone);
       opt.zone = cycle[(idx + 1) % cycle.length];
       onUIUpdate();
+    } else if (tool === 'facility' && opt.facility === 'ic' && (lk === 'q' || e.key === 'Tab')) {
+      if (e.key === 'Tab') e.preventDefault();
+      cycleIcForm();
     } else if ((tool === 'road' || tool === 'rail') && (lk === 'q' || lk === 'c' || e.key === 'Tab')) {
       if (e.key === 'Tab') e.preventDefault();
       opt.curve = opt.curve === 'smooth' ? 'straight' : 'smooth';

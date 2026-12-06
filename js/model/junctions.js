@@ -187,9 +187,15 @@ function legsOk(form, legs) {
 }
 
 // その地点で選べる形式
+// ランプを実際に組んだ IC（自動設計の IC など）。形式は実際のランプの形で決まるので選択しない
+export function isBuiltIC(graph, node) {
+  return node?.kind === 'ic' && graph.edgesOf(node.id).some((e) => INFRA_EDGES[e.kind]?.ramp);
+}
+
 export function formsFor(graph, node) {
   const t = junctionType(graph, node);
   if (t === T_MERGE) return ['merge'];
+  if (t === T_IC && isBuiltIC(graph, node)) return [];
   if (t !== T_INT && t !== T_JCT && t !== T_IC) return [];
   const legs = t === T_IC ? 0 : junctionGeometry(graph, node).legs;
   return JUNCTION_FORM_IDS.filter((id) => {
@@ -235,8 +241,13 @@ const curve = ([b, s], c) => b + s * c * c;
 export function junctionEdgeDelayMin(graph, node, edge) {
   const t = junctionType(graph, node);
   if (t === 'none') return 0;
-  const form = JUNCTION_FORMS[formOf(graph, node)];
   const c = Math.min(2.5, Math.max(0, node.congestion || 0));
+  // 実際のランプを組んだ IC：ランプ側は料金所、一般道側は軽い信号待ち
+  if (t === T_IC && isBuiltIC(graph, node)) {
+    const isRamp = edge ? !!INFRA_EDGES[edge.kind]?.ramp : true;
+    return isRamp ? 0.35 + 0.6 * c * c : 0.15 + 0.6 * c * c;
+  }
+  const form = JUNCTION_FORMS[formOf(graph, node)];
   const role = edge ? (junctionGeometry(graph, node).roles.get(edge.id) || 'branch') : 'branch';
   const share = rampShare(form, role);
   const toll = t === T_IC && form.id === 'trumpet' ? 0.25 : 0; // 料金所
@@ -289,6 +300,13 @@ export function updateJunctionLoads(graph) {
       const f = flowOf(a.edge);
       total += f;
       load += f * rampShare(form, geo.roles.get(a.edge.id));
+    }
+    if (t === T_IC && isBuiltIC(graph, n)) {
+      let rl = 0;
+      for (const a of geo.arms) if (INFRA_EDGES[a.edge.kind]?.ramp) rl += flowOf(a.edge);
+      n.rampLoad = Math.round(rl);
+      n.congestion = n.capacity > 0 ? Math.min(3, Math.max(n.ridership || 0, n.rampLoad) / n.capacity) : 0;
+      continue;
     }
     if (t === T_IC) {
       // IC：一般道側（直結・ランプ）の乗り降り。本線の前後の交通量の差でも推定
@@ -481,7 +499,7 @@ export function junctionFeatures(graph) {
     const t = junctionType(graph, n);
     if (t === 'none') continue;
     const ctl = formOf(graph, n);
-    const badge = ctl !== 'signal' && ctl !== 'merge';
+    const badge = ctl !== 'signal' && ctl !== 'merge' && !(t === T_IC && isBuiltIC(graph, n));
     points.push({ type: 'Feature', properties: { id: n.id, jt: t, ctl, name: n.name || '', badge, icon: badge ? `jf-${t}-${ctl}` : '' }, geometry: { type: 'Point', coordinates: n.ll } });
   }
   return {
@@ -497,7 +515,8 @@ export function rampLinks(graph, maxKm = 0.8) {
   if (hit && hit.ver === graph._version) return hit.out;
   const out = [];
   rampCache.set(graph, { ver: graph._version, out });
-  const ics = [...graph.nodes.values()].filter((n) => n.kind === 'ic');
+  // 一般道やランプが直接つながっている IC は対象外
+  const ics = [...graph.nodes.values()].filter((n) => n.kind === 'ic' && !graph.edgesOf(n.id).some((e) => INFRA_EDGES[e.kind]?.directAccess || INFRA_EDGES[e.kind]?.ramp));
   if (!ics.length) return out;
   const roadNodes = [];
   for (const n of graph.nodes.values()) {

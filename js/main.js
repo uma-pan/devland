@@ -698,6 +698,10 @@ function initBottomDock() {
     if (card) tools.setOption(card.dataset.dockOpt, card.dataset.dockVal);
   });
 
+  $('ddSummary')?.addEventListener('click', (e) => {
+    const b = e.target.closest('button[data-ic-form]');
+    if (b) tools.setOption('icForm', b.dataset.icForm);
+  });
   $('ddClose')?.addEventListener('click', () => tools.setTool('view'));
   $('dUndoBtn')?.addEventListener('click', () => tools.undo());
   $('dRedoBtn')?.addEventListener('click', () => tools.redo());
@@ -795,6 +799,11 @@ function dockSummaryHTML(tool, opt) {
   if (tool === 'facility' || tool === 'hub') {
     const def = INFRA_NODES[opt[tool]];
     if (!def) return '';
+    if (tool === 'facility' && opt.facility === 'ic') {
+      const forms = [['auto', '✨ 自動'], ['trumpet', '🎺 トランペット'], ['diamond', '🔷 ダイヤモンド']]
+        .map(([id, nm]) => `<button type="button" class="ic-form-btn${opt.icForm === id ? ' on' : ''}" data-ic-form="${id}">${nm}</button>`).join('');
+      return `<b>🔁 IC（ランプを自動で組む）</b>①高速道路の上をクリック → ②つなぎたい一般道をクリック。一般道が高速をまたいでいればダイヤモンド型、離れていればトランペット型（料金所・取付道路つき）になります。<span class="ic-forms">${forms}</span>`;
+    }
     return `<b>${def.icon || ''} ${def.name}</b>建設 ${yen(def.cost)}・年維持 ${yen(def.upkeep)}・処理容量 ${fmtCap(def.capacity)} — ${def.desc || ''}`;
   }
   if (tool === 'zone') {

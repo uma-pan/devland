@@ -1053,3 +1053,7 @@ body.has-plans .tutorial { top: calc(var(--top) + 64px); }
 .dg-box { margin-top: 6px; padding: 6px 8px; border: 1px solid #e5e7eb; border-radius: 8px; background: #fff; overflow-x: auto; }
 .diagram-svg { display: block; }
 .mini-btn.on { background: #eef2ff; border-color: #6366f1; color: #3730a3; }
+
+.ic-forms { display: inline-flex; gap: 4px; margin-left: 8px; vertical-align: middle; }
+.ic-form-btn { font: inherit; font-size: 11px; padding: 2px 8px; border: 1px solid #d6d3d1; border-radius: 999px; background: #fff; cursor: pointer; }
+.ic-form-btn.on { border-color: #ea580c; background: #fff7ed; color: #9a3412; font-weight: 600; }

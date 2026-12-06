@@ -10,7 +10,7 @@ import { isRevenueEdgeKind, findLineOfEdge } from '../sim/finance.js';
 import { maxTphForTracks } from '../config/transit.js';
 import { analyzeProfile, profileSVG } from '../model/profile.js';
 import { STATION_LEVELS } from '../sim/stationInfo.js';
-import { JUNCTION_FORMS, junctionType, formOf, formsFor, formCost, formUpkeep, formCapMult, junctionDelayMin, junctionDelayBreakdown, rampLinks } from '../model/junctions.js';
+import { JUNCTION_FORMS, junctionType, formOf, formsFor, formCost, formUpkeep, formCapMult, junctionDelayMin, junctionDelayBreakdown, junctionEdgeDelayMin, isBuiltIC, rampLinks } from '../model/junctions.js';
 
 // 一方通行の切り替え・向きの反転（ランプは既定で一方通行）
 function renderOneway(g, e) {
@@ -48,6 +48,12 @@ function renderJunctionForms(g, n, formatYen) {
 
 // 主道路の素通り／平面部・ランプの遅れ（表示）
 function delayRows(g, n) {
+  if (isBuiltIC(g, n)) {
+    const es = g.edgesOf(n.id);
+    const rampE = es.find((e) => INFRA_EDGES[e.kind]?.ramp);
+    const roadE = es.find((e) => INFRA_EDGES[e.kind]?.directAccess);
+    return `${rampE ? `<dt>料金所（ランプ側）</dt><dd>${junctionEdgeDelayMin(g, n, rampE).toFixed(1)}分/台</dd>` : ''}${roadE ? `<dt>一般道側</dt><dd>${junctionEdgeDelayMin(g, n, roadE).toFixed(1)}分/台</dd>` : ''}`;
+  }
   const f = JUNCTION_FORMS[formOf(g, n)];
   const d = junctionDelayBreakdown(g, n);
   const avg = junctionDelayMin(g, n);
@@ -382,7 +388,7 @@ export function renderInspector({ el, game, selected, formatYen, formatPeople, o
     el.innerHTML = `${renderEditableHeader(n.name || def.name, 'node', n.id)}<dl>
       ${svc.rows}
       <dt>所在地</dt><dd>${esc(admin.fullLabel)}</dd>
-      <dt>種別</dt><dd>${n.fixed ? '初期ゲートウェイ' : esc(def.name)}${n.kind === 'ic' ? `（${JUNCTION_FORMS[formOf(g, n)].name}）` : ''}</dd>
+      <dt>種別</dt><dd>${n.fixed ? '初期ゲートウェイ' : esc(def.name)}${n.kind === 'ic' ? (isBuiltIC(g, n) ? '（ランプ式）' : `（${JUNCTION_FORMS[formOf(g, n)].name}）`) : ''}</dd>
       <dt>1日利用・取扱量</dt><dd>${formatPeople(n.ridership || 0)}/日${n.kind === 'ic' && n.rampLoad > (n.ridership || 0) * 1.05 ? `（ランプ ${formatPeople(n.rampLoad).replace(/人$/, '台')}）` : ''}</dd>
       <dt>処理容量</dt><dd>${formatPeople(n.capacity)}/日</dd>
       <dt>混雑率</dt><dd class="${congPct >= 90 ? 'minus' : ''}">${congPct}%</dd>
