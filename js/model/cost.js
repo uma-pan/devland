@@ -63,7 +63,8 @@ export function evaluateInfraEdge(path, kind, tracks = null, maxSpeedKmh = null,
 
   // セグメント別の局所曲線半径による速度制限＋連続カーブ（屈曲度）・急勾配による減速
   const curveFactor = def.curveFactor || 1.0;
-  const lateralA = (def.mode === 'rail' ? 0.72 : 0.95) * curveFactor;
+  // 道路は道路構造令並み（80km/h で半径280m・片勾配込みの横加速度 約1.7m/s²）
+  const lateralA = (def.mode === 'rail' ? 0.72 : 1.7) * curveFactor;
   let segTimeHr = 0;
   for (let i = 0; i < curv.segments.length; i++) {
     const seg = curv.segments[i];
@@ -74,8 +75,10 @@ export function evaluateInfraEdge(path, kind, tracks = null, maxSpeedKmh = null,
     segTimeHr += seg.lenKm / vLocal;
   }
   const integratedSpeed = segTimeHr > 0 ? lengthKm / segTimeHr : targetSpeedKmh;
-  const sinuosityCoeff = (def.mode === 'rail' ? 0.22 : 0.28) / curveFactor;
-  const sinuosityScale = 1 / (1 + curv.sinuosityRadPerKm * sinuosityCoeff);
+  // 連続カーブ（蛇行）の減速。道路は1つのカーブの減速を半径で見ているので、くねくね続く区間だけに効かせる
+  const sinuosityCoeff = (def.mode === 'rail' ? 0.22 : 0.15) / curveFactor;
+  const sinuosityExcess = def.mode === 'rail' ? curv.sinuosityRadPerKm : Math.max(0, curv.sinuosityRadPerKm - 2.0);
+  const sinuosityScale = 1 / (1 + sinuosityExcess * sinuosityCoeff);
   const gradeScale = 1 / (1 + Math.max(0, avgSlope - 0.02) * (def.mode === 'rail' ? 6.0 : 3.5));
   const rawSpeed = Math.max(18, Math.min(targetSpeedKmh, integratedSpeed * sinuosityScale * gradeScale));
   const designSpeedKmh = Math.abs(targetSpeedKmh - rawSpeed) < 1e-6 ? targetSpeedKmh : rawSpeed;

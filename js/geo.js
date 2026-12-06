@@ -89,11 +89,31 @@ function circumR(a, b, c) {
 }
 
 // 路線の各セグメント局所曲線半径と屈曲度（単位距離あたりの累積転向角 rad/km）を解析する
+// 頂点を最小間隔 minKm 以上に間引く（始点・終点は残す）。保存時の座標丸め（約1m）や
+// なぞり線の細かいガタつきを、急カーブ・蛇行と取り違えないようにする
+function thinXY(P, minKm) {
+  if (P.length <= 2) return P;
+  const out = [P[0]];
+  for (let i = 1; i < P.length - 1; i++) {
+    const q = out[out.length - 1];
+    if (Math.hypot(P[i][0] - q[0], P[i][1] - q[1]) >= minKm) out.push(P[i]);
+  }
+  const end = P[P.length - 1];
+  const q = out[out.length - 1];
+  if (out.length > 1 && Math.hypot(end[0] - q[0], end[1] - q[1]) < minKm * 0.5) out[out.length - 1] = end;
+  else out.push(end);
+  return out;
+}
+const lenXY = (P) => { let s = 0; for (let i = 1; i < P.length; i++) s += Math.hypot(P[i][0] - P[i - 1][0], P[i][1] - P[i - 1][1]); return s; };
+
 export function analyzePathCurvature(path) {
   if (!path || path.length < 2) {
     return { totalLenKm: 0, minRadiusKm: Infinity, totalTurnRad: 0, sinuosityRadPerKm: 0, segments: [] };
   }
-  const P = path.map(toXY);
+  const P0 = path.map(toXY);
+  const trueLenKm = lenXY(P0);
+  // 曲線半径は 40m 以上離れた頂点で測る（それより細かい折れは誤差として無視）
+  const P = thinXY(P0, 0.04);
   const n = P.length;
   const segLens = new Float64Array(n - 1);
   let totalLenKm = 0;
@@ -104,11 +124,11 @@ export function analyzePathCurvature(path) {
   }
   if (n === 2 || totalLenKm < 1e-6) {
     return {
-      totalLenKm,
+      totalLenKm: trueLenKm,
       minRadiusKm: Infinity,
       totalTurnRad: 0,
       sinuosityRadPerKm: 0,
-      segments: totalLenKm > 0 ? [{ lenKm: totalLenKm, radiusKm: Infinity }] : [],
+      segments: trueLenKm > 0 ? [{ lenKm: trueLenKm, radiusKm: Infinity }] : [],
     };
   }
 
@@ -148,19 +168,32 @@ export function analyzePathCurvature(path) {
     if (r < minR) minR = r;
   }
 
+  // 間引いたぶん短くなった長さを実際の長さに合わせる
+  const lenScale = totalLenKm > 0 ? trueLenKm / totalLenKm : 1;
   const segments = [];
   for (let i = 0; i < n - 1; i++) {
     const l = segLens[i];
     if (l < 1e-6) continue;
     const r = Math.min(vertexR[i], vertexR[i + 1]);
-    segments.push({ lenKm: l, radiusKm: r });
+    segments.push({ lenKm: l * lenScale, radiusKm: r });
+  }
+
+  // 蛇行の度合い（累積転向角）は 100m 間隔で測る（細かい揺れを足し込まない）
+  const Q = thinXY(P0, 0.1);
+  let turn = 0;
+  for (let i = 1; i < Q.length - 1; i++) {
+    const a = [Q[i][0] - Q[i - 1][0], Q[i][1] - Q[i - 1][1]], b = [Q[i + 1][0] - Q[i][0], Q[i + 1][1] - Q[i][1]];
+    const la = Math.hypot(a[0], a[1]), lb = Math.hypot(b[0], b[1]);
+    if (la < 1e-5 || lb < 1e-5) continue;
+    const th = Math.acos(Math.max(-1, Math.min(1, (a[0] * b[0] + a[1] * b[1]) / (la * lb))));
+    if (th > 0.01) turn += th;
   }
 
   return {
-    totalLenKm,
+    totalLenKm: trueLenKm,
     minRadiusKm: minR,
-    totalTurnRad,
-    sinuosityRadPerKm: totalLenKm > 0 ? totalTurnRad / totalLenKm : 0,
+    totalTurnRad: turn,
+    sinuosityRadPerKm: trueLenKm > 0 ? turn / trueLenKm : 0,
     segments,
   };
 }
