@@ -15,7 +15,7 @@ export function createLineEditor({ getGame, transitLayer, log, formatYen, format
   const graph = () => getGame()?.world?.graph;
 
   function fresh() {
-    return { editId: null, name: '', color: transit()?.nextColor() || LINE_COLORS[0], stops: [], tph: DEFAULT_TPH, fare: 1.0, consist: 1 };
+    return { editId: null, name: '', color: transit()?.nextColor() || LINE_COLORS[0], stops: [], tph: DEFAULT_TPH, fare: 1.0, consist: 1, express: false };
   }
   function ensure() {
     if (!draft) draft = fresh();
@@ -27,6 +27,23 @@ export function createLineEditor({ getGame, transitLayer, log, formatYen, format
     if (game) transitLayer.setDraft(game.world, draft);
   }
 
+  // 経路上（停車駅の間）にある駅なら、その位置に停車駅として挿入する
+  function insertOnRoute(d, nodeId) {
+    const g = graph();
+    const r = computeLineRoute(g, { stops: d.stops, express: true });
+    if (!r.valid) return false;
+    const idx = r.nodeIds.indexOf(nodeId);
+    if (idx < 0) return false;
+    let pos = d.stops.length;
+    for (let i = 0; i < d.stops.length; i++) {
+      if (r.nodeIds.indexOf(d.stops[i]) > idx) { pos = i; break; }
+    }
+    if (pos === d.stops.length) return false;
+    d.stops.splice(pos, 0, nodeId);
+    if (!d.express) log('各駅停車は経路上の駅すべてに停車します（快速にすると停車駅を選べます）');
+    return true;
+  }
+
   function pick(nodeId) {
     const g = graph();
     if (!g) return;
@@ -35,8 +52,10 @@ export function createLineEditor({ getGame, transitLayer, log, formatYen, format
     if (last === nodeId) {
       d.stops.pop();
     } else if (d.stops.includes(nodeId)) {
-      log('その駅はすでに停車駅に入っています（最後の駅をもう一度クリックで取り消し）');
-      return;
+      // 途中の停車駅をクリック → 停車駅から外す（快速なら通過駅になる）
+      d.stops.splice(d.stops.indexOf(nodeId), 1);
+    } else if (d.stops.length >= 2 && insertOnRoute(d, nodeId)) {
+      // 経路の途中にある駅 → 正しい位置に停車駅として挿入
     } else {
       if (last && !railRoute(g, last, nodeId)) {
         log(`${g.getNode(last)?.name || '直前の駅'}から${g.getNode(nodeId)?.name || 'この駅'}へは線路がつながっていません`);
@@ -50,7 +69,7 @@ export function createLineEditor({ getGame, transitLayer, log, formatYen, format
   function preview() {
     const g = graph();
     if (!g || !draft || draft.stops.length < 2) return null;
-    const route = computeLineRoute(g, { stops: draft.stops });
+    const route = computeLineRoute(g, { stops: draft.stops, express: !!draft.express });
     if (!route.valid) return { route };
     const trainKind = lineTrainKind(g, route);
     const cost = lineTrainCost({ valid: true, trainKind, tph: draft.tph, route, consist: draft.consist || 1 });
@@ -65,7 +84,7 @@ export function createLineEditor({ getGame, transitLayer, log, formatYen, format
     if (draft.stops.length < 2) { log('停車駅を2つ以上選んでください'); return; }
     const p = preview();
     if (!p?.route?.valid) { log('停車駅の間で線路がつながっていません'); return; }
-    const spec = { name: draft.name.trim(), color: draft.color, stops: draft.stops, tph: draft.tph, fare: draft.fare, consist: draft.consist || 1 };
+    const spec = { name: draft.name.trim(), color: draft.color, stops: draft.stops, tph: draft.tph, fare: draft.fare, consist: draft.consist || 1, express: !!draft.express };
     let line;
     if (draft.editId && t.get(draft.editId)) {
       if (!spec.name) delete spec.name;
@@ -77,6 +96,7 @@ export function createLineEditor({ getGame, transitLayer, log, formatYen, format
         const trim = (s) => String(s || '').replace(/駅$/, '');
         spec.name = `${trim(g.getNode(draft.stops[0])?.name)}〜${trim(g.getNode(draft.stops[draft.stops.length - 1])?.name)}線`;
       }
+      if (spec.express && !/快速/.test(spec.name)) spec.name = `快速 ${spec.name}`;
       line = t.add(spec);
       log(`🚃 新系統「${line.name}」が運行を開始しました（${line.tph}本/時）`);
     }
@@ -88,7 +108,7 @@ export function createLineEditor({ getGame, transitLayer, log, formatYen, format
   function edit(id) {
     const l = transit()?.get(id);
     if (!l) return;
-    draft = { editId: l.id, name: l.name, color: l.color, stops: [...l.stops], tph: l.tph, fare: l.fare, consist: l.consist || 1 };
+    draft = { editId: l.id, name: l.name, color: l.color, stops: [...l.stops], tph: l.tph, fare: l.fare, consist: l.consist || 1, express: !!l.express };
     redraw();
   }
 
@@ -119,6 +139,7 @@ export function createLineEditor({ getGame, transitLayer, log, formatYen, format
     else if (act === 'tph') d.tph = Number(b.dataset.v);
     else if (act === 'fare') d.fare = Number(b.dataset.v);
     else if (act === 'consist') d.consist = Number(b.dataset.v);
+    else if (act === 'express') d.express = b.dataset.v === '1';
     else if (act === 'undo') d.stops.pop();
     else if (act === 'reverse') d.stops.reverse();
     else if (act === 'clear') draft = null;
@@ -143,8 +164,34 @@ export function createLineEditor({ getGame, transitLayer, log, formatYen, format
 
   function summaryHTML() {
     const d = draft;
-    if (d?.editId) return `<b>🚃 系統の編集：${esc(d.name)}</b>駅をクリックで停車駅を追加（最後の駅を再クリックで取り消し）。経路上の駅はすべて停車します。`;
-    return '<b>🚃 運行系統</b>駅を順にクリックして系統を作ります。系統が走っていない線路には列車が来ません。本数を増やすと待ち時間が減り輸送力が上がりますが、車両費がかさみます。';
+    if (d?.editId) return `<b>🚃 系統の編集：${esc(d.name)}</b>駅をクリックで停車駅を追加（停車駅を再クリックで外す）。${d.express ? '快速は選んだ駅だけに停車し、ほかは通過します。' : '経路上の駅はすべて停車します。'}`;
+    return '<b>🚃 運行系統</b>駅を順にクリックして系統を作ります。系統が走っていない線路には列車が来ません。本数を増やすと待ち時間が減り輸送力が上がりますが、車両費がかさみます。「快速」にすると選んだ駅だけに止まって速くなります。';
+  }
+
+  // 区間ごとの混雑（断面輸送量 ÷ 輸送力）を停車駅間の帯で表示
+  function sectionLoadHTML(d) {
+    const g = graph();
+    const l = d?.editId ? transit()?.get(d.editId) : null;
+    const r = l?.route;
+    if (!g || !r?.valid || r.stations.length < 2) return '';
+    const stopSet = new Set(r.stations);
+    const secs = [];
+    let from = r.nodeIds[0], maxC = 0, flow = 0;
+    for (let i = 0; i < r.edgeIds.length; i++) {
+      const e = g.getEdge(r.edgeIds[i]);
+      if (e) { maxC = Math.max(maxC, e.congestion || 0); flow = Math.max(flow, e.flowPassenger || 0); }
+      const to = r.nodeIds[i + 1];
+      if (stopSet.has(to) || i === r.edgeIds.length - 1) {
+        secs.push({ a: g.getNode(from)?.name || '?', b: g.getNode(to)?.name || '?', c: maxC, flow });
+        from = to; maxC = 0; flow = 0;
+      }
+    }
+    if (!secs.some((s) => s.flow > 0)) return '';
+    const col = (c) => (c >= 1 ? '#dc2626' : c >= 0.8 ? '#f59e0b' : '#16a34a');
+    const trim = (s) => String(s).replace(/駅$/, '');
+    const rows = secs.slice(0, 14).map((s) => `<div class="sl-row" title="${esc(s.a)}→${esc(s.b)}：断面 ${formatPeople(s.flow)}/日・混雑${Math.round(s.c * 100)}%">
+      <span class="sl-name">${esc(trim(s.a))}→${esc(trim(s.b))}</span><span class="sl-bar"><i style="width:${Math.min(100, s.c * 80)}%;background:${col(s.c)}"></i></span><b style="color:${col(s.c)}">${Math.round(s.c * 100)}%</b></div>`).join('');
+    return `<div class="sl-box"><div class="dd-lbl">区間ごとの混雑（断面輸送量 ÷ 輸送力）</div>${rows}${secs.length > 14 ? `<small class="muted">ほか${secs.length - 14}区間</small>` : ''}</div>`;
   }
 
   function cardsHTML() {
@@ -159,7 +206,9 @@ export function createLineEditor({ getGame, transitLayer, log, formatYen, format
     let info = '';
     if (p?.route?.valid) {
       const spec = TRAIN_SPECS[p.trainKind] || TRAIN_SPECS.rail;
-      info = `<div class="ln-info">${p.route.lengthKm.toFixed(1)}km・所要${Math.round(p.route.timeMin)}分・${p.route.stations.length}駅停車・待ち平均${(30 / d.tph).toFixed(1)}分<br>
+      const sched = p.route.timeMin > 0 ? Math.round(p.route.lengthKm / (p.route.timeMin / 60)) : 0;
+      const passN = p.route.passed?.length || 0;
+      info = `<div class="ln-info">${p.route.lengthKm.toFixed(1)}km・所要${Math.round(p.route.timeMin)}分（表定${sched}km/h）・${p.route.stations.length}駅停車${passN ? `・<b>${passN}駅通過</b>` : ''}・待ち平均${(30 / d.tph).toFixed(1)}分<br>
         車両 ${p.trains}編成（定員${Math.round(spec.capacity * (d.consist || 1))}人）・輸送力 ${formatPeople(p.capacity)}/日・車両運行費 <b>${formatYen(p.cost)}/年</b></div>`;
     } else if (p?.route) {
       info = '<div class="ln-info neg">停車駅の間で線路がつながっていません</div>';
@@ -174,7 +223,8 @@ export function createLineEditor({ getGame, transitLayer, log, formatYen, format
       <div class="ln-row"><span class="dd-lbl">本数/時</span><div class="seg">${tphBtns}</div></div>
       <div class="ln-row"><span class="dd-lbl">運賃</span><div class="seg">${fareBtns}</div></div>
       <div class="ln-row"><span class="dd-lbl">編成</span><div class="seg">${consistBtns}</div></div>
-      ${info}
+      <div class="ln-row"><span class="dd-lbl">停車</span><div class="seg"><button type="button" data-line-act="express" data-v="0" class="${d.express ? '' : 'on'}" title="経路上の駅すべてに停車">各駅停車</button><button type="button" data-line-act="express" data-v="1" class="${d.express ? 'on' : ''}" title="クリックした駅だけに停車して所要時間を短縮">快速（選んだ駅のみ）</button></div></div>
+      ${info}${sectionLoadHTML(d)}
       <div class="ln-row ln-actions">
         <button type="button" class="mini-btn" data-line-act="undo"${d.stops.length ? '' : ' disabled'}>↶ 1駅戻す</button>
         <button type="button" class="mini-btn" data-line-act="reverse"${d.stops.length > 1 ? '' : ' disabled'}>⇄ 反転</button>

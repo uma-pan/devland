@@ -7,6 +7,8 @@ import { runDijkstra } from '../sim/network.js';
 const isStationKind = (k) => k === 'station' || k === 'shinkansen_station';
 // 日あたり実効輸送力 = 本数 × 定員 × 運転時間 × 2方向 × ピーク集中係数
 const PEAK_FACTOR = 0.35;
+// 1駅停車あたりの停車時間＋加減速ロス（分）
+export const STOP_MIN = 0.6;
 
 export class TransitLines {
   constructor() {
@@ -24,9 +26,9 @@ export class TransitLines {
     return LINE_COLORS.find((c) => !used.has(c)) || LINE_COLORS[this.lines.length % LINE_COLORS.length];
   }
 
-  add({ name = '', color = null, stops = [], tph = DEFAULT_TPH, fare = 1.0, consist = 1 } = {}) {
+  add({ name = '', color = null, stops = [], tph = DEFAULT_TPH, fare = 1.0, consist = 1, express = false } = {}) {
     const id = `L${this.nextNum++}`;
-    const line = { id, name: name || `${id.slice(1)}号線`, color: color || this.nextColor(), stops: [...stops], tph, fare, consist };
+    const line = { id, name: name || `${id.slice(1)}号線`, color: color || this.nextColor(), stops: [...stops], tph, fare, consist, express: !!express };
     this.lines.push(line);
     this.version++;
     return line;
@@ -35,7 +37,7 @@ export class TransitLines {
   update(id, patch) {
     const l = this.get(id);
     if (!l) return null;
-    for (const k of ['name', 'color', 'stops', 'tph', 'fare', 'consist']) {
+    for (const k of ['name', 'color', 'stops', 'tph', 'fare', 'consist', 'express']) {
       if (patch[k] !== undefined) l[k] = k === 'stops' ? [...patch[k]] : patch[k];
     }
     this.version++;
@@ -53,7 +55,7 @@ export class TransitLines {
   serialize() {
     return {
       nextNum: this.nextNum,
-      lines: this.lines.map(({ id, name, color, stops, tph, fare, consist }) => ({ id, name, color, stops: [...stops], tph, fare, consist })),
+      lines: this.lines.map(({ id, name, color, stops, tph, fare, consist, express }) => ({ id, name, color, stops: [...stops], tph, fare, consist, express: express ? true : undefined })),
     };
   }
 
@@ -70,6 +72,7 @@ export class TransitLines {
         tph: Number(l.tph) > 0 ? Number(l.tph) : DEFAULT_TPH,
         fare: Number(l.fare) > 0 ? Number(l.fare) : 1.0,
         consist: Number(l.consist) > 0 ? Number(l.consist) : 1,
+        express: !!l.express,
       });
     }
     this.version++;
@@ -132,9 +135,12 @@ export function computeLineRoute(graph, line) {
     lengthKm += seg.lengthKm;
     timeMin += seg.timeMin;
   }
-  // 経路上の駅はすべて停車（各駅停車）
-  const stations = nodeIds.filter((id) => isStationKind(graph.getNode(id)?.kind));
-  return { valid: true, stops, edgeIds, nodeIds, stations, lengthKm, timeMin: timeMin + stations.length * 0.5 };
+  // 各駅停車は経路上の駅すべてに停車。快速は選んだ停車駅のみ停車し、ほかは通過する
+  const onRoute = nodeIds.filter((id) => isStationKind(graph.getNode(id)?.kind));
+  const stopSet = new Set(stops);
+  const stations = line.express ? onRoute.filter((id) => stopSet.has(id)) : onRoute;
+  const passed = line.express ? onRoute.filter((id) => !stopSet.has(id)) : [];
+  return { valid: true, stops, edgeIds, nodeIds, stations, passed, lengthKm, timeMin: timeMin + stations.length * STOP_MIN };
 }
 
 // 系統の主たる車両種別（経路上で最も長い鉄道種別）
@@ -170,6 +176,7 @@ export function applyTransitService(world, { fareScale = 1 } = {}) {
   for (const n of graph.nodes.values()) {
     if (n.mode !== 'rail') continue;
     n.serviceTph = 0;
+    n.throughTph = 0;
     n.lineIds = [];
     n.fareMult = 1;
     n._fareW = 0;
@@ -192,6 +199,10 @@ export function applyTransitService(world, { fareScale = 1 } = {}) {
       if (e.serviceTph > maxTphForTracks(e.tracks || 2)) overTph = true;
     }
     line.overTph = overTph;
+    for (const nid of route.stations.concat(route.passed || [])) {
+      const n = graph.getNode(nid);
+      if (n) n.throughTph = (n.throughTph || 0) + line.tph;
+    }
     for (const nid of route.stations) {
       const n = graph.getNode(nid);
       if (!n) continue;
@@ -264,6 +275,21 @@ export function autoGenerateLines(world, { maxLines = 24 } = {}) {
 export function serveNewStation(world, nodeId) {
   const { graph } = world;
   if (servedStations(world).has(nodeId)) return { action: 'served' };
+  // 快速の通過駅になる場合：その快速の停車駅に加える
+  for (const line of world.transit.all()) {
+    if (!line.express) continue;
+    const r = computeLineRoute(graph, line);
+    if (!r.valid || !r.passed.includes(nodeId)) continue;
+    const idx = r.nodeIds.indexOf(nodeId);
+    const stops = [...line.stops];
+    let pos = stops.length;
+    for (let i = 0; i < stops.length; i++) {
+      if (r.nodeIds.indexOf(stops[i]) > idx) { pos = i; break; }
+    }
+    stops.splice(pos, 0, nodeId);
+    world.transit.update(line.id, { stops });
+    return { action: 'stopAdded', line };
+  }
   let best = null;
   for (const line of world.transit.all()) {
     for (const end of [0, line.stops.length - 1]) {

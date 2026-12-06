@@ -228,3 +228,27 @@ test('consist scales capacity and cost; policies have effects and costs', async 
   const rep = buildYearReport(game);
   assert.ok(rep && rep.grade && rep.hints.length >= 1);
 });
+
+test('express skips stations, is faster, and a new station on its route becomes a stop', () => {
+  const { game, g, s, m, n } = railTown();
+  const local = game.world.transit.add({ stops: [s.id, n.id], tph: 6 });
+  applyTransitService(game.world);
+  const tLocal = computeNetworkState(g).travelTime('rail', s.id, n.id);
+  game.world.transit.update(local.id, { express: true });
+  applyTransitService(game.world);
+  const r = local.route;
+  assert.deepEqual(r.stations, [s.id, n.id]);
+  assert.deepEqual(r.passed, [m.id]);
+  assert.equal(g.getNode(m.id).serviceTph, 0, 'passed station has no stopping trains');
+  assert.equal(g.getNode(m.id).throughTph, 6);
+  const tExp = computeNetworkState(g).travelTime('rail', s.id, n.id);
+  assert.ok(tExp < tLocal, `${tExp} < ${tLocal}`);
+  // 保存・読込で快速設定が残る
+  const back = deserializeGame(serializeGame(game));
+  assert.equal(back.world.transit.get(local.id).express, true);
+  // 通過駅に新駅 → 快速の停車駅に追加
+  const x = g.placeFacilityOnEdge(off(0.4, 9.4), 'station', { snapKm: 0.6, name: '新駅' }).node;
+  const res = serveNewStation(game.world, x.id);
+  assert.equal(res.action, 'stopAdded');
+  assert.deepEqual(game.world.transit.get(local.id).stops, [s.id, x.id, n.id]);
+});

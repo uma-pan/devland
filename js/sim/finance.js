@@ -168,6 +168,8 @@ function computeTransitLineFinance(graph, transit) {
       tph: line.tph,
       fare: line.fare,
       consist: line.consist || 1,
+      express: !!line.express,
+      passed: line.valid ? (line.route.passed?.length || 0) : 0,
       valid: line.valid,
       edgeIds: line.valid ? [...line.route.edgeIds] : [],
       stations: line.valid ? line.route.stations.length : 0,

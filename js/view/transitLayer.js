@@ -46,7 +46,7 @@ export function createTransitLayer(map) {
       type: 'circle',
       source: 'line-draft-stops',
       paint: {
-        'circle-radius': ['interpolate', ['linear'], ['zoom'], 7, 5, 14, 11],
+        'circle-radius': ['interpolate', ['linear'], ['zoom'], 7, ['case', ['boolean', ['get', 'pass'], false], 2.5, 5], 14, ['case', ['boolean', ['get', 'pass'], false], 5, 11]],
         'circle-color': '#ffffff',
         'circle-stroke-color': ['get', 'color'],
         'circle-stroke-width': ['case', ['get', 'end'], 4, 2.5],
@@ -98,7 +98,7 @@ export function createTransitLayer(map) {
     }
     const { graph } = world;
     const color = draft.color || '#2563eb';
-    const route = draft.stops.length >= 2 ? computeLineRoute(graph, { stops: draft.stops }) : null;
+    const route = draft.stops.length >= 2 ? computeLineRoute(graph, { stops: draft.stops, express: !!draft.express }) : null;
     const lines = [];
     if (route?.valid) {
       for (const id of route.edgeIds) {
@@ -111,6 +111,11 @@ export function createTransitLayer(map) {
       if (!n) return null;
       return { type: 'Feature', properties: { color, end: i === 0 || i === draft.stops.length - 1 }, geometry: { type: 'Point', coordinates: n.ll } };
     }).filter(Boolean);
+    // 快速の通過駅は小さな灰色の点
+    for (const id of route?.passed || []) {
+      const n = graph.getNode(id);
+      if (n) stops.push({ type: 'Feature', properties: { color: '#94a3b8', end: false, pass: true }, geometry: { type: 'Point', coordinates: n.ll } });
+    }
     map.getSource('line-draft')?.setData(fc(lines));
     map.getSource('line-draft-stops')?.setData(fc(stops));
     return route;

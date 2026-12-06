@@ -568,7 +568,7 @@ const HINTS = {
   hub: '海岸沿いに港湾、平坦な陸地に空港を配置します。',
   zone: 'ドラッグで日本式用途地域を指定します（WASD / 中ボタンドラッグ / 2本指で移動）。',
   building: 'マップ下部の建物カタログから選び、平坦な陸地をクリックして建設します（Escで閉じる）。',
-  remove: '路線・駅・IC・港湾・空港・特別建物をタップ/クリックして撤去します。初期ゲートウェイは撤去できません。',
+  remove: '路線・駅・IC・港湾・空港・特別建物をタップ/クリックして撤去します（路線・施設は建設費の2割が売却益として戻ります）。初期ゲートウェイは撤去できません。',
 };
 
 const tools = createToolController({
@@ -613,7 +613,8 @@ const tools = createToolController({
       const res = serveNewStation(game.world, node.id);
       if (res.action === 'extended') log(`🚃 ${res.line.name}を${node.name}まで延伸しました`);
       else if (res.action === 'created') log(`🚃 新系統「${res.line.name}」を設定しました（系統ツール 8 で編集）`);
-      if (res.action === 'extended' || res.action === 'created') onTransitChanged({});
+      else if (res.action === 'stopAdded') log(`🚃 快速「${res.line.name}」が${node.name}に停車するようにしました`);
+      if (res.action === 'extended' || res.action === 'created' || res.action === 'stopAdded') onTransitChanged({});
     }
     const big = node.kind === 'shinkansen_station' || node.kind === 'airport' || node.kind === 'port';
     const kicker = node.kind === 'airport' ? '開港' : node.kind === 'port' ? '開港' : node.kind === 'ic' ? '供用開始' : '開業';

@@ -15,6 +15,8 @@ import { analyzeProfile, profileSVG } from '../model/profile.js';
 const EMPTY = { type: 'FeatureCollection', features: [] };
 const fc = (features) => ({ type: 'FeatureCollection', features });
 const BRUSH_KM = { s: 0.25, m: 0.6, l: 1.2 };
+// 撤去時に戻ってくる建設費の割合（用地・資材の売却）
+const SALVAGE_RATE = 0.2;
 
 function brushCircle(ll, rKm) {
   const pts = [];
@@ -948,16 +950,18 @@ export function createToolController({
       if (nHit.node.fixed) { log(`${nHit.node.name}は初期ゲートウェイのため撤去できません`); return; }
       const isHub = nHit.node.kind === 'port' || nHit.node.kind === 'airport';
       const name = nHit.node.name || INFRA_NODES[nHit.node.kind].name;
-      commitGraphAction((gr) => gr.removeNode(nHit.node.id), 0);
-      log(`${name}を撤去しました`);
+      const refund = Math.round((nHit.node.cost || 0) * SALVAGE_RATE);
+      commitGraphAction((gr) => gr.removeNode(nHit.node.id), -refund);
+      log(`${name}を撤去しました${refund > 0 ? `（売却益 +${formatYen(refund)}）` : ''}`);
       onChanged({ graph: true, mesh: isHub, top: true, info: true });
       return;
     }
 
     const eHit = g.findNearestEdgePoint(ll, rKm);
     if (eHit) {
-      commitGraphAction((gr) => gr.removeEdge(eHit.edge.id), 0);
-      log(`${INFRA_EDGES[eHit.edge.kind].name}を撤去しました`);
+      const refund = Math.round((eHit.edge.cost || 0) * SALVAGE_RATE);
+      commitGraphAction((gr) => gr.removeEdge(eHit.edge.id), -refund);
+      log(`${INFRA_EDGES[eHit.edge.kind].name}を撤去しました${refund > 0 ? `（用地・資材の売却益 +${formatYen(refund)}）` : ''}`);
       onChanged({ graph: true, top: true, info: true });
     }
   }

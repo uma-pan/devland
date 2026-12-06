@@ -240,6 +240,12 @@ export function generateChirps(game, events = [], { rnd = Math.random, state = n
   for (const l of lines) {
     if ((l.consist || 1) <= 0.5 && l.maxCong > 1.0) add(`short:${l.lineId}`, 'commuter', `${l.name}、編成が短すぎてホームの端まで走らされる`, 2, 12);
     if ((l.consist || 1) >= 2 && l.maxCong < 0.3 && l.riders > 0) add(`long:${l.lineId}`, 'fan', `${l.name}の長編成、昼間はガラガラで貸切状態`, 1, 18);
+    if (l.express && l.passed > 0) {
+      const tl = game.world.transit?.get(l.lineId);
+      const pid = tl?.route?.passed?.[0];
+      const pn = pid ? game.world.graph.getNode(pid)?.name : null;
+      if (pn) add(`exp:${l.lineId}`, pick(['commuter', 'family', 'fan'], rnd), pick([`${l.name}、${pn}を通過するのやめてほしい…目の前を素通りしていく`, `${l.name}速い！${Math.round(l.timeMin)}分で着いた`, `${pn}にも快速止めてください（切実）`, `${l.name}の通過シーン、迫力あって撮り鉄的には最高`], rnd), 1, 14);
+    }
   }
 
   // 需要・財政・満足度・成長

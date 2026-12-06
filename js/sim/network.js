@@ -76,6 +76,12 @@ export function getAccessNodes(graph) {
   return out;
 }
 
+// 駅を通る列車のうち停車する列車の割合（通過駅を設定していない場合は 1）
+function stopShare(n) {
+  if (!n || !(n.throughTph > 0)) return 0;
+  return Math.min(1, (n.serviceTph || 0) / n.throughTph);
+}
+
 // モード別の重み付き隣接リストを構築する
 // mode: 'multimodal' | 'rail' | 'road'
 export function buildAdjacency(graph, mode = 'multimodal') {
@@ -88,9 +94,11 @@ export function buildAdjacency(graph, mode = 'multimodal') {
     if (mode === 'road' && edge.mode !== 'road') continue;
     // 運行系統が1本も走っていない線路は旅客が利用できない（serviceTph 未設定＝旧来の自由運行）
     if (edge.mode === 'rail' && edge.serviceTph === 0) continue;
-    const t = Number.isFinite(edge.effectiveTimeMin) && edge.effectiveTimeMin > 0
+    let t = Number.isFinite(edge.effectiveTimeMin) && edge.effectiveTimeMin > 0
       ? edge.effectiveTimeMin
       : Math.max(0.1, edge.freeFlowTimeMin || 0.1);
+    // 鉄道：両端の駅での停車時間（停車する列車の割合で按分。快速が多い区間ほど速い）
+    if (edge.mode === 'rail') t += 0.3 * (stopShare(graph.getNode(edge.from)) + stopShare(graph.getNode(edge.to)));
     adj.get(edge.from)?.push({ to: edge.to, timeMin: t, edgeId: edge.id, kind: edge.kind, transfer: false });
     adj.get(edge.to)?.push({ to: edge.from, timeMin: t, edgeId: edge.id, kind: edge.kind, transfer: false });
   }

@@ -1025,3 +1025,12 @@ body.dock-drawer-compact #loading { bottom: 132px; }
 .st-lv:hover:not([disabled]) { border-color: #6366f1; }
 .st-lv.on { border-color: #6366f1; background: #eef2ff; cursor: default; }
 .st-levels p { margin: 2px 0 0; }
+
+/* 快速バッジ・区間混雑 */
+.exp-badge { display: inline-block; padding: 0 6px; margin-left: 4px; border-radius: 4px; background: #fee2e2; color: #b91c1c; font-size: 11px; font-weight: 700; }
+.sl-box { margin-top: 6px; padding: 6px 8px; border: 1px solid #e5e7eb; border-radius: 8px; background: #fafafa; max-height: 150px; overflow: auto; }
+.sl-row { display: grid; grid-template-columns: minmax(80px, 150px) 1fr 40px; gap: 6px; align-items: center; font-size: 11px; line-height: 1.6; }
+.sl-name { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; color: #475569; }
+.sl-bar { height: 6px; background: #e5e7eb; border-radius: 3px; overflow: hidden; }
+.sl-bar i { display: block; height: 100%; }
+.sl-row b { text-align: right; font-size: 11px; }
