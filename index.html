@@ -11,7 +11,7 @@
 <body>
   <header id="top">
     <div class="date" id="date">2026年 1月</div>
-    <div class="money"><span id="money">0円</span><small id="income"></small></div>
+    <div class="money" id="moneyBox" title="クリックで財政・地方債を表示（F）"><span id="money">0円</span><small id="income"></small></div>
     <div class="rci" title="用途別需要（上に伸びるほど成長しやすい）">
       <div data-z="R"><span><i></i></span><b>住</b></div>
       <div data-z="C"><span><i></i></span><b>商</b></div>
@@ -21,7 +21,11 @@
     </div>
     <div class="pop" id="pop"></div>
     <div class="pop" id="gdp"></div>
+    <button id="titleBadge" class="title-badge" type="button" title="称号"></button>
+    <button id="happyBadge" class="happy-badge" type="button" title="住民満足度（クリックで内訳）"></button>
+    <button id="govBtn" class="header-btn" title="経営パネル：財政・地方債・路線収支・目標（F）">経営</button>
     <button id="statsBtn" class="header-btn" title="統計ダッシュボード（G）">統計</button>
+    <button id="shareBtn" class="header-btn" title="スクリーンショット・路線図を保存">📸 共有</button>
     <div class="speed" id="speed">
       <button data-speed="0" title="一時停止（Space）" class="on">❚❚</button>
       <button data-speed="1">▶</button>
@@ -145,7 +149,12 @@
       <button id="tiltBtn" class="tilt-btn on" title="2.5D 斜め俯瞰 / 2D 真上切替（T）・右ドラッグで回転/傾き">2.5D</button>
       <div id="overlayBar" role="tablist" aria-label="GISオーバーレイ"></div>
     </div>
+    <div class="overlay-row">
+      <button id="vehicleBtn" class="tilt-btn on" type="button" title="路線上を走る列車・車の表示 ON/OFF">🚆 車両</button>
+      <button id="timelapseBtn" class="tilt-btn" type="button" title="年ごとの街の成長を再生・比較">⏳ タイムラプス</button>
+    </div>
     <div id="overlayLegend" hidden></div>
+    <div id="timelapsePanel" hidden></div>
   </div>
   <section id="bottomDock" class="bottom-dock" aria-label="ツールと項目カタログ">
     <div id="dockDrawer" class="dock-drawer" hidden>
@@ -208,6 +217,10 @@
     </div>
   </section>
   <div id="dashboard" hidden></div>
+  <div id="govPanel" class="modal-overlay" hidden></div>
+  <div id="shareModal" class="modal-overlay" hidden></div>
+  <div id="newGameModal" class="modal-overlay center" hidden></div>
+  <div id="ceremonyRoot"></div>
   <div id="tip" hidden></div>
   <div id="log"></div>
   <div id="loading">読み込んでいます…</div>

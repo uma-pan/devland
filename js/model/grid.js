@@ -268,6 +268,8 @@ export class MeshGrid {
           jobs: { commercial: 0, office: 0, industry: 0, agriculture: 0 },
           devSum: 0,
           landValueSum: 0,
+          happyW: 0,
+          happyPop: 0,
           gdp: 0,
           zoneCounts: {},
         };
@@ -282,12 +284,17 @@ export class MeshGrid {
       m.jobs.agriculture += cell.jobs.agriculture;
       m.devSum += cell.dev;
       m.landValueSum += cell.landValue;
+      if (cell.pop > 0 && Number.isFinite(cell.happy)) {
+        m.happyW += cell.happy * cell.pop;
+        m.happyPop += cell.pop;
+      }
       m.gdp += cell.gdp;
       if (cell.zone) m.zoneCounts[cell.zone] = (m.zoneCounts[cell.zone] || 0) + 1;
     }
     for (const m of macro.values()) {
       m.avgDev = m.cellCount ? m.devSum / m.cellCount : 0;
       m.avgLandValue = m.cellCount ? m.landValueSum / m.cellCount : 0;
+      m.avgHappy = m.happyPop > 0 ? m.happyW / m.happyPop : -1;
       let topZone = '';
       let topCount = 0;
       for (const [z, c] of Object.entries(m.zoneCounts)) {
@@ -333,6 +340,7 @@ export class MeshGrid {
             lv: m.avgLandValue,
             lvLog: Math.log10(m.avgLandValue > 10000 ? m.avgLandValue : 10000),
             access: m.avgDev,
+            happy: m.avgHappy,
             cong: 0,
             buildable: 1,
             macro: true,
@@ -376,6 +384,7 @@ export class MeshGrid {
           lvLog: Math.log10(cell.landValue > 10000 ? cell.landValue : 10000),
           access: accessScore,
           cong: cell.congestion || 0,
+          happy: cell.pop > 0 && Number.isFinite(cell.happy) ? cell.happy : -1,
           localRoad: cell.localRoadDensity || 0,
           buildable: cell.terrain ? cell.terrain.buildable : 1,
           macro: false,
@@ -553,6 +562,7 @@ export class MeshGrid {
             access: accessScore,
             cong,
             buildable,
+            happy: cell.pop > 0 && Number.isFinite(cell.happy) ? Math.round(cell.happy * 100) / 100 : -1,
             h: Math.round(heightM * 10) / 10,
             base: Math.round(baseM * 10) / 10,
             color,

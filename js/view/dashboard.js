@@ -111,7 +111,7 @@ export function createDashboardController({ containerEl, toggleBtnEl, getGame, f
       }
     }
 
-    const net = s.tax - s.upkeep;
+    const net = s.netIncome ?? (s.tax - s.upkeep);
 
     // 産業構造（GDP & 従業者）
     const gSec = s.gdpBySector || { primary: 0, secondary: 0, commercial: 0, office: 0, transport: 0 };
@@ -199,7 +199,7 @@ export function createDashboardController({ containerEl, toggleBtnEl, getGame, f
         <div class="kpi"><span>総人口（夜間 / 昼間）</span><b>${formatPeople(s.pop)}</b><small>昼間 ${formatPeople(s.dayPop)}</small></div>
         <div class="kpi"><span>総従業者数</span><b>${formatPeople(s.jobs)}</b><small>日トリップ ${formatPeople(s.totalTrips || 0)}</small></div>
         <div class="kpi"><span>地域GDP（年額）</span><b>${formatYen(s.gdp)}</b><small>1人当たり ${formatYen(s.gdpPerCapita || 0)}</small></div>
-        <div class="kpi"><span>年間財政収支</span><b class="${net < 0 ? 'minus' : ''}">${net >= 0 ? '+' : ''}${formatYen(net)}</b><small>税 ${formatYen(s.tax)} / 維持 ${formatYen(s.upkeep)}</small></div>
+        <div class="kpi"><span>年間財政収支</span><b class="${net < 0 ? 'minus' : ''}">${net >= 0 ? '+' : ''}${formatYen(net)}</b><small>税 ${formatYen(s.tax)}・運賃 ${formatYen(s.transitRevenue || 0)} / 支出 ${formatYen((s.serviceCost || 0) + s.upkeep + (s.transitOpCost || 0) + (s.debtService || 0))}</small></div>
         <div class="kpi"><span>鉄道網延長</span><b>${(railKm + shinkansenKm).toFixed(1)} km</b><small>在来 ${railKm.toFixed(1)} / 新幹線 ${shinkansenKm.toFixed(1)}</small></div>
         <div class="kpi"><span>道路骨格延長</span><b>${(arterialKm + highwayKm).toFixed(1)} km</b><small>一般 ${arterialKm.toFixed(1)} / 高速・高規格 ${highwayKm.toFixed(1)}</small></div>
       </div>

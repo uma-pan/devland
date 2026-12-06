@@ -55,6 +55,14 @@ export const OVERLAY_MODES = [
     maxLabel: '混雑(120%+)',
   },
   {
+    id: 'happy',
+    label: '満足度',
+    legendTitle: '住民満足度（人口のある地区）',
+    gradient: 'linear-gradient(90deg, #dc2626, #f97316, #facc15, #84cc16, #16a34a)',
+    minLabel: '不満(20%)',
+    maxLabel: '満足(90%+)',
+  },
+  {
     id: 'terrain',
     label: '地形適性',
     legendTitle: 'セル開発適性（傾斜・標高）',
@@ -115,6 +123,11 @@ const ACCESS_EXPR = [
 const CONG_CELL_EXPR = [
   'interpolate', ['linear'], ['get', 'cong'],
   0, '#dcfce7', 0.5, '#fef08a', 0.85, '#fdba74', 1.0, '#fca5a5',
+];
+const HAPPY_EXPR = [
+  'case', ['<', ['get', 'happy'], 0], 'rgba(226,223,235,0.55)',
+  ['interpolate', ['linear'], ['get', 'happy'],
+    0.2, '#dc2626', 0.4, '#f97316', 0.55, '#facc15', 0.7, '#84cc16', 0.9, '#16a34a'],
 ];
 const TERRAIN_EXPR = [
   'interpolate', ['linear'], ['get', 'buildable'],
@@ -685,6 +698,15 @@ function applyPaintState(map) {
       if (map.getLayer('infra-road-divider')) map.setLayoutProperty('infra-road-divider', 'visibility', 'none');
       break;
     }
+
+    case 'happy':
+      map.setPaintProperty('mesh-fill', 'fill-color', HAPPY_EXPR);
+      map.setPaintProperty('mesh-fill', 'fill-opacity', 0.8);
+      if (hasBld) {
+        map.setPaintProperty('buildings-3d', 'fill-extrusion-color', HAPPY_EXPR);
+        map.setPaintProperty('buildings-3d', 'fill-extrusion-opacity', 0.88);
+      }
+      break;
 
     case 'terrain':
       map.setPaintProperty('mesh-fill', 'fill-color', TERRAIN_EXPR);

@@ -141,10 +141,14 @@ function zoneSuitability(cell, zDef, landValue, pollution) {
   }
 }
 
-export function stepLandUse(world, accessInfo, { freezeDev = false } = {}) {
+export function stepLandUse(world, accessInfo, { freezeDev = false, satisfaction = null } = {}) {
   const { mesh } = world;
   const tazCtx = computeTazContext(accessInfo.tazMap);
   const demand = computeDemand(world);
+  // 住民満足度が高いほど転入（住宅需要）が増え、低いと転出超過になる
+  if (Number.isFinite(satisfaction)) {
+    demand.R = clamp(demand.R + (satisfaction - 0.6) * 0.45, -1, 1);
+  }
 
   const BASE_LAND_VALUE = 15000; // 円/m²
 
@@ -176,6 +180,19 @@ export function stepLandUse(world, accessInfo, { freezeDev = false } = {}) {
     const rawLV = BASE_LAND_VALUE * accMult * aggMult * terrainMult * railPrem * bldLvMult * (1 - pen);
     cell.landValue = clamp(Math.round(Number.isFinite(rawLV) ? rawLV : BASE_LAND_VALUE), 5000, 15000000);
 
+    // 1.5 住民満足度（通勤・渋滞・環境・公共サービス・鉄道利便）
+    const parts = cell.happyParts || (cell.happyParts = { commute: 0, traffic: 0, environment: 0, services: 0, transit: 0 });
+    parts.commute = clamp(0.2 + 1.3 * cell.access.job, 0, 1);
+    parts.traffic = clamp(1 - (cell.congestion || 0) * 0.9, 0, 1);
+    parts.environment = clamp(1 - effPollution * 1.7, 0, 1);
+    parts.services = clamp(0.45 + (bFx ? bFx.growthBoost * 1.4 + Math.max(0, bFx.landValueBoost) * 0.5 - Math.max(0, bFx.pollutionDelta) : 0), 0, 1);
+    parts.transit = cell.access.nearestRailNode ? 0.92 : (cell.access.nearestRoadNode ? 0.5 : 0.3);
+    cell.happy = clamp(
+      (parts.commute * 0.28 + parts.traffic * 0.18 + parts.environment * 0.2 + parts.services * 0.12 + parts.transit * 0.12) / 0.9,
+      0,
+      1,
+    );
+
     // 2. セル連続成長（dev: 0..1）
     if (!freezeDev) {
       const d = demand[zDef.group] ?? 0;
@@ -185,7 +202,9 @@ export function stepLandUse(world, accessInfo, { freezeDev = false } = {}) {
         ? 1.0
         : (0.32 + 0.68 * (cell.streetReach || 0));
       const bldGrowthMult = 1 + (bFx ? bFx.growthBoost : 0);
-      const targetDev = clamp(suit * (0.55 + 0.45 * Math.max(0, d)) * (0.65 + 0.35 * streetFactor) * bldGrowthMult, 0, 1);
+      // 住宅は満足度の低い地区ほど育ちにくい
+      const happyMult = zDef.group === 'R' ? 0.78 + 0.4 * cell.happy : 1;
+      const targetDev = clamp(suit * (0.55 + 0.45 * Math.max(0, d)) * (0.65 + 0.35 * streetFactor) * bldGrowthMult * happyMult, 0, 1);
 
       if (d >= -0.25) {
         if (targetDev > cell.dev) {

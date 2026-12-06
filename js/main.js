@@ -31,6 +31,14 @@ import {
 import { createToolController } from './view/tools.js';
 import { createDashboardController } from './view/dashboard.js';
 import { renderInspector, syncUpgradeFormUI, readUpgradeFormSpec } from './view/inspector.js';
+import { createGovPanelController } from './view/govPanel.js';
+import { createCeremonyController } from './view/ceremony.js';
+import { createVehicleLayer } from './view/vehicles.js';
+import { createTimelapseController } from './view/timelapse.js';
+import { createShareController } from './view/share.js';
+import { DIFFICULTIES, DIFFICULTY_KEYS, DEFAULT_DIFFICULTY } from './config/progression.js';
+import { lockedBy, currentMilestone, nextMilestone } from './sim/progress.js';
+import { recordSnapshot } from './sim/timelapse.js';
 
 const ACTIVE_REGION = getRegion(DEFAULT_REGION_ID);
 setRefLat(ACTIVE_REGION.refLat);
@@ -110,13 +118,43 @@ async function restoreGame(data) {
   return g;
 }
 
-async function createNewGame(region = ACTIVE_REGION) {
-  const g = createGameState(region);
+async function createNewGame(region = ACTIVE_REGION, difficulty = DEFAULT_DIFFICULTY) {
+  const g = createGameState(region, { difficulty });
   setLoading('初期ゲートウェイを用意しています…');
   await Promise.all(region.gateways.map((gw) => ensureAround(gw.lon, gw.lat, 3)));
   recomputeDerivedState(g);
+  recordSnapshot(g, { force: true });
   g.ready = true;
   return g;
+}
+
+// 新規ゲーム開始時の難易度選択（Promise で選択結果を返す）
+function chooseDifficulty() {
+  const el = $('newGameModal');
+  if (!el) return Promise.resolve(DEFAULT_DIFFICULTY);
+  el.innerHTML = `<div class="dash-card newgame-card">
+    <h2>新しい国土をはじめる</h2>
+    <p class="muted small">白紙のリアル地形に、鉄道・道路・用途地域で街を育てます。難易度を選んでください。</p>
+    <div class="diff-grid">${DIFFICULTY_KEYS.map((k) => {
+      const d = DIFFICULTIES[k];
+      return `<button type="button" class="diff-card${k === DEFAULT_DIFFICULTY ? ' rec' : ''}" data-diff="${k}">
+        <span class="diff-ico">${d.icon}</span><b>${d.name}</b>
+        <span class="diff-money">初期資金 ${yen(d.startMoney)}</span>
+        <small>${d.desc}</small>${k === DEFAULT_DIFFICULTY ? '<em>おすすめ</em>' : ''}
+      </button>`;
+    }).join('')}</div>
+  </div>`;
+  el.hidden = false;
+  return new Promise((resolve) => {
+    const onClick = (e) => {
+      const b = e.target.closest('[data-diff]');
+      if (!b) return;
+      el.removeEventListener('click', onClick);
+      el.hidden = true;
+      resolve(b.dataset.diff);
+    };
+    el.addEventListener('click', onClick);
+  });
 }
 
 // ---------- 地図 ----------
@@ -299,11 +337,25 @@ function refreshTop() {
   if (!game) return;
   $('date').textContent = `${yearOf()}年 ${(game.monthIndex % 12) + 1}月`;
   $('money').textContent = yen(game.money);
+  $('money').classList.toggle('minus', game.money < 0);
   const s = game.stats;
   if (s) {
-    const net = s.tax - s.upkeep;
-    $('income').textContent = `年 ${net >= 0 ? '+' : ''}${yen(net)}（税 ${yen(s.tax)}）`;
+    const net = s.netIncome ?? (s.tax - s.upkeep);
+    $('income').textContent = `年 ${net >= 0 ? '+' : ''}${yen(net)}（運賃 ${yen(s.transitRevenue || 0)}）`;
     $('income').classList.toggle('minus', net < 0);
+    const sat = game.satisfaction?.overall ?? 0;
+    const face = sat >= 0.8 ? '😄' : sat >= 0.65 ? '🙂' : sat >= 0.5 ? '😐' : sat >= 0.35 ? '😟' : '😡';
+    if ($('happyBadge')) {
+      $('happyBadge').textContent = `${face} ${Math.round(sat * 100)}%`;
+      $('happyBadge').classList.toggle('minus', sat < 0.5);
+    }
+    const cur = currentMilestone(game);
+    const nxt = nextMilestone(game);
+    if ($('titleBadge')) {
+      const prog = nxt ? Math.max(0, Math.min(1, (s.pop - cur.pop) / (nxt.pop - cur.pop))) : 1;
+      $('titleBadge').innerHTML = `<span>${cur.icon} ${cur.title}</span><i style="--p:${(prog * 100).toFixed(1)}%"></i>`;
+      $('titleBadge').title = nxt ? `次の称号「${nxt.title}」まで あと ${people(Math.max(0, nxt.pop - s.pop))}（クリックで目標を表示）` : '最高位の称号です';
+    }
     $('pop').textContent = `人口 ${people(s.pop)}`;
     if ($('gdp')) $('gdp').textContent = `GDP ${yen(s.gdp || 0)}`;
     for (const z of ['R', 'C', 'O', 'I', 'A']) {
@@ -525,6 +577,19 @@ const tools = createToolController({
     scheduleSave();
   },
   onUIUpdate: () => refreshToolUI(),
+  checkLocked: (kind) => {
+    const m = lockedBy(game, kind);
+    if (!m) return null;
+    const name = INFRA_EDGES[kind]?.name || INFRA_NODES[kind]?.name || kind;
+    return `🔒 ${name}は称号「${m.title}」（人口${people(m.pop)}）で解放されます`;
+  },
+  onBuilt: ({ node }) => {
+    if (!node) return;
+    const big = node.kind === 'shinkansen_station' || node.kind === 'airport' || node.kind === 'port';
+    const kicker = node.kind === 'airport' ? '開港' : node.kind === 'port' ? '開港' : node.kind === 'ic' ? '供用開始' : '開業';
+    if (node.kind === 'ic') return;
+    ceremony.show({ big, icon: INFRA_NODES[node.kind]?.icon || '🎉', kicker: `祝・${kicker}`, title: node.name || INFRA_NODES[node.kind]?.name, sub: big ? '新しい拠点が地域の到達性と地価を押し上げます' : '' });
+  },
 });
 
 // ---------- CS2 風・統一ボトムコマンドドック（PCは全ツール項目を下部表示） ----------
@@ -595,7 +660,8 @@ function renderDockCardsHTML(tool, opt) {
       const def = INFRA_EDGES[k];
       const cap = edgeCap(def);
       const pct = Math.min(100, Math.max(8, Math.round((cap / maxCap) * 100)));
-      return `<button type="button" class="bdock-card road-card" data-dock-opt="${tool}" data-dock-val="${k}" style="--card-accent:${def.accent || def.color}" title="${def.name}（基準 ${yen(def.perKm)}/km・基準 ${def.maxSpeedKmh}km/h）：${def.desc || ''}">
+      const lock = lockedBy(game, k);
+      return `<button type="button" class="bdock-card road-card${lock ? ' locked' : ''}" data-dock-opt="${tool}" data-dock-val="${k}" style="--card-accent:${def.accent || def.color}" title="${lock ? `🔒 称号「${lock.title}」（人口${people(lock.pop)}）で解放　` : ''}${def.name}（基準 ${yen(def.perKm)}/km・基準 ${def.maxSpeedKmh}km/h）：${def.desc || ''}">${lock ? `<span class="bc-lock">🔒 ${lock.title}</span>` : ''}
         <div class="bc-top">
           <span class="bc-icon">${def.icon || '🛣️'}</span>
           <span class="bc-name">${def.short || def.name}</span>
@@ -611,7 +677,8 @@ function renderDockCardsHTML(tool, opt) {
     const kinds = tool === 'facility' ? ['station', 'shinkansen_station', 'ic'] : ['port', 'airport'];
     return kinds.map((k) => {
       const def = INFRA_NODES[k];
-      return `<button type="button" class="bdock-card" data-dock-opt="${tool}" data-dock-val="${k}" style="--card-accent:${def.accent || '#3b82f6'}" title="${def.name}（建設 ${yen(def.cost)}・年維持 ${yen(def.upkeep)}）：${def.desc || ''}">
+      const lock = lockedBy(game, k);
+      return `<button type="button" class="bdock-card${lock ? ' locked' : ''}" data-dock-opt="${tool}" data-dock-val="${k}" style="--card-accent:${def.accent || '#3b82f6'}" title="${lock ? `🔒 称号「${lock.title}」（人口${people(lock.pop)}）で解放　` : ''}${def.name}（建設 ${yen(def.cost)}・年維持 ${yen(def.upkeep)}）：${def.desc || ''}">${lock ? `<span class="bc-lock">🔒 ${lock.title}</span>` : ''}
         <div class="bc-top">
           <span class="bc-icon">${def.icon || '🚉'}</span>
           <span class="bc-name">${def.name}</span>
@@ -797,7 +864,7 @@ function refreshBottomDock(t, opt) {
   syncSpecControls(t, opt, showSpecBar);
 
   if (cardsEl && !compact) {
-    const nextKey = isBld ? `building:${opt.bcat}` : t;
+    const nextKey = `${isBld ? `building:${opt.bcat}` : t}:${game?.milestoneIdx || 0}:${game?.difficulty || ''}`;
     if (renderedDockKey !== nextKey) {
       renderedDockKey = nextKey;
       cardsEl.innerHTML = renderDockCardsHTML(t, opt);
@@ -1022,6 +1089,67 @@ const dashboard = createDashboardController({
   },
 });
 
+// ---------- 経営パネル・演出・車両・タイムラプス・共有 ----------
+const focusLocation = (ll, kind, id) => {
+  map.easeTo({ center: ll, zoom: Math.max(map.getZoom(), kind === 'cell' ? 13.5 : 12.5) });
+  if (kind === 'node' || kind === 'edge') {
+    selected = { kind, id };
+    refreshInfo();
+  } else if (kind === 'cell') {
+    const [gx, gy] = parseCellKey(id);
+    selected = { kind: 'cell', gx, gy };
+    refreshInfo();
+  }
+  if (isMobile()) setSheetOpen(false);
+};
+
+const govPanelBase = createGovPanelController({
+  containerEl: $('govPanel'),
+  toggleBtnEl: $('govBtn'),
+  getGame: () => game,
+  formatYen: yen,
+  formatPeople: people,
+  log,
+  onMoneyChanged: () => {
+    if (game) recomputeDerivedState(game);
+    refreshTop();
+    scheduleSave();
+  },
+  onFocusLocation: focusLocation,
+});
+// パネル上でホバー・操作中は月次の再描画でボタンが消えないようにする
+let govHoverUntil = 0;
+$('govPanel')?.addEventListener('pointermove', () => { govHoverUntil = performance.now() + 1500; });
+const govPanel = { ...govPanelBase, isInteracting: () => performance.now() < govHoverUntil };
+$('titleBadge')?.addEventListener('click', () => govPanel.setOpen(true, 'goals'));
+$('happyBadge')?.addEventListener('click', () => govPanel.setOpen(true, 'happy'));
+$('moneyBox')?.addEventListener('click', () => govPanel.setOpen(true, 'finance'));
+
+const ceremony = createCeremonyController({ rootEl: $('ceremonyRoot') });
+const vehicles = createVehicleLayer(map);
+$('vehicleBtn')?.addEventListener('click', () => {
+  vehicles.setEnabled(!vehicles.isEnabled());
+  $('vehicleBtn').classList.toggle('on', vehicles.isEnabled());
+});
+
+const timelapse = createTimelapseController({
+  map,
+  panelEl: $('timelapsePanel'),
+  toggleBtnEl: $('timelapseBtn'),
+  getGame: () => game,
+  formatPeople: people,
+});
+
+const share = createShareController({
+  map,
+  containerEl: $('shareModal'),
+  toggleBtnEl: $('shareBtn'),
+  getGame: () => game,
+  formatYen: yen,
+  formatPeople: people,
+  getLabels: () => [...labelMarkers.values()].map((m) => ({ ll: [m.lon, m.lat], text: m.text })),
+});
+
 // ---------- マップイベント ----------
 let rafId = 0;
 const pendingSync = { full: false, streets: false };
@@ -1050,8 +1178,14 @@ function ensureLoop() {
 map.on('load', async () => {
   initWorldLayers(map);
   setOverlayMode(map, activeOverlay);
+  vehicles.init(() => game?.world?.graph);
   const saved = loadSaved();
-  game = (saved && await restoreGame(saved)) || await createNewGame();
+  game = saved ? await restoreGame(saved) : null;
+  if (!game) {
+    setLoading(null);
+    const diff = await chooseDifficulty();
+    game = await createNewGame(ACTIVE_REGION, diff);
+  }
   setLoading(null);
   refreshAll();
   map.resize();
@@ -1209,8 +1343,14 @@ window.addEventListener('keydown', (e) => {
     selectOverlay(OVERLAY_MODES[(idx + 1) % OVERLAY_MODES.length].id);
   } else if (e.key === 'g' || e.key === 'G') {
     dashboard.toggle();
+  } else if (e.key === 'f' || e.key === 'F') {
+    govPanel.toggle();
   } else if (e.key === 'Escape' && dashboard.isOpen()) {
     dashboard.setOpen(false);
+  } else if (e.key === 'Escape' && govPanel.isOpen()) {
+    govPanel.setOpen(false);
+  } else if (e.key === 'Escape' && share.isOpen()) {
+    share.setOpen(false);
   }
 });
 
@@ -1218,9 +1358,34 @@ const MONTH_MS = 1500;
 let acc = 0;
 let lastT = performance.now();
 
+function handleSimEvents(events) {
+  let milestoneHit = false;
+  for (const ev of events || []) {
+    if (ev.type === 'milestone') {
+      milestoneHit = true;
+      const m = ev.milestone;
+      const unlock = ev.unlockNames?.length ? `🔓 ${ev.unlockNames.join('・')} が建設可能に` : '';
+      ceremony.show({ big: true, icon: m.icon, kicker: '称号昇格', title: m.title, sub: [`人口 ${people(m.pop)} 達成！`, ev.reward ? `国からの補助金 ${yen(ev.reward)}` : '', unlock].filter(Boolean).join('<br>') });
+      log(`${m.icon} 称号「${m.title}」に昇格しました${ev.reward ? `（補助金 ${yen(ev.reward)}）` : ''}`);
+    } else if (ev.type === 'achievement') {
+      const a = ev.achievement;
+      ceremony.show({ big: false, icon: a.icon, kicker: '実績解除', title: a.title, sub: ev.reward ? `ボーナス ${yen(ev.reward)}` : '' });
+      log(`${a.icon} 実績「${a.title}」を達成（${yen(ev.reward)}）`);
+    } else if (ev.type === 'warning') {
+      log(`⚠️ ${ev.text}`);
+    }
+  }
+  if (milestoneHit) {
+    renderedDockKey = null;
+    refreshToolUI();
+    scheduleSave();
+  }
+}
+
 function stepMonthNow() {
   const y0 = yearOf();
   const res = stepSimulation(game);
+  handleSimEvents(res?.events);
   if (yearOf() !== y0) scheduleSave();
   return res;
 }
@@ -1243,6 +1408,8 @@ function animate(now) {
     if (ticked) {
       refreshTop();
       if (dashboard.isOpen()) dashboard.render();
+      if (govPanel.isOpen() && !govPanel.isInteracting()) govPanel.render();
+      timelapse.refresh();
       if (game.monthIndex % 2 === 0) {
         pendingSync.full = true;
       } else if (totalStreetsAdded > 0 || game.world.streets?.hasFreshSegments) {
@@ -1280,8 +1447,13 @@ $('newGameBtn').addEventListener('click', async () => {
   clearRefStationMarkers();
   tools.clearHistory();
   dashboard.setOpen(false);
+  govPanel.setOpen(false);
+  if (timelapse.isOpen()) timelapse.setOpen(false);
+  vehicles.reset();
   selected = null;
-  game = await createNewGame();
+  const diff = await chooseDifficulty();
+  game = await createNewGame(ACTIVE_REGION, diff);
+  renderedDockKey = null;
   setLoading(null);
   map.easeTo({ ...ACTIVE_REGION.initialCamera, pitch: 36, bearing: 0 });
   refreshAll();

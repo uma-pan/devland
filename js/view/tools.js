@@ -54,6 +54,8 @@ export function createToolController({
   onInspect,
   onChanged,
   onUIUpdate,
+  checkLocked = () => null,
+  onBuilt = () => {},
 }) {
   let tool = 'view';
   const opt = {
@@ -192,6 +194,14 @@ export function createToolController({
     future = [];
     endChain();
     onUIUpdate();
+  }
+
+  // マイルストーン未達で解放されていない種別なら理由をログに出して true を返す
+  function blockedByLock(kind) {
+    const msg = checkLocked(kind);
+    if (!msg) return false;
+    log(msg);
+    return true;
   }
 
   // グラフ変更をスナップショットで完全可逆にするラッパー
@@ -501,7 +511,7 @@ export function createToolController({
       ${speedLine}・容量 ${capStr}・所要 ${ev.freeFlowTimeMin.toFixed(1)}分<br>
       ${modeLabel}<br>
       <span class="adds"><span>起伏 +${ev.adds.hill.toFixed(2)}</span><span>海上 +${ev.adds.water.toFixed(2)}</span></span>
-      ${!ev.terrainKnown ? '<br><span class="warn">地形を読み込み中</span>' : ''}${ev.cost > game.money ? '<br><span class="warn">資金が足りません</span>' : ''}`;
+      ${!ev.terrainKnown ? '<br><span class="warn">地形を読み込み中</span>' : ''}${ev.cost > game.money ? '<br><span class="warn">資金が足りません</span>' : ''}${checkLocked(ev.kind) ? `<br><span class="warn">${checkLocked(ev.kind)}</span>` : ''}`;
     const rect = mapEl().getBoundingClientRect();
     tip.hidden = false;
     const w = tip.offsetWidth, hgt = tip.offsetHeight;
@@ -540,6 +550,7 @@ export function createToolController({
       await ensurePath(geom.path, 0.25);
       const ev = evaluateInfraEdge(geom.path, kind, tracks, maxSpeedKmh, grade);
       if (ev.lengthKm < 0.012) return;
+      if (blockedByLock(kind)) return;
       if (ev.cost > game.money) {
         log(`資金が足りません（${formatYen(ev.cost)}）`);
         return;
@@ -594,6 +605,7 @@ export function createToolController({
     const game = getGame();
     const kind = opt.facility;
     const def = INFRA_NODES[kind];
+    if (blockedByLock(kind)) return;
     if (def.cost > game.money) {
       log(`資金が足りません（${formatYen(def.cost)}）`);
       return;
@@ -616,6 +628,7 @@ export function createToolController({
     }
     log(`${res.node.name}を建設しました`);
     onChanged({ graph: true, top: true, info: true });
+    onBuilt({ type: 'node', node: res.node });
   }
 
   // ---------- 港湾・空港 配置 ----------
@@ -623,6 +636,7 @@ export function createToolController({
     const game = getGame();
     const kind = opt.hub;
     const def = INFRA_NODES[kind];
+    if (blockedByLock(kind)) return;
     if (def.cost > game.money) {
       log(`資金が足りません（${formatYen(def.cost)}）`);
       return;
@@ -652,6 +666,7 @@ export function createToolController({
     if (!node) return;
     log(`${node.name}を建設しました`);
     onChanged({ graph: true, mesh: true, top: true, info: true });
+    onBuilt({ type: 'node', node });
   }
 
   // ---------- 特別建物・ランドマーク建設 ----------
@@ -809,6 +824,7 @@ export function createToolController({
       }
     }
     if (!targets.length) return { ok: false, reason: 'unchanged' };
+    if (spec.kind && blockedByLock(spec.kind)) return { ok: false, reason: 'locked' };
     if (totalCost > game.money) {
       log(`資金が足りません（改良費 ${formatYen(totalCost)}）`);
       return { ok: false, reason: 'money', cost: totalCost };

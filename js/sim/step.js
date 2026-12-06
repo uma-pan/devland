@@ -4,6 +4,9 @@ import { computeAccessibility } from './access.js';
 import { stepLandUse } from './landuse.js';
 import { stepTraffic } from './traffic.js';
 import { stepEconomy } from './economy.js';
+import { serviceDebt } from './finance.js';
+import { computeSatisfaction, checkProgress } from './progress.js';
+import { recordSnapshot, SNAPSHOT_INTERVAL } from './timelapse.js';
 
 export function stepSimulation(game) {
   const { world } = game;
@@ -18,16 +21,26 @@ export function stepSimulation(game) {
   const streetsAdded = world.streets ? world.streets.step(world) : 0;
 
   // Stage 3: 地価・需要・250mセル連続成長
-  const { demand, tazCtx } = stepLandUse(world, accessInfo);
+  const { demand, tazCtx } = stepLandUse(world, accessInfo, { satisfaction: game.satisfaction?.overall });
 
   // Stage 4: Node単位OD推計・多項ロジット分担・交通配分・混雑率還元
   const traffic = stepTraffic(world, network, accessInfo);
 
   // Stage 5: 財政収支・統計集計
-  const stats = stepEconomy(game, { demand, traffic, tazCtx });
+  stepEconomy(game, { demand, traffic, tazCtx });
+
+  // Stage 5.5: 地方債の元利償還（月1回）
+  const debt = serviceDebt(game);
+  game.interestPaidAnnual = Math.round(debt.interest * 12);
+
+  const stats = game.stats;
+  // Stage 6: 住民満足度・称号/実績判定
+  computeSatisfaction(game);
 
   game.monthIndex++;
-  return { network, accessInfo, demand, tazCtx, traffic, stats, streetsAdded };
+  const events = checkProgress(game);
+  if (game.monthIndex % SNAPSHOT_INTERVAL === 0) recordSnapshot(game);
+  return { network, accessInfo, demand, tazCtx, traffic, stats, streetsAdded, events };
 }
 
 // ロード復元時・編集直後に monthIndex や所持金・履歴を進めずに派生状態を再計算する
@@ -44,11 +57,13 @@ export function recomputeDerivedState(game) {
   const network = computeNetworkState(game.world.graph);
   // 1パス目で保存済み dev から pop / jobs を復元し、2パス目でそれを踏まえたアクセシビリティ・地価・交通を算出
   let accessInfo = computeAccessibility(game.world, network);
-  stepLandUse(game.world, accessInfo, { freezeDev: true });
+  const sat = game.satisfaction?.overall;
+  stepLandUse(game.world, accessInfo, { freezeDev: true, satisfaction: sat });
   accessInfo = computeAccessibility(game.world, network);
-  const { demand, tazCtx } = stepLandUse(game.world, accessInfo, { freezeDev: true });
+  const { demand, tazCtx } = stepLandUse(game.world, accessInfo, { freezeDev: true, satisfaction: sat });
   const traffic = stepTraffic(game.world, network, accessInfo);
   const stats = stepEconomy(game, { demand, traffic, tazCtx });
+  computeSatisfaction(game);
 
   game.money = savedMoney;
   if (Array.isArray(game.history) && game.history.length > savedHistLen) {

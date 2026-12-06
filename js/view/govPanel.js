@@ -1,0 +1,316 @@
+// 経営パネル：財政（収支内訳・地方債）・路線収支ランキング・目標（称号/実績）・住民満足度
+import { INFRA_EDGES } from '../config/constants.js';
+import { MILESTONES, ACHIEVEMENTS, BOND_AMOUNTS, BOND_TERM_MONTHS } from '../config/progression.js';
+import { creditInfo, quoteBondRate, issueBond, repayBond, difficultyOf, annualDebtService } from '../sim/finance.js';
+import { currentMilestone, nextMilestone } from '../sim/progress.js';
+import { resolveAdminAt } from '../config/places.js';
+
+const TABS = [
+  { id: 'finance', label: '💴 財政・地方債' },
+  { id: 'lines', label: '🚃 路線収支' },
+  { id: 'goals', label: '🏅 目標・実績' },
+  { id: 'happy', label: '😊 住民満足度' },
+];
+
+const HAPPY_PARTS = [
+  { id: 'commute', label: '通勤の便利さ', tip: '職場への到達性。鉄道・幹線で住宅地とオフィス街を短時間で結ぶと上がります。' },
+  { id: 'traffic', label: '渋滞の少なさ', tip: '最寄り拠点周辺の混雑。車線・線数の増設、並行路線、鉄道への転換で改善します。' },
+  { id: 'environment', label: '住環境（公害）', tip: '工業地帯からの距離。住宅と工専地域を離し、公園で緩衝すると改善します。' },
+  { id: 'services', label: '公共サービス', tip: '病院・大学・公園・庁舎など特別建物の周辺効果で上がります。' },
+  { id: 'transit', label: '駅の近さ', tip: '最寄り駅の勢圏に住む人ほど高くなります。' },
+  { id: 'fiscal', label: '財政の健全さ', tip: '黒字財政で上がり、赤字・資金ショートで下がります。' },
+];
+
+function esc(s) {
+  return String(s ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+}
+const pct = (x) => `${Math.round(Math.max(0, x || 0) * 100)}%`;
+const happyFace = (x) => (x >= 0.8 ? '😄' : x >= 0.65 ? '🙂' : x >= 0.5 ? '😐' : x >= 0.35 ? '😟' : '😡');
+
+// 正負を扱える折れ線（0基準線つき）
+function renderSignedChart(values, { color = '#0f766e', formatV = (v) => String(v), label = '' } = {}) {
+  const W = 300, H = 96, padL = 6, padR = 6, padT = 16, padB = 10;
+  if (!values || values.length < 2) {
+    return `<svg viewBox="0 0 ${W} ${H}" class="chart-svg"><text x="${W / 2}" y="${H / 2}" text-anchor="middle" fill="#8b859c" font-size="11">推移データを蓄積中…</text></svg>`;
+  }
+  let lo = 0, hi = 0;
+  for (const v of values) { if (v < lo) lo = v; if (v > hi) hi = v; }
+  if (hi - lo < 1) hi = lo + 1;
+  const span = (hi - lo) * 1.1;
+  const top = hi + (span - (hi - lo)) / 2;
+  const innerW = W - padL - padR, innerH = H - padT - padB;
+  const yOf = (v) => padT + ((top - v) / span) * innerH;
+  const n = values.length;
+  const d = values.map((v, i) => `${i ? 'L' : 'M'}${(padL + (i / (n - 1)) * innerW).toFixed(1)},${yOf(v).toFixed(1)}`).join(' ');
+  const zeroY = yOf(0).toFixed(1);
+  return `<svg viewBox="0 0 ${W} ${H}" class="chart-svg">
+    <line x1="${padL}" y1="${zeroY}" x2="${W - padR}" y2="${zeroY}" stroke="#c9c4d6" stroke-dasharray="3 3"/>
+    <path d="${d}" fill="none" stroke="${color}" stroke-width="2" stroke-linejoin="round"/>
+    <text x="${padL}" y="11" fill="#6e6880" font-size="10">${esc(label)} 最新 ${esc(formatV(values[n - 1]))}</text>
+    <text x="${W - padR}" y="11" text-anchor="end" fill="#6e6880" font-size="10">${n}ヶ月</text>
+  </svg>`;
+}
+
+export function createGovPanelController({ containerEl, toggleBtnEl, getGame, formatYen, formatPeople, log, onMoneyChanged, onFocusLocation }) {
+  let open = false;
+  let tab = 'finance';
+  let lineFilter = 'rail';
+
+  function setOpen(next, nextTab = null) {
+    open = !!next;
+    if (nextTab) tab = nextTab;
+    containerEl.hidden = !open;
+    toggleBtnEl?.classList.toggle('on', open);
+    if (open) render();
+  }
+
+  toggleBtnEl?.addEventListener('click', () => setOpen(!open));
+
+  containerEl.addEventListener('click', (e) => {
+    if (e.target === containerEl || e.target.closest('[data-close-gov]')) { setOpen(false); return; }
+    const t = e.target.closest('[data-gov-tab]');
+    if (t) { tab = t.dataset.govTab; render(); return; }
+    const f = e.target.closest('[data-line-filter]');
+    if (f) { lineFilter = f.dataset.lineFilter; render(); return; }
+    const game = getGame();
+    if (!game) return;
+    const issue = e.target.closest('[data-issue]');
+    if (issue) {
+      const amount = Number(issue.dataset.issue);
+      const res = issueBond(game, amount);
+      if (res.ok) {
+        log(`地方債 ${formatYen(amount)} を発行しました（年利 ${(res.bond.rate * 100).toFixed(2)}%・20年償還）`);
+        onMoneyChanged();
+      } else {
+        log(res.reason === 'limit' ? '起債上限を超えるため発行できません' : '地方債を発行できません');
+      }
+      render();
+      return;
+    }
+    const repay = e.target.closest('[data-repay]');
+    if (repay) {
+      const res = repayBond(game, repay.dataset.repay);
+      if (res.ok) {
+        log(`地方債 ${formatYen(res.amount)} を繰上償還しました`);
+        onMoneyChanged();
+      } else if (res.reason === 'money') {
+        log(`資金が足りません（繰上償還 ${formatYen(res.need)}）`);
+      }
+      render();
+      return;
+    }
+    const jump = e.target.closest('[data-jump-lon]');
+    if (jump) {
+      onFocusLocation([Number(jump.dataset.jumpLon), Number(jump.dataset.jumpLat)], jump.dataset.jumpKind, jump.dataset.jumpId);
+      setOpen(false);
+    }
+  });
+
+  function renderFinance(game) {
+    const s = game.stats;
+    const credit = creditInfo(game);
+    const ds = annualDebtService(game);
+    const hist = game.history || [];
+    const rows = [
+      ['収入', null],
+      ['住民税・事業税・固定資産税', s.tax, 'plus'],
+      ['鉄道運賃収入', s.railRevenue, 'plus'],
+      ['有料道路 通行料', s.tollRevenue, 'plus'],
+      ['港湾・空港 施設使用料', s.hubRevenue, 'plus'],
+      ['支出', null],
+      ['行政サービス費（教育・福祉・消防など）', -s.serviceCost],
+      ['インフラ・特別建物 維持費', -s.upkeep],
+      ['鉄道・有料道路 運行費', -s.transitOpCost],
+      ['地方債 元利償還', -ds],
+    ];
+    const table = rows.map(([label, v, cls]) => (v === null
+      ? `<tr class="fin-sec"><th colspan="2">${label}</th></tr>`
+      : `<tr><td>${label}</td><td class="${cls || (v < 0 ? 'neg' : '')}">${v >= 0 ? '+' : ''}${formatYen(v)}</td></tr>`)).join('');
+    const net = s.netIncome || 0;
+
+    const bondBtns = BOND_AMOUNTS.map((a) => {
+      const disabled = a > credit.room + 1;
+      const rate = quoteBondRate(game, a);
+      return `<button type="button" class="bond-btn" data-issue="${a}"${disabled ? ' disabled' : ''}>
+        <b>${formatYen(a)}</b><small>年利 ${(rate * 100).toFixed(2)}%</small></button>`;
+    }).join('');
+    const bondList = (game.bonds || []).length
+      ? `<table class="fin-table bonds"><thead><tr><th>債券</th><th>残高</th><th>年利</th><th>残り</th><th>月返済</th><th></th></tr></thead><tbody>
+        ${game.bonds.map((b) => `<tr><td>${esc(b.id.toUpperCase())}</td><td>${formatYen(b.balance)}</td><td>${(b.rate * 100).toFixed(2)}%</td>
+          <td>${Math.ceil(b.monthsLeft / 12)}年</td><td>${formatYen(b.payment)}</td>
+          <td><button type="button" class="mini-btn" data-repay="${esc(b.id)}"${game.money < b.balance ? ' disabled' : ''}>繰上償還</button></td></tr>`).join('')}
+      </tbody></table>`
+      : '<p class="muted small">発行中の地方債はありません。大型投資（新幹線・空港など）の前倒しに活用できます。</p>';
+
+    return `<div class="dash-kpis">
+        <div class="kpi"><span>所持金</span><b class="${game.money < 0 ? 'minus' : ''}">${formatYen(game.money)}</b><small>${esc(difficultyOf(game).icon)} ${esc(difficultyOf(game).name)}</small></div>
+        <div class="kpi"><span>年間収支（償還後）</span><b class="${net < 0 ? 'minus' : ''}">${net >= 0 ? '+' : ''}${formatYen(net)}</b><small>営業収支 ${formatYen(s.operatingIncome || 0)}</small></div>
+        <div class="kpi"><span>地方債残高 / 格付け</span><b>${formatYen(credit.debt)}</b><small>格付け <b class="rating r-${credit.rating}">${credit.rating}</b>・起債余力 ${formatYen(credit.room)}</small></div>
+      </div>
+      <div class="dash-grid">
+        <section class="dash-box">
+          <h3>年間収支の内訳</h3>
+          <table class="fin-table">${table}
+            <tr class="fin-total"><td>差引（年額）</td><td class="${net < 0 ? 'neg' : 'plus'}">${net >= 0 ? '+' : ''}${formatYen(net)}</td></tr>
+          </table>
+        </section>
+        <section class="dash-box">
+          <h3>所持金の推移</h3>
+          ${renderSignedChart(hist.map((h) => h.money ?? 0), { color: '#0f766e', formatV: formatYen, label: '所持金' })}
+          <h4 class="subh">年間収支の推移</h4>
+          ${renderSignedChart(hist.map((h) => h.net ?? (h.tax - h.upkeep)), { color: '#7c3aed', formatV: formatYen, label: '年間収支' })}
+        </section>
+      </div>
+      <section class="dash-box">
+        <h3>地方債の発行（${BOND_TERM_MONTHS / 12}年元利均等償還）</h3>
+        <p class="muted small">起債上限は年間収入（税＋運輸収入）の8倍。残高が増えるほど格付けが下がり金利が上がります。</p>
+        <div class="bond-row">${bondBtns}</div>
+        ${bondList}
+      </section>`;
+  }
+
+  function renderLines(game) {
+    const lines = (game.lines || []).filter((l) => (lineFilter === 'rail' ? l.mode === 'rail' : l.mode === 'road'));
+    const sorted = [...lines].sort((a, b) => b.profit - a.profit);
+    let total = 0;
+    for (const l of lines) total += l.profit;
+    const filterBtns = `<div class="seg gov-seg">
+      <button type="button" data-line-filter="rail" class="${lineFilter === 'rail' ? 'on' : ''}">鉄道</button>
+      <button type="button" data-line-filter="road" class="${lineFilter === 'road' ? 'on' : ''}">有料道路</button></div>`;
+    if (!sorted.length) {
+      return `${filterBtns}<p class="muted small" style="margin-top:12px">${lineFilter === 'rail' ? '鉄道路線がありません。駅を2つ以上置いて鉄道を開業すると、運賃収入と路線ごとの損益が表示されます。' : '高速道路・バイパス（有料）がありません。'}</p>`;
+    }
+    const maxAbs = Math.max(1, ...sorted.map((l) => Math.abs(l.profit)));
+    return `${filterBtns}
+      <p class="muted small" style="margin:10px 0">合計 営業損益 <b class="${total < 0 ? 'minus' : 'plus'}">${total >= 0 ? '+' : ''}${formatYen(total)}</b>／年（運賃 − 運行費 − 維持費）。行をクリックで地図へ移動。</p>
+      <div class="admin-table-wrap"><table class="admin-table line-table">
+        <thead><tr><th>路線区間</th><th>延長</th><th>平均断面</th><th>収入</th><th>営業損益</th></tr></thead>
+        <tbody>${sorted.map((l) => {
+          const w = Math.round((Math.abs(l.profit) / maxAbs) * 100);
+          return `<tr data-jump-lon="${l.ll[0]}" data-jump-lat="${l.ll[1]}" data-jump-kind="edge" data-jump-id="${esc(l.id)}">
+            <td><span class="line-swatch" style="background:${INFRA_EDGES[l.kind]?.color || '#888'}"></span><b>${esc(l.name)}</b></td>
+            <td>${l.lengthKm.toFixed(1)}km</td>
+            <td>${formatPeople(l.avgFlow)}/日</td>
+            <td>${formatYen(l.revenue)}</td>
+            <td class="pl-cell"><i class="${l.profit < 0 ? 'neg' : 'pos'}" style="width:${w}%"></i><span class="${l.profit < 0 ? 'minus' : 'plus'}">${l.profit >= 0 ? '+' : ''}${formatYen(l.profit)}</span></td>
+          </tr>`;
+        }).join('')}</tbody></table></div>`;
+  }
+
+  function renderGoals(game) {
+    const s = game.stats;
+    const cur = currentMilestone(game);
+    const next = nextMilestone(game);
+    const diff = difficultyOf(game);
+    const progress = next ? Math.min(1, Math.max(0, (s.pop - cur.pop) / (next.pop - cur.pop))) : 1;
+    const msList = MILESTONES.map((m, i) => {
+      const done = i <= (game.milestoneIdx || 0);
+      const unlocks = diff.unlocks && m.unlocks?.length
+        ? m.unlocks.map((k) => INFRA_EDGES[k]?.short || INFRA_EDGES[k]?.name || ({ airport: '空港', shinkansen_station: '新幹線駅' })[k] || k).join('・')
+        : '';
+      return `<li class="${done ? 'done' : ''}">
+        <span class="ms-ico">${m.icon}</span>
+        <span class="ms-body"><b>${esc(m.title)}</b><small>人口 ${formatPeople(m.pop)}${m.reward ? `・補助金 ${formatYen(m.reward * diff.rewardMult)}` : ''}${unlocks ? `・🔓 ${esc(unlocks)}` : ''}</small></span>
+        <span class="ms-state">${done ? '✅' : '🔒'}</span>
+      </li>`;
+    }).join('');
+    const got = game.achievements || {};
+    const achCount = ACHIEVEMENTS.filter((a) => got[a.id] != null).length;
+    const achGrid = ACHIEVEMENTS.map((a) => {
+      const done = got[a.id] != null;
+      return `<div class="ach ${done ? 'done' : ''}" title="${esc(a.desc)}">
+        <span class="ach-ico">${a.icon}</span>
+        <b>${esc(a.title)}</b>
+        <small>${esc(a.desc)}</small>
+        <em>${done ? '達成済み' : `報酬 ${formatYen(a.reward * diff.rewardMult)}`}</em>
+      </div>`;
+    }).join('');
+    return `<div class="goal-hero">
+        <span class="goal-ico">${cur.icon}</span>
+        <div class="goal-main">
+          <div class="goal-title">現在の称号：<b>${esc(cur.title)}</b></div>
+          ${next ? `<div class="goal-bar"><i style="width:${(progress * 100).toFixed(1)}%"></i></div>
+          <div class="muted small">次の称号「${esc(next.title)}」まで あと ${formatPeople(Math.max(0, next.pop - s.pop))}（人口 ${formatPeople(s.pop)} / ${formatPeople(next.pop)}）</div>`
+          : '<div class="muted small">最高位の称号に到達しました！</div>'}
+        </div>
+      </div>
+      <div class="dash-grid">
+        <section class="dash-box">
+          <h3>称号と解放</h3>
+          ${diff.unlocks ? '' : '<p class="muted small">「やさしい」では全施設が最初から解放されています。</p>'}
+          <ol class="ms-list">${msList}</ol>
+        </section>
+        <section class="dash-box">
+          <h3>実績（${achCount} / ${ACHIEVEMENTS.length}）</h3>
+          <div class="ach-grid">${achGrid}</div>
+        </section>
+      </div>`;
+  }
+
+  function renderHappy(game) {
+    const sat = game.satisfaction || { overall: 0, parts: {} };
+    const bars = HAPPY_PARTS.map((p) => {
+      const v = sat.parts?.[p.id] ?? 0;
+      return `<div class="hp-row" title="${esc(p.tip)}">
+        <span>${p.label}</span>
+        <div class="hp-bar"><i style="width:${pct(v)};background:${v >= 0.7 ? '#16a34a' : v >= 0.5 ? '#eab308' : '#ef4444'}"></i></div>
+        <b>${pct(v)}</b>
+      </div>`;
+    }).join('');
+    // 不満の大きい地区（人口のある 250m セル）
+    const worst = [...game.world.mesh.cells.values()]
+      .filter((c) => c.pop >= 150 && c.happyParts)
+      .sort((a, b) => a.happy - b.happy)
+      .slice(0, 6);
+    const worstPart = (c) => {
+      let k = 'commute', v = 2;
+      for (const p of HAPPY_PARTS) {
+        const x = c.happyParts[p.id];
+        if (x != null && x < v) { v = x; k = p.id; }
+      }
+      return HAPPY_PARTS.find((p) => p.id === k)?.label || '';
+    };
+    const advice = HAPPY_PARTS
+      .filter((p) => (sat.parts?.[p.id] ?? 1) < 0.55)
+      .map((p) => `<li><b>${p.label}</b>：${esc(p.tip)}</li>`).join('');
+    return `<div class="goal-hero">
+        <span class="goal-ico">${happyFace(sat.overall)}</span>
+        <div class="goal-main">
+          <div class="goal-title">住民満足度 <b>${pct(sat.overall)}</b></div>
+          <div class="muted small">満足度が高いほど転入が増え、住宅地が育ちやすくなります。60%を下回ると転出超過に傾きます。</div>
+        </div>
+      </div>
+      <div class="dash-grid">
+        <section class="dash-box"><h3>満足度の内訳（人口加重）</h3>${bars}
+          ${advice ? `<h4 class="subh">改善のヒント</h4><ul class="advice">${advice}</ul>` : ''}
+        </section>
+        <section class="dash-box"><h3>不満の大きい地区</h3>
+          ${worst.length ? `<ol class="rank">${worst.map((c) => `<li data-jump-lon="${c.ll[0]}" data-jump-lat="${c.ll[1]}" data-jump-kind="cell" data-jump-id="${esc(c.key)}">
+            <span>${esc(((a) => a.district || a.muniShort)(c._admin || resolveAdminAt(c.ll[0], c.ll[1])))}（${esc(worstPart(c))}）</span><b>${pct(c.happy)}</b></li>`).join('')}</ol>`
+            : '<p class="muted small">住民がまだいません。</p>'}
+          <p class="muted small">GIS オーバーレイ「満足度」で地図上でも確認できます。</p>
+        </section>
+      </div>`;
+  }
+
+  function render() {
+    if (!open) return;
+    const game = getGame();
+    if (!game?.stats) return;
+    let body = '';
+    if (tab === 'finance') body = renderFinance(game);
+    else if (tab === 'lines') body = renderLines(game);
+    else if (tab === 'goals') body = renderGoals(game);
+    else body = renderHappy(game);
+    containerEl.innerHTML = `<div class="dash-card">
+      <div class="dash-head">
+        <div><h2>経営パネル</h2><p class="muted small">財政・地方債・路線ごとの損益・称号と実績・住民満足度</p></div>
+        <button class="dash-close" data-close-gov="1" title="閉じる（F / Esc）">✕</button>
+      </div>
+      <div class="gov-tabs">${TABS.map((t) => `<button type="button" data-gov-tab="${t.id}" class="${t.id === tab ? 'on' : ''}">${t.label}</button>`).join('')}</div>
+      ${body}
+    </div>`;
+  }
+
+  return { isOpen: () => open, setOpen, toggle: () => setOpen(!open), render };
+}

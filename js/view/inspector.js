@@ -6,6 +6,7 @@ import { resolveAdminAt, aggregateAdminStats } from '../config/places.js';
 import { evaluateUpgradeCost, resolveEdgeGrade } from '../model/cost.js';
 import { llToGrid, totalJobs } from '../model/grid.js';
 import { sampleTerrain } from '../terrain.js';
+import { isRevenueEdgeKind, findLineOfEdge } from '../sim/finance.js';
 
 const pct = (x) => `${Math.round((x || 0) * 100)}%`;
 
@@ -127,6 +128,27 @@ function renderEditableHeader(title, kind, id) {
   </form>`;
 }
 
+// 路線区間・単一区間の年間損益（運賃/通行料 − 運行費 − 維持費）
+function renderEdgeFinance(e, line, formatYen) {
+  if (!isRevenueEdgeKind(e.kind)) {
+    return `<p class="muted small fin-note">一般道路は無料のため運賃収入はありません。沿線の発展による税収増で投資を回収します。</p>`;
+  }
+  const isRail = INFRA_EDGES[e.kind]?.mode === 'rail';
+  const row = (label, v, cls = '') => `<dt>${label}</dt><dd class="${cls}">${formatYen(v)}</dd>`;
+  const pl = (v) => (v >= 0 ? 'plus' : 'minus');
+  return `<div class="fin-box">
+    <div class="fin-title">${isRail ? '🚃 鉄道事業の収支（年額）' : '🛣️ 有料道路の収支（年額）'}</div>
+    ${line && line.edgeIds.length > 1 ? `<div class="fin-line">${esc(line.name)}（${line.lengthKm.toFixed(1)}km・${line.edgeIds.length}区間）</div>` : ''}
+    <dl>
+      ${row(isRail ? '運賃収入' : '通行料収入', line ? line.revenue : e.revenue, 'plus')}
+      ${row('運行費', -(line ? line.opCost : e.opCost))}
+      ${row('施設維持費', -(line ? line.upkeep : e.upkeep || 0))}
+      ${row('営業損益', line ? line.profit : e.profit, pl(line ? line.profit : e.profit))}
+    </dl>
+    ${(line ? line.profit : e.profit) < 0 ? `<p class="muted small">${isRail ? '利用者が少なく赤字です。沿線の住宅・オフィス開発や駅の追加で需要を育てましょう。' : '交通量が少なく赤字です。ICの追加や沿線の工業・物流開発で利用を増やしましょう。'}</p>` : ''}
+  </div>`;
+}
+
 export function renderInspector({ el, game, selected, formatYen, formatPeople, onClearSelection }) {
   if (!el || !game) return;
   const s = game.stats;
@@ -207,6 +229,7 @@ export function renderInspector({ el, game, selected, formatYen, formatPeople, o
       <dt>混雑率</dt><dd class="${congPct >= 90 ? 'minus' : ''}">${congPct}%</dd>
       <dt>接続路線</dt><dd>${deg} 本（乗換 ${transfers}）</dd>
       <dt>年間維持費</dt><dd>${formatYen(n.upkeep)}</dd>
+      ${n.revenue ? `<dt>施設使用料収入</dt><dd class="plus">${formatYen(n.revenue)}/年</dd>` : ''}
       </dl>${congPct >= 95 ? '<p class="warn-box">拠点の処理容量に近づいています。周辺にバイパス路線や別拠点を分散配置すると混雑が緩和します。</p>' : ''}${n.description ? `<p class="muted small">${esc(n.description)}</p>` : ''}${backBtn}`;
     return;
   }
@@ -249,6 +272,7 @@ export function renderInspector({ el, game, selected, formatYen, formatPeople, o
       <dt>混雑率</dt><dd class="${congPct >= 90 ? 'minus' : ''}">${congPct}%</dd>
       <dt>年間維持費</dt><dd>${formatYen(e.upkeep)}</dd>
       </dl>
+      ${renderEdgeFinance(e, findLineOfEdge(game.lines, e.id), formatYen)}
       <div class="upgrade-box" data-edge-id="${esc(e.id)}">
         <div class="upgrade-title"><span>🔧 路線のアップグレード・構造改良</span></div>
         <div class="upgrade-grid">
@@ -290,6 +314,8 @@ export function renderInspector({ el, game, selected, formatYen, formatPeople, o
       <dt>地域GDP寄与</dt><dd>${formatYen(cell.gdp || 0)}/年</dd>
       <dt>到達性(職/商/物)</dt><dd>${pct(cell.access.job)} / ${pct(cell.access.market)} / ${pct(cell.access.freight)}</dd>
       <dt>周辺混雑度</dt><dd>${pct(cell.congestion)}</dd>
+      ${cell.pop > 0 && cell.happyParts ? `<dt>住民満足度</dt><dd class="${cell.happy < 0.5 ? 'minus' : ''}">${pct(cell.happy)}</dd>
+      <dt>└ 通勤/渋滞/環境</dt><dd>${pct(cell.happyParts.commute)} / ${pct(cell.happyParts.traffic)} / ${pct(cell.happyParts.environment)}</dd>` : ''}
       <dt>標高 / 傾斜</dt><dd>${t && !t.isWater ? `${t.elev.toFixed(0)}m / ${(t.slope * 100).toFixed(1)}%` : '—'}</dd>
       <dt>水辺 / 適性</dt><dd>${t ? `${pct(t.waterfront)} / ${pct(t.buildable)}` : '読込中'}</dd>
       </dl>${zDef?.note ? `<p class="muted small" style="margin:8px 0 0">${esc(zDef.note)}</p>` : ''}${backBtn}`;

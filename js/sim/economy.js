@@ -2,6 +2,7 @@
 import { CELL_KM, TAZ_STRIDE } from '../config/constants.js';
 import { tazCoords } from '../model/grid.js';
 import { computeWorldUpkeep, createEmptyStats } from '../model/world.js';
+import { computeTransportFinance, annualDebtService, totalDebt } from './finance.js';
 
 const CELL_AREA_M2 = (CELL_KM * 1000) * (CELL_KM * 1000); // 62,500 m²
 
@@ -22,7 +23,11 @@ const TAX_PER_JOB = {
   industry: 320000,
   agriculture: 90000,
 };
-const PROPERTY_TAX_RATE = 0.0045;
+// 固定資産税（評価額ベース。地価モデルの都心プレミアムが大きいため実効税率は低めに設定）
+const PROPERTY_TAX_RATE = 0.0009;
+// 行政サービス費（教育・福祉・消防・ごみ処理等の住民1人あたり年間経費、円）
+const SERVICE_COST_PER_POP = 200000;
+const SERVICE_COST_PER_JOB = 25000;
 
 export function stepEconomy(game, { demand, traffic = null, tazCtx = null } = {}) {
   const { mesh, graph } = game.world;
@@ -146,7 +151,22 @@ export function stepEconomy(game, { demand, traffic = null, tazCtx = null } = {}
   s.tax = Math.round(tax);
   s.upkeep = Math.round(computeWorldUpkeep(game.world));
 
-  game.money += (s.tax - s.upkeep) / 12;
+  // 運輸事業（運賃・通行料・港湾/空港使用料）の損益
+  const fin = computeTransportFinance(graph);
+  s.transitRevenue = fin.revenue;
+  s.railRevenue = fin.railRevenue;
+  s.tollRevenue = fin.tollRevenue;
+  s.hubRevenue = fin.hubRevenue;
+  s.transitOpCost = fin.opCost;
+  s.debtService = Math.round(annualDebtService(game));
+  s.debt = Math.round(totalDebt(game));
+  s.serviceCost = Math.round(s.pop * SERVICE_COST_PER_POP + s.jobs * SERVICE_COST_PER_JOB);
+  s.operatingIncome = s.tax + s.transitRevenue - s.transitOpCost - s.upkeep - s.serviceCost;
+  s.netIncome = s.operatingIncome - s.debtService;
+  game.lines = fin.lines;
+
+  // 元利償還は stepSimulation 側で月1回だけ差し引く（再計算時に二重計上しないため）
+  game.money += s.operatingIncome / 12;
   game.stats = s;
 
   // 月次履歴をリングバッファで蓄積（最大240ヶ月=20年分）
@@ -158,6 +178,10 @@ export function stepEconomy(game, { demand, traffic = null, tazCtx = null } = {}
     gdp: s.gdp,
     tax: s.tax,
     upkeep: s.upkeep,
+    fare: s.transitRevenue,
+    net: s.netIncome,
+    money: Math.round(game.money),
+    happy: Math.round((game.satisfaction?.overall || 0) * 1000) / 1000,
     modeShare: {
       rail: Math.round((s.modeShare.rail || 0) * 1000) / 1000,
       shinkansen: Math.round((s.modeShare.shinkansen || 0) * 1000) / 1000,

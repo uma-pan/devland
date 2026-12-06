@@ -1,6 +1,8 @@
 // 新ハイブリッドモデル（MeshGrid × InfraGraph）の統合 World コンテナと v3 シリアライズ
 import { getRegion, DEFAULT_REGION_ID } from '../config/regions.js';
 import { START_MONEY } from '../config/constants.js';
+import { DIFFICULTIES, DEFAULT_DIFFICULTY } from '../config/progression.js';
+import { sanitizeSnapshots } from '../sim/timelapse.js';
 import { MeshGrid } from './grid.js';
 import { InfraGraph } from './graph.js';
 import { StreetNetwork } from './streets.js';
@@ -20,6 +22,16 @@ export function createEmptyStats() {
     gdpBySector: { primary: 0, secondary: 0, commercial: 0, office: 0, transport: 0 },
     tax: 0,
     upkeep: 0,
+    transitRevenue: 0,
+    railRevenue: 0,
+    tollRevenue: 0,
+    hubRevenue: 0,
+    transitOpCost: 0,
+    serviceCost: 0,
+    debtService: 0,
+    debt: 0,
+    operatingIncome: 0,
+    netIncome: 0,
     demand: { R: 0.6, C: 0.3, O: 0.25, I: 0.45, A: 0.2 },
     modeShare: { rail: 0, shinkansen: 0, road: 0, walk: 1 },
     passengerKm: { rail: 0, shinkansen: 0, road: 0, walk: 0 },
@@ -45,15 +57,33 @@ export function createWorld(region = getRegion(DEFAULT_REGION_ID)) {
   return { mesh, graph, streets, buildings };
 }
 
-export function createGameState(region = getRegion(DEFAULT_REGION_ID)) {
+// 経営・進行状態（難易度・地方債・称号・実績・タイムラプス）の初期値
+function createProgressState(difficulty = DEFAULT_DIFFICULTY) {
+  return {
+    difficulty: DIFFICULTIES[difficulty] ? difficulty : DEFAULT_DIFFICULTY,
+    bonds: [],
+    nextBondNum: 0,
+    milestoneIdx: 0,
+    achievements: {},
+    achievementStreak: {},
+    negativeMonths: 0,
+    snapshots: [],
+    satisfaction: null,
+    lines: [],
+  };
+}
+
+export function createGameState(region = getRegion(DEFAULT_REGION_ID), { difficulty = DEFAULT_DIFFICULTY } = {}) {
+  const progress = createProgressState(difficulty);
   return {
     version: SAVE_VERSION,
     regionId: region.id,
     monthIndex: 0,
-    money: START_MONEY,
+    money: DIFFICULTIES[progress.difficulty]?.startMoney ?? START_MONEY,
     world: createWorld(region),
     stats: createEmptyStats(),
     history: [],
+    ...progress,
     ready: false,
   };
 }
@@ -69,6 +99,14 @@ export function serializeGame(game) {
     streets: game.world.streets ? game.world.streets.serialize() : null,
     buildings: game.world.buildings ? game.world.buildings.serialize() : [],
     history: (game.history || []).slice(-240),
+    difficulty: game.difficulty,
+    bonds: (game.bonds || []).map((b) => ({ ...b })),
+    nextBondNum: game.nextBondNum || 0,
+    milestoneIdx: game.milestoneIdx || 0,
+    achievements: game.achievements || {},
+    achievementStreak: game.achievementStreak || {},
+    negativeMonths: game.negativeMonths || 0,
+    snapshots: game.snapshots || [],
   };
 }
 
@@ -83,8 +121,19 @@ export function deserializeGame(data, { sampleTerrain = true } = {}) {
     world: { mesh: new MeshGrid(), graph: new InfraGraph(), streets: new StreetNetwork(), buildings: new BuildingRegistry() },
     stats: createEmptyStats(),
     history: Array.isArray(data.history) ? data.history.slice(-240) : [],
+    // 旧セーブ（難易度導入前）は「やさしい」相当（制限なし）として復元する
+    ...createProgressState(data.difficulty || 'easy'),
     ready: false,
   };
+  game.bonds = Array.isArray(data.bonds)
+    ? data.bonds.filter((b) => b && Number.isFinite(b.balance) && b.balance > 0)
+    : [];
+  game.nextBondNum = Number(data.nextBondNum) || game.bonds.length;
+  game.milestoneIdx = Number(data.milestoneIdx) || 0;
+  game.achievements = data.achievements && typeof data.achievements === 'object' ? { ...data.achievements } : {};
+  game.achievementStreak = data.achievementStreak && typeof data.achievementStreak === 'object' ? { ...data.achievementStreak } : {};
+  game.negativeMonths = Number(data.negativeMonths) || 0;
+  game.snapshots = sanitizeSnapshots(data.snapshots);
   game.world.graph.deserialize(data.graph);
   game.world.mesh.deserialize(data.cells || [], { sample: sampleTerrain });
   if (data.streets) game.world.streets.deserialize(data.streets);
