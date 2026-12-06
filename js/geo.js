@@ -88,6 +88,83 @@ function circumR(a, b, c) {
   return (ab * bc * ca) / (2 * area2);
 }
 
+// 路線の各セグメント局所曲線半径と屈曲度（単位距離あたりの累積転向角 rad/km）を解析する
+export function analyzePathCurvature(path) {
+  if (!path || path.length < 2) {
+    return { totalLenKm: 0, minRadiusKm: Infinity, totalTurnRad: 0, sinuosityRadPerKm: 0, segments: [] };
+  }
+  const P = path.map(toXY);
+  const n = P.length;
+  const segLens = new Float64Array(n - 1);
+  let totalLenKm = 0;
+  for (let i = 0; i < n - 1; i++) {
+    const l = Math.hypot(P[i + 1][0] - P[i][0], P[i + 1][1] - P[i][1]);
+    segLens[i] = l;
+    totalLenKm += l;
+  }
+  if (n === 2 || totalLenKm < 1e-6) {
+    return {
+      totalLenKm,
+      minRadiusKm: Infinity,
+      totalTurnRad: 0,
+      sinuosityRadPerKm: 0,
+      segments: totalLenKm > 0 ? [{ lenKm: totalLenKm, radiusKm: Infinity }] : [],
+    };
+  }
+
+  // 累積距離（広めのウィンドウでの緩カーブ半径検出用）
+  const cum = new Float64Array(n);
+  for (let i = 1; i < n; i++) cum[i] = cum[i - 1] + segLens[i - 1];
+
+  const vertexR = new Float64Array(n);
+  vertexR.fill(Infinity);
+  let totalTurnRad = 0;
+  let minR = Infinity;
+
+  for (let i = 1; i < n - 1; i++) {
+    const l1 = segLens[i - 1];
+    const l2 = segLens[i];
+    if (l1 < 1e-5 || l2 < 1e-5) continue;
+    const dx1 = (P[i][0] - P[i - 1][0]) / l1;
+    const dy1 = (P[i][1] - P[i - 1][1]) / l1;
+    const dx2 = (P[i + 1][0] - P[i][0]) / l2;
+    const dy2 = (P[i + 1][1] - P[i][1]) / l2;
+    const dot = Math.max(-1, Math.min(1, dx1 * dx2 + dy1 * dy2));
+    const theta = Math.acos(dot);
+    if (theta > 0.01) totalTurnRad += theta;
+
+    // 隣接3点の外接円半径（急な折れや小カーブを正確に捉える）
+    let r = circumR(P[i - 1], P[i], P[i + 1]);
+    // 細分化された円弧では前後 ~0.12km の3点外接円も併せて評価する
+    let iPrev = i - 1;
+    while (iPrev > 0 && cum[i] - cum[iPrev] < 0.12) iPrev--;
+    let iNext = i + 1;
+    while (iNext < n - 1 && cum[iNext] - cum[i] < 0.12) iNext++;
+    if (iPrev !== i - 1 || iNext !== i + 1) {
+      const rWin = circumR(P[iPrev], P[i], P[iNext]);
+      if (rWin < r) r = rWin;
+    }
+    vertexR[i] = r;
+    if (r < minR) minR = r;
+  }
+
+  const segments = [];
+  for (let i = 0; i < n - 1; i++) {
+    const l = segLens[i];
+    if (l < 1e-6) continue;
+    const r = Math.min(vertexR[i], vertexR[i + 1]);
+    segments.push({ lenKm: l, radiusKm: r });
+  }
+
+  return {
+    totalLenKm,
+    minRadiusKm: minR,
+    totalTurnRad,
+    sinuosityRadPerKm: totalLenKm > 0 ? totalTurnRad / totalLenKm : 0,
+    segments,
+  };
+}
+
 // 点から折れ線への最近点
 export function nearestOnPath(pt, path) {
   let best = { d: Infinity, idx: -1 };

@@ -155,21 +155,31 @@ export const REF_ROAD_LAYERS = ['ref-pref-road', 'ref-national-road', 'ref-expre
 export const REF_RAIL_LAYERS = ['ref-rail'];
 export const REF_GUIDE_LAYERS = [...REF_ROAD_LAYERS, ...REF_RAIL_LAYERS];
 
-export function setRefGuideVisible(map, visible) {
-  const vis = visible ? 'visible' : 'none';
-  for (const id of REF_GUIDE_LAYERS) {
-    if (map.getLayer(id)) map.setLayoutProperty(id, 'visibility', vis);
+// 現実路線ガイドのオンデマンド表示（null: 全非表示 / 'road': 国道中心 / 'highway': 高速中心 / 'rail': 鉄道のみ）
+export function setRefGuideMode(map, mode = null) {
+  const show = (id, on, opacity) => {
+    if (!map.getLayer(id)) return;
+    map.setLayoutProperty(id, 'visibility', on ? 'visible' : 'none');
+    if (on && opacity != null) map.setPaintProperty(id, 'line-opacity', opacity);
+  };
+  if (mode === 'road') {
+    show('ref-national-road', true, 0.42);
+    show('ref-pref-road', true, 0.24);
+    show('ref-expressway', false);
+    show('ref-rail', false);
+  } else if (mode === 'highway') {
+    show('ref-expressway', true, 0.48);
+    show('ref-national-road', true, 0.22);
+    show('ref-pref-road', false);
+    show('ref-rail', false);
+  } else if (mode === 'rail') {
+    show('ref-rail', true, 0.48);
+    show('ref-national-road', false);
+    show('ref-pref-road', false);
+    show('ref-expressway', false);
+  } else {
+    for (const id of REF_GUIDE_LAYERS) show(id, false);
   }
-}
-
-export function setRefGuideEmphasis(map, mode = null) {
-  const roadOp = mode === 'road' ? 0.88 : mode === 'rail' ? 0.24 : 0.62;
-  const prefOp = mode === 'road' ? 0.62 : mode === 'rail' ? 0.16 : 0.42;
-  const railOp = mode === 'rail' ? 0.92 : mode === 'road' ? 0.28 : 0.68;
-  if (map.getLayer('ref-pref-road')) map.setPaintProperty('ref-pref-road', 'line-opacity', prefOp);
-  if (map.getLayer('ref-national-road')) map.setPaintProperty('ref-national-road', 'line-opacity', roadOp);
-  if (map.getLayer('ref-expressway')) map.setPaintProperty('ref-expressway', 'line-opacity', roadOp);
-  if (map.getLayer('ref-rail')) map.setPaintProperty('ref-rail', 'line-opacity', railOp);
 }
 
 export function initWorldLayers(map) {
@@ -183,7 +193,7 @@ export function initWorldLayers(map) {
     });
   }
 
-  // 現実の国道・高速道路・鉄道路線ガイド（国土地理院最適化ベクトルタイル gsivt を利用）
+  // 現実の国道・高速道路・鉄道路線ガイド（デフォルト非表示。現実なぞり選択時のみ該当種別をうっすら表示）
   if (map.getSource('gsivt')) {
     if (!map.getLayer('ref-pref-road')) {
       map.addLayer({
@@ -191,13 +201,13 @@ export function initWorldLayers(map) {
         type: 'line',
         source: 'gsivt',
         'source-layer': 'RdCL',
-        minzoom: 10.5,
+        minzoom: 11,
         filter: ['==', ['get', 'vt_rdctg'], '都道府県道'],
-        layout: { 'line-cap': 'round', 'line-join': 'round' },
+        layout: { visibility: 'none', 'line-cap': 'round', 'line-join': 'round' },
         paint: {
-          'line-color': '#c79a2b',
-          'line-width': ['interpolate', ['linear'], ['zoom'], 10.5, 1.0, 14, 2.2],
-          'line-opacity': 0.42,
+          'line-color': '#b88c24',
+          'line-width': ['interpolate', ['linear'], ['zoom'], 11, 0.9, 14, 1.9],
+          'line-opacity': 0.24,
         },
       });
     }
@@ -208,11 +218,11 @@ export function initWorldLayers(map) {
         source: 'gsivt',
         'source-layer': 'RdCL',
         filter: ['in', ['get', 'vt_rdctg'], ['literal', ['国道', '主要道路']]],
-        layout: { 'line-cap': 'round', 'line-join': 'round' },
+        layout: { visibility: 'none', 'line-cap': 'round', 'line-join': 'round' },
         paint: {
           'line-color': '#dc4c3e',
-          'line-width': ['interpolate', ['linear'], ['zoom'], 6, 1.0, 10, 1.8, 14, 3.2],
-          'line-opacity': 0.62,
+          'line-width': ['interpolate', ['linear'], ['zoom'], 6, 0.9, 10, 1.6, 14, 2.8],
+          'line-opacity': 0.42,
         },
       });
     }
@@ -223,11 +233,11 @@ export function initWorldLayers(map) {
         source: 'gsivt',
         'source-layer': 'RdCL',
         filter: ['any', ['==', ['get', 'vt_rdctg'], '高速自動車国道等'], ['==', ['get', 'vt_motorway'], 1]],
-        layout: { 'line-cap': 'round', 'line-join': 'round' },
+        layout: { visibility: 'none', 'line-cap': 'round', 'line-join': 'round' },
         paint: {
           'line-color': '#16a34a',
-          'line-width': ['interpolate', ['linear'], ['zoom'], 6, 1.3, 10, 2.3, 14, 3.8],
-          'line-opacity': 0.62,
+          'line-width': ['interpolate', ['linear'], ['zoom'], 6, 1.1, 10, 2.0, 14, 3.4],
+          'line-opacity': 0.48,
         },
       });
     }
@@ -237,12 +247,12 @@ export function initWorldLayers(map) {
         type: 'line',
         source: 'gsivt',
         'source-layer': 'RailCL',
-        layout: { 'line-cap': 'round', 'line-join': 'round' },
+        layout: { visibility: 'none', 'line-cap': 'round', 'line-join': 'round' },
         paint: {
           'line-color': '#4338ca',
-          'line-width': ['interpolate', ['linear'], ['zoom'], 6, 1.1, 10, 2.0, 14, 3.2],
+          'line-width': ['interpolate', ['linear'], ['zoom'], 6, 1.0, 10, 1.8, 14, 2.8],
           'line-dasharray': [3, 2],
-          'line-opacity': 0.68,
+          'line-opacity': 0.48,
         },
       });
     }
@@ -347,19 +357,19 @@ export function initWorldLayers(map) {
     },
   });
 
-  // 6車線大通り・高速道路系の中央分離帯（道路の格を視覚的に区別）
+  // 4車線以上の国道・大通り・バイパス・高速道路の中央分離帯（車線数に応じて太さを変えて格を区別）
   map.addLayer({
     id: 'infra-road-divider',
     type: 'line',
     source: 'infra-edges',
     minzoom: 9.5,
-    filter: ['in', ['get', 'kind'], ['literal', ['avenue', 'bypass', 'highway', 'highway_wide']]],
+    filter: ['==', ['get', 'hasDivider'], true],
     layout: { 'line-cap': 'round', 'line-join': 'round' },
     paint: {
-      'line-color': ['match', ['get', 'kind'], 'avenue', 'rgba(255,255,255,0.78)', 'rgba(255,255,255,0.72)'],
+      'line-color': 'rgba(255,255,255,0.74)',
       'line-width': ['interpolate', ['linear'], ['zoom'],
-        9.5, ['match', ['get', 'kind'], 'highway_wide', 1.15, 'avenue', 0.85, 0.7],
-        14,  ['match', ['get', 'kind'], 'highway_wide', 2.4, 'avenue', 1.8, 1.4],
+        9.5, ['case', ['>=', ['get', 'tracks'], 6], 1.15, 0.72],
+        14,  ['case', ['>=', ['get', 'tracks'], 6], 2.3, 1.45],
       ],
     },
   });

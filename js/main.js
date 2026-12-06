@@ -18,8 +18,7 @@ import {
   initWorldLayers,
   setOverlayMode,
   setZoningHighlight,
-  setRefGuideVisible,
-  setRefGuideEmphasis,
+  setRefGuideMode,
   updateMeshLayer,
   updateMeshCellsOnly,
   updateLocalStreetsLayer,
@@ -330,10 +329,10 @@ $('info').addEventListener('click', (e) => {
 
 // ---------- ツール連携 ----------
 const HINTS = {
-  view: 'セル・建物・駅・路線・港湾・空港をクリックで詳細表示。WASDで移動、Mで現実路線ガイド切替、Tで2.5D/2D切替。',
-  road: 'クリックごとに骨格道路を敷設。Q / C / Tab で なめらか⇔直線⇔現実なぞり 切替（現実の国道・高速に沿線吸着）。Shiftで一時直線、右クリック/Escで終了。',
-  rail: 'クリックごとに鉄道・新幹線を敷設。Q / C / Tab で なめらか⇔直線⇔現実なぞり 切替（現実の鉄道路線に沿線吸着）。右クリック/Escで終了。',
-  facility: '在来線に鉄道駅、新幹線に新幹線駅、高速道路・都市バイパスに高速ICを配置します。',
+  view: 'セル・建物・駅・路線・港湾・空港をクリックで詳細表示。WASDで移動、右ドラッグで回転・傾き、Tで2.5D/2D切替。',
+  road: '車線数と最高速度を自由に設定して敷設。「現実なぞり」を選ぶと現実の国道・高速がうっすら表示され沿線トレースできます（Q/C切替）。',
+  rail: '路面電車〜新幹線まで6種＋線数・最高速度を自由に設定。「現実なぞり」で現実の鉄道路線が表示されます（Q/C切替）。',
+  facility: '在来線・地下鉄・LRTに鉄道駅、新幹線に新幹線駅、高速道路・バイパスに高速ICを配置します。',
   hub: '海岸沿いに港湾、平坦な陸地に空港を配置します。',
   zone: 'ドラッグで日本式用途地域を指定します（WASD / 中ボタンドラッグ / 2本指で移動）。',
   building: 'マップ下部の建物カタログから選び、平坦な陸地をクリックして建設します（Escで閉じる）。',
@@ -371,25 +370,31 @@ const tools = createToolController({
   onUIUpdate: () => refreshToolUI(),
 });
 
-// ---------- 現実の国道・高速・鉄道路線ガイド ON/OFF ----------
-let refGuideOn = true;
-function setRefGuide(on) {
-  refGuideOn = !!on;
-  setRefGuideVisible(map, refGuideOn);
-  const btn = $('refGuideBtn');
-  if (btn) {
-    btn.classList.toggle('on', refGuideOn);
-    btn.setAttribute('aria-pressed', String(refGuideOn));
-  }
-  tools.invalidateRefCache?.();
-}
-$('refGuideBtn')?.addEventListener('click', () => setRefGuide(!refGuideOn));
-
 // ---------- CS2 風・統一ボトムコマンドドック（PCは全ツール項目を下部表示） ----------
 let renderedDockKey = null;
+let renderedSpecKey = null;
+let lastRefGuideMode = null;
 
-function edgeCap(def) {
-  return def.defaultTracks * def.capacityPerTrack;
+function edgeCap(def, tracks = null) {
+  return (tracks || def.defaultTracks) * def.capacityPerTrack;
+}
+
+function edgeUnitCost(def, tracks = null, speedKmh = null) {
+  const t = tracks || def.defaultTracks;
+  const s = speedKmh || def.maxSpeedKmh;
+  const trackScale = 0.4 + 0.6 * (t / def.defaultTracks);
+  const speedScale = 0.72 + 0.28 * Math.pow(Math.max(0.5, s / def.maxSpeedKmh), 1.4);
+  return Math.round(def.perKm * trackScale * speedScale);
+}
+
+function trackLabel(mode, tracks) {
+  if (mode === 'rail') {
+    if (tracks === 1) return '単線';
+    if (tracks === 2) return '複線';
+    if (tracks === 4) return '複々線';
+    return `${tracks}線`;
+  }
+  return `${tracks}車線`;
 }
 
 function fmtCap(cap) {
@@ -425,19 +430,19 @@ initBottomDock();
 function renderDockCardsHTML(tool, opt) {
   if (tool === 'road' || tool === 'rail') {
     const kinds = tool === 'road' ? ROAD_EDGE_KINDS : RAIL_EDGE_KINDS;
-    const maxCap = tool === 'road' ? 150000 : 140000;
+    const maxCap = tool === 'road' ? 168000 : 210000;
     return kinds.map((k) => {
       const def = INFRA_EDGES[k];
       const cap = edgeCap(def);
       const pct = Math.min(100, Math.max(8, Math.round((cap / maxCap) * 100)));
-      return `<button type="button" class="bdock-card road-card" data-dock-opt="${tool}" data-dock-val="${k}" style="--card-accent:${def.accent || def.color}" title="${def.name}（${yen(def.perKm)}/km・最高${def.maxSpeedKmh}km/h・容量${fmtCap(cap)}）：${def.desc || ''}">
+      return `<button type="button" class="bdock-card road-card" data-dock-opt="${tool}" data-dock-val="${k}" style="--card-accent:${def.accent || def.color}" title="${def.name}（基準 ${yen(def.perKm)}/km・基準 ${def.maxSpeedKmh}km/h）：${def.desc || ''}">
         <div class="bc-top">
           <span class="bc-icon">${def.icon || '🛣️'}</span>
           <span class="bc-name">${def.short || def.name}</span>
         </div>
-        <div class="bc-cost">${yen(def.perKm)}/km</div>
+        <div class="bc-cost">${yen(def.perKm)}/km〜</div>
         <div class="bc-tag">${def.tag || `${def.maxSpeedKmh}km/h・${fmtCap(cap)}`}</div>
-        <div class="bc-cap" title="輸送容量 ${fmtCap(cap)}"><i style="width:${pct}%"></i></div>
+        <div class="bc-cap" title="基準輸送容量 ${fmtCap(cap)}"><i style="width:${pct}%"></i></div>
       </button>`;
     }).join('');
   }
@@ -500,7 +505,9 @@ function dockSummaryHTML(tool, opt) {
     const k = opt[tool];
     const def = INFRA_EDGES[k];
     if (!def) return '';
-    return `<b>${def.icon || ''} ${def.name}</b>${yen(def.perKm)}/km・最高 ${def.maxSpeedKmh}km/h・輸送容量 ${fmtCap(edgeCap(def))} — ${def.desc || ''}`;
+    const tracks = tool === 'rail' ? opt.railTracks : opt.roadTracks;
+    const speed = tool === 'rail' ? opt.railSpeed : opt.roadSpeed;
+    return `<b>${def.icon || ''} ${def.name}（${trackLabel(def.mode, tracks)}・${speed}km/h）</b>${def.desc || ''}`;
   }
   if (tool === 'facility' || tool === 'hub') {
     const def = INFRA_NODES[opt[tool]];
@@ -524,6 +531,51 @@ function dockSummaryHTML(tool, opt) {
   return '';
 }
 
+function syncSpecControls(t, opt, showSpecBar) {
+  const isEdgeTool = t === 'road' || t === 'rail';
+  const specBar = $('ddSpecBar');
+  if (specBar) specBar.hidden = !showSpecBar;
+  if (!isEdgeTool) return;
+
+  const kind = opt[t];
+  const def = INFRA_EDGES[kind];
+  if (!def) return;
+
+  const isRail = t === 'rail';
+  const tracksKey = isRail ? 'railTracks' : 'roadTracks';
+  const speedKey = isRail ? 'railSpeed' : 'roadSpeed';
+  const tracksVal = opt[tracksKey];
+  const speedVal = opt[speedKey];
+  const trackOpts = def.trackOptions || [def.defaultTracks];
+  const speedOpts = def.speedOptions || [def.maxSpeedKmh];
+
+  const specKey = `${t}:${kind}`;
+  if (renderedSpecKey !== specKey) {
+    renderedSpecKey = specKey;
+    const trackHTML = trackOpts.map((v) => `<button type="button" data-v="${v}">${trackLabel(def.mode, v)}</button>`).join('');
+    const speedHTML = speedOpts.map((v) => `<button type="button" data-v="${v}">${v}</button>`).join('');
+
+    const ddTrackSeg = $('ddTrackSeg');
+    const ddSpeedSeg = $('ddSpeedSeg');
+    if ($('ddTrackLabel')) $('ddTrackLabel').textContent = isRail ? '線数' : '車線数';
+    if (ddTrackSeg) { ddTrackSeg.dataset.opt = tracksKey; ddTrackSeg.innerHTML = trackHTML; }
+    if (ddSpeedSeg) { ddSpeedSeg.dataset.opt = speedKey; ddSpeedSeg.innerHTML = speedHTML; }
+
+    // モバイルボトムシートの車線/線数・速度ボタンも同期
+    const mTrackEl = $(isRail ? 'mRailTracks' : 'mRoadTracks');
+    const mSpeedEl = $(isRail ? 'mRailSpeed' : 'mRoadSpeed');
+    if (mTrackEl) mTrackEl.innerHTML = trackHTML;
+    if (mSpeedEl) mSpeedEl.innerHTML = speedHTML;
+  }
+
+  const unitCost = edgeUnitCost(def, tracksVal, speedVal);
+  const cap = edgeCap(def, tracksVal);
+  const metaEl = $('ddSpecMeta');
+  if (metaEl) {
+    metaEl.innerHTML = `単価 <b>${yen(unitCost)}/km</b>・輸送容量 <b>${fmtCap(cap)}</b>・最高 <b>${speedVal}km/h</b>（カーブ多いと減速）`;
+  }
+}
+
 function refreshBottomDock(t, opt) {
   const drawer = $('dockDrawer');
   if (!drawer) return;
@@ -534,12 +586,17 @@ function refreshBottomDock(t, opt) {
     ? (t === 'building' || t === 'road' || t === 'rail')
     : (t !== 'view');
   const compact = t === 'remove' || (mobile && (t === 'road' || t === 'rail'));
+  const showSpecBar = showDrawer && !compact && (t === 'road' || t === 'rail');
 
   drawer.hidden = !showDrawer;
   drawer.classList.toggle('compact-drawer', compact);
   document.body.classList.toggle('dock-drawer-open', showDrawer && !compact);
+  document.body.classList.toggle('dock-drawer-spec', showSpecBar);
   document.body.classList.toggle('dock-drawer-compact', showDrawer && compact);
-  if (!showDrawer) return;
+  if (!showDrawer) {
+    syncSpecControls(t, opt, false);
+    return;
+  }
 
   const tabsEl = $('ddTabs');
   const cardsEl = $('ddCards');
@@ -560,6 +617,8 @@ function refreshBottomDock(t, opt) {
   }
   if (curveWrap) curveWrap.hidden = !(t === 'road' || t === 'rail');
   if (brushWrap) brushWrap.hidden = !(t === 'zone' && !mobile);
+
+  syncSpecControls(t, opt, showSpecBar);
 
   if (cardsEl && !compact) {
     const nextKey = isBld ? `building:${opt.bcat}` : t;
@@ -583,10 +642,6 @@ function refreshToolUI() {
   const t = tools.getTool();
   const opt = tools.getOpt();
   document.querySelectorAll('.tools button').forEach((b) => b.classList.toggle('on', b.dataset.tool === t));
-  document.querySelectorAll('.seg button[data-v]').forEach((b) => {
-    const key = b.parentElement.dataset.opt;
-    b.classList.toggle('on', opt[key] === b.dataset.v);
-  });
   $('roadOpts').hidden = t !== 'road';
   $('railOpts').hidden = t !== 'rail';
   $('facilityOpts').hidden = t !== 'facility';
@@ -597,8 +652,15 @@ function refreshToolUI() {
     t === 'road' || t === 'rail' || t === 'facility' || t === 'hub' || t === 'zone'
   );
 
-  // CS2 風統一ボトムドック更新
+  // CS2 風統一ボトムドック更新（ここで動的スペックボタンも生成される）
   refreshBottomDock(t, opt);
+
+  // 全 .seg ボタンの選択状態を同期（動的生成された車線/速度ボタン含む）
+  document.querySelectorAll('.seg button[data-v]').forEach((b) => {
+    const key = b.parentElement?.dataset?.opt;
+    if (!key) return;
+    b.classList.toggle('on', String(opt[key]) === String(b.dataset.v));
+  });
 
   document.querySelectorAll('#zoneOpts [data-opt="zone"] button').forEach((b) => {
     const zDef = MESH_ZONES[b.dataset.v];
@@ -611,14 +673,23 @@ function refreshToolUI() {
   });
   document.querySelectorAll('#roadOpts [data-opt="road"] button, #railOpts [data-opt="rail"] button').forEach((b) => {
     const def = INFRA_EDGES[b.dataset.v];
-    if (def) b.title = `${yen(def.perKm)}/km・上限 ${def.maxSpeedKmh}km/h・容量 ${fmtCap(edgeCap(def))}`;
+    if (def) b.title = `基準 ${yen(def.perKm)}/km・基準 ${def.maxSpeedKmh}km/h・容量 ${fmtCap(edgeCap(def))}`;
   });
 
   setZoningHighlight(map, t === 'zone');
-  if ((t === 'road' || t === 'rail') && opt.curve === 'trace' && !refGuideOn) {
-    setRefGuide(true);
+
+  // 現実路線ガイドは「現実なぞり」選択中のみ、対象種別（道路→国道/高速、鉄道→鉄道）だけうっすら表示
+  let guideMode = null;
+  if (opt.curve === 'trace') {
+    if (t === 'road') guideMode = (opt.road === 'highway' || opt.road === 'highway_wide') ? 'highway' : 'road';
+    else if (t === 'rail') guideMode = 'rail';
   }
-  setRefGuideEmphasis(map, t === 'road' ? 'road' : t === 'rail' ? 'rail' : null);
+  if (guideMode !== lastRefGuideMode) {
+    lastRefGuideMode = guideMode;
+    setRefGuideMode(map, guideMode);
+    tools.invalidateRefCache?.();
+  }
+
   let hintText = HINTS[t] || '';
   if (t === 'building') {
     const def = SPECIAL_BUILDINGS[opt.building];
@@ -628,8 +699,14 @@ function refreshToolUI() {
     if (zDef) hintText = `${zDef.name}（容積率${zDef.far}%・高さ${zDef.maxHeightM}m）：${zDef.note}。WASD / 中ボタンドラッグで移動。`;
   } else if (t === 'road' || t === 'rail') {
     const def = INFRA_EDGES[opt[t]];
-    const modeNote = opt.curve === 'trace' ? '【現実なぞり中】現実の線上で始点→終点をクリックすると沿線ルートを自動トレース。' : '';
-    if (def) hintText = `${modeNote}${def.name}（${yen(def.perKm)}/km・最高${def.maxSpeedKmh}km/h・容量${fmtCap(edgeCap(def))}）：${def.desc}`;
+    const tracks = t === 'rail' ? opt.railTracks : opt.roadTracks;
+    const speed = t === 'rail' ? opt.railSpeed : opt.roadSpeed;
+    const unitCost = def ? edgeUnitCost(def, tracks, speed) : 0;
+    const cap = def ? edgeCap(def, tracks) : 0;
+    const modeNote = opt.curve === 'trace'
+      ? (t === 'rail' ? '【現実なぞり中】うっすら表示された現実の鉄道路線に沿って自動トレース。' : '【現実なぞり中】うっすら表示された現実の国道・高速に沿って自動トレース。')
+      : '';
+    if (def) hintText = `${modeNote}${def.name}（${trackLabel(def.mode, tracks)}・${speed}km/h・${yen(unitCost)}/km・容量${fmtCap(cap)}）：${def.desc}`;
   }
   $('toolHint').textContent = hintText;
   if ($('pcHint')) $('pcHint').textContent = hintText;
@@ -772,7 +849,6 @@ function ensureLoop() {
 
 map.on('load', async () => {
   initWorldLayers(map);
-  setRefGuide(refGuideOn);
   setOverlayMode(map, activeOverlay);
   const saved = loadSaved();
   game = (saved && await restoreGame(saved)) || await createNewGame();
@@ -922,8 +998,6 @@ window.addEventListener('keydown', (e) => {
   if (e.key === ' ') { setSpeed(speed ? 0 : 1); e.preventDefault(); }
   else if (e.key === 't' || e.key === 'T') {
     toggleTiltView();
-  } else if (e.key === 'm' || e.key === 'M') {
-    setRefGuide(!refGuideOn);
   } else if (e.key === 'v' || e.key === 'V') {
     const idx = OVERLAY_MODES.findIndex((m) => m.id === activeOverlay);
     selectOverlay(OVERLAY_MODES[(idx + 1) % OVERLAY_MODES.length].id);

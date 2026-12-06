@@ -94,8 +94,8 @@ export function createDashboardController({ containerEl, toggleBtnEl, getGame, f
     let railKm = 0, shinkansenKm = 0, arterialKm = 0, highwayKm = 0;
     for (const e of graph.edges.values()) {
       const def = INFRA_EDGES[e.kind];
-      if (e.kind === 'rail') railKm += e.lengthKm;
-      else if (e.kind === 'shinkansen') shinkansenKm += e.lengthKm;
+      if (e.kind === 'shinkansen') shinkansenKm += e.lengthKm;
+      else if (def?.mode === 'rail') railKm += e.lengthKm;
       else if (def?.mode === 'road') {
         if (def.directAccess) arterialKm += e.lengthKm;
         else highwayKm += e.lengthKm;

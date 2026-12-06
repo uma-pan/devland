@@ -86,16 +86,23 @@ export function renderInspector({ el, game, selected, formatYen, formatPeople, o
     if (!e) { onClearSelection(); return; }
     const def = INFRA_EDGES[e.kind];
     const congPct = Math.round((e.congestion || 0) * 100);
-    el.innerHTML = `<h3>${def.name}</h3><dl>
+    const trackLabel = e.mode === 'rail'
+      ? (e.tracks === 1 ? '単線' : e.tracks === 2 ? '複線' : e.tracks === 4 ? '複々線' : `${e.tracks}線`)
+      : `${e.tracks}車線`;
+    const targetSpd = Math.round(e.targetSpeedKmh || def.maxSpeedKmh);
+    const actualSpd = Math.round(e.designSpeedKmh);
+    const curveNote = targetSpd - actualSpd >= 4 ? ` <small class="minus">（カーブ減速 −${targetSpd - actualSpd}）</small>` : '';
+    el.innerHTML = `<h3>${def.name}（${trackLabel}）</h3><dl>
       <dt>区間延長</dt><dd>${e.lengthKm.toFixed(2)} km</dd>
-      <dt>設計最高速度</dt><dd>${Math.round(e.designSpeedKmh)} km/h</dd>
+      <dt>設定最高速度</dt><dd>${targetSpd} km/h</dd>
+      <dt>実効設計速度</dt><dd>${actualSpd} km/h${curveNote}</dd>
       <dt>実効所要時間</dt><dd>${(e.effectiveTimeMin || e.freeFlowTimeMin).toFixed(1)} 分</dd>
       <dt>旅客断面交通量</dt><dd>${formatPeople(e.flowPassenger || 0)}/日</dd>
       <dt>貨物断面交通量</dt><dd>${formatPeople(e.flowFreight || 0)}/日</dd>
       <dt>輸送容量</dt><dd>${formatPeople(e.capacity)}/日</dd>
       <dt>混雑率</dt><dd class="${congPct >= 90 ? 'minus' : ''}">${congPct}%</dd>
       <dt>年間維持費</dt><dd>${formatYen(e.upkeep)}</dd>
-      </dl>${congPct >= 90 ? '<p class="warn-box">混雑により所要時間が増大しています。並行路線・高速化・新線バイパスの検討が有効です。</p>' : ''}${backBtn}`;
+      </dl>${congPct >= 90 ? '<p class="warn-box">混雑により所要時間が増大しています。車線・線数の多い並行路線やバイパスの整備が有効です。</p>' : ''}${backBtn}`;
     return;
   }
 

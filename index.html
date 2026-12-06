@@ -56,23 +56,30 @@
 
     <section class="opts">
       <div id="roadOpts" hidden>
-        <div class="seg roads" data-opt="road">
+        <div class="seg" data-opt="road">
           <button data-v="local_road">市道</button>
-          <button data-v="arterial">主要幹線</button>
-          <button data-v="avenue">大通り</button>
+          <button data-v="arterial">国道</button>
           <button data-v="bypass">バイパス</button>
-          <button data-v="highway">高速4車</button>
-          <button data-v="highway_wide">高速6車</button>
+          <button data-v="highway">高速</button>
         </div>
+        <div class="row"><label>車線</label><div id="mRoadTracks" class="seg" data-opt="roadTracks"></div></div>
+        <div class="row"><label>速度</label><div id="mRoadSpeed" class="seg" data-opt="roadSpeed"></div></div>
         <div class="row"><label>曲線</label>
           <div class="seg" data-opt="curve"><button data-v="smooth">なめらか</button><button data-v="straight">直線</button><button data-v="trace">なぞり</button></div>
         </div>
       </div>
 
       <div id="railOpts" hidden>
-        <div class="seg" data-opt="rail">
-          <button data-v="rail">鉄道</button><button data-v="shinkansen">新幹線</button>
+        <div class="seg roads" data-opt="rail">
+          <button data-v="tram">LRT</button>
+          <button data-v="local_rail">ローカル</button>
+          <button data-v="rail">在来幹線</button>
+          <button data-v="commuter_rail">複々線</button>
+          <button data-v="subway">地下鉄</button>
+          <button data-v="shinkansen">新幹線</button>
         </div>
+        <div class="row"><label>線数</label><div id="mRailTracks" class="seg" data-opt="railTracks"></div></div>
+        <div class="row"><label>速度</label><div id="mRailSpeed" class="seg" data-opt="railSpeed"></div></div>
         <div class="row"><label>曲線</label>
           <div class="seg" data-opt="curve"><button data-v="smooth">なめらか</button><button data-v="straight">直線</button><button data-v="trace">なぞり</button></div>
         </div>
@@ -123,7 +130,6 @@
   <main id="map"></main>
   <div id="overlayHud">
     <div class="overlay-row">
-      <button id="refGuideBtn" class="tilt-btn ref-guide-btn on" title="現実の国道・高速・鉄道路線ガイドを表示/非表示（M）">現実路線</button>
       <button id="tiltBtn" class="tilt-btn on" title="2.5D 斜め俯瞰 / 2D 真上切替（T）・右ドラッグで回転/傾き">2.5D</button>
       <div id="overlayBar" role="tablist" aria-label="GISオーバーレイ"></div>
     </div>
@@ -139,7 +145,7 @@
             <div class="seg dq-curve" data-opt="curve">
               <button data-v="smooth" title="なめらか曲線（Q / C で切替）">なめらか</button>
               <button data-v="straight" title="直線（Q / C で切替・Shift押下で一時直線）">直線</button>
-              <button data-v="trace" title="現実の国道・高速・鉄道に沿って自動トレース（Q / C で切替）">現実なぞり</button>
+              <button data-v="trace" title="押すと現実の国道/鉄道がうっすら表示され沿線トレースできます（Q / C で切替）">現実なぞり</button>
             </div>
             <span class="dq-key" title="Q / C / Tab キーで なめらか⇔直線⇔現実なぞり を瞬時切替">Q / C</span>
             <button id="chainFinishBtn" class="chain-finish" type="button" hidden>敷設を終了 ✓</button>
@@ -152,6 +158,17 @@
           </div>
           <button id="ddClose" class="bdock-close" type="button" title="閉じる（Esc）">✕</button>
         </div>
+      </div>
+      <div id="ddSpecBar" class="dd-spec-bar" hidden>
+        <div class="dd-spec-group">
+          <span id="ddTrackLabel" class="dd-lbl">車線数</span>
+          <div id="ddTrackSeg" class="seg dd-spec-seg"></div>
+        </div>
+        <div class="dd-spec-group">
+          <span class="dd-lbl">最高速度</span>
+          <div id="ddSpeedSeg" class="seg dd-spec-seg"></div>
+        </div>
+        <div id="ddSpecMeta" class="dd-spec-meta"></div>
       </div>
       <div id="ddCards" class="bdock-cards"></div>
     </div>

@@ -30,7 +30,7 @@ function splitPolyline(path, xy, segIdx, t, midLL) {
 
 // 異なるエッジ種別同士が分岐・直通結合できるか
 // 一般幹線同士(directAccess=true)は直接交差点接続、高規格・高速同士(directAccess=false)はJCT接続
-// 一般道と高速はIC経由、在来線と新幹線は別軌間のため直通しない
+// 在来系鉄道同士(railGroup='conventional')は相互直通可能、新幹線は別軌間のため駅乗換リンクで接続
 export function edgeKindsCompatible(kindA, kindB) {
   if (kindA === kindB) return true;
   const a = INFRA_EDGES[kindA];
@@ -38,6 +38,9 @@ export function edgeKindsCompatible(kindA, kindB) {
   if (!a || !b) return false;
   if (a.mode === 'road' && b.mode === 'road') {
     return !!a.directAccess === !!b.directAccess;
+  }
+  if (a.mode === 'rail' && b.mode === 'rail') {
+    return (a.railGroup || 'conventional') === (b.railGroup || 'conventional');
   }
   return false;
 }
@@ -190,8 +193,8 @@ export class InfraGraph {
   }
 
   // 内部用：評価済みエッジを直接登録する
-  _insertEdge({ id = null, kind, from, to, path, tracks = null, costOverride = null }) {
-    const ev = evaluateInfraEdge(path, kind, tracks);
+  _insertEdge({ id = null, kind, from, to, path, tracks = null, maxSpeedKmh = null, costOverride = null }) {
+    const ev = evaluateInfraEdge(path, kind, tracks, maxSpeedKmh);
     const eid = id || this._allocEdgeId();
     const edge = {
       id: eid,
@@ -202,7 +205,9 @@ export class InfraGraph {
       path: path.map((pt) => [pt[0], pt[1]]),
       xy: path.map(toXY),
       lengthKm: ev.lengthKm,
+      targetSpeedKmh: ev.targetSpeedKmh,
       designSpeedKmh: ev.designSpeedKmh,
+      curvePenaltyKmh: ev.curvePenaltyKmh,
       freeFlowTimeMin: ev.freeFlowTimeMin,
       tracks: ev.tracks,
       capacity: ev.capacity,
@@ -248,14 +253,14 @@ export class InfraGraph {
     this.adj.get(edge.from)?.delete(edge.id);
     this.adj.get(edge.to)?.delete(edge.id);
 
-    const e1 = this._insertEdge({ kind: edge.kind, from: edge.from, to: midNode.id, path: pathA, tracks: edge.tracks, costOverride: costA });
-    const e2 = this._insertEdge({ kind: edge.kind, from: midNode.id, to: edge.to, path: pathB, tracks: edge.tracks, costOverride: costB });
+    const e1 = this._insertEdge({ kind: edge.kind, from: edge.from, to: midNode.id, path: pathA, tracks: edge.tracks, maxSpeedKmh: edge.targetSpeedKmh, costOverride: costA });
+    const e2 = this._insertEdge({ kind: edge.kind, from: midNode.id, to: edge.to, path: pathB, tracks: edge.tracks, maxSpeedKmh: edge.targetSpeedKmh, costOverride: costB });
 
     return { node: midNode, split: true, removedEdge: edge, newEdges: [e1, e2] };
   }
 
   // 始点・終点の自動スナップ＆エッジ分割結合を行いながら新しいエッジを敷設する
-  addEdgePath(path, kind, { tracks = null, snapKm = 0.08, fromNodeId = null, toNodeId = null } = {}) {
+  addEdgePath(path, kind, { tracks = null, maxSpeedKmh = null, snapKm = 0.08, fromNodeId = null, toNodeId = null } = {}) {
     if (!INFRA_EDGES[kind]) throw new Error(`Unknown infra edge kind: ${kind}`);
     if (!path || path.length < 2) return null;
 
@@ -305,7 +310,7 @@ export class InfraGraph {
       return null;
     }
 
-    const edge = this._insertEdge({ kind, from: fromNode.id, to: toNode.id, path: cleanPath, tracks });
+    const edge = this._insertEdge({ kind, from: fromNode.id, to: toNode.id, path: cleanPath, tracks, maxSpeedKmh });
     return { edge, fromNode, toNode, createdNodes, splitEvents };
   }
 
@@ -317,7 +322,7 @@ export class InfraGraph {
     const edgeMatches =
       kind === 'ic' ? ((e) => INFRA_EDGES[e.kind]?.mode === 'road' && !INFRA_EDGES[e.kind]?.directAccess) :
       kind === 'shinkansen_station' ? ((e) => e.kind === 'shinkansen') :
-      kind === 'station' ? ((e) => e.kind === 'rail') : null;
+      kind === 'station' ? ((e) => INFRA_EDGES[e.kind]?.mode === 'rail' && INFRA_EDGES[e.kind]?.railGroup !== 'shinkansen') : null;
     if (!edgeMatches) throw new Error(`Facility ${kind} is not placed on an edge`);
 
     // 近くに既存の同種施設がないかチェック
@@ -416,6 +421,9 @@ export class InfraGraph {
     const edgeFeatures = [];
     for (const e of this.edges.values()) {
       const def = INFRA_EDGES[e.kind];
+      const trackRatio = e.tracks / Math.max(1, def.defaultTracks || 2);
+      const dynW = Math.round(def.width * (0.72 + 0.28 * Math.sqrt(trackRatio)) * 100) / 100;
+      const hasDivider = e.mode === 'road' && (e.tracks >= 4 || !def.directAccess);
       edgeFeatures.push({
         type: 'Feature',
         properties: {
@@ -423,8 +431,9 @@ export class InfraGraph {
           kind: e.kind,
           mode: e.mode,
           color: def.color,
-          w: def.width,
+          w: dynW,
           tracks: e.tracks,
+          hasDivider,
           flow: e.flowPassenger + e.flowFreight,
           congestion: e.congestion,
         },
@@ -469,15 +478,22 @@ export class InfraGraph {
         fixed: n.fixed,
         description: n.description || undefined,
       })),
-      edges: [...this.edges.values()].map((e) => ({
-        id: e.id,
-        kind: e.kind,
-        from: e.from,
-        to: e.to,
-        path: e.path.map(round),
-        tracks: e.tracks,
-        cost: e.cost,
-      })),
+      edges: [...this.edges.values()].map((e) => {
+        const def = INFRA_EDGES[e.kind];
+        const out = {
+          id: e.id,
+          kind: e.kind,
+          from: e.from,
+          to: e.to,
+          path: e.path.map(round),
+          tracks: e.tracks,
+          cost: e.cost,
+        };
+        if (e.targetSpeedKmh && def && e.targetSpeedKmh !== def.maxSpeedKmh) {
+          out.spd = e.targetSpeedKmh;
+        }
+        return out;
+      }),
     };
   }
 
@@ -498,6 +514,7 @@ export class InfraGraph {
         to: e.to,
         path: e.path,
         tracks: e.tracks,
+        maxSpeedKmh: e.spd ?? null,
         costOverride: e.cost,
       });
     }

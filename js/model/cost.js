@@ -1,19 +1,16 @@
-// 現代広域インフラ（幹線・高速・鉄道・新幹線）の設計最高速度・建設費・維持費・輸送容量の評価
-import { pathLengthKm, minRadiusKm } from '../geo.js';
+// 現代広域インフラ（道路・鉄道）の設計速度・カーブ減速・建設費・維持費・輸送容量の評価
+import { pathLengthKm, analyzePathCurvature } from '../geo.js';
 import { elevation, slope } from '../terrain.js';
 import { INFRA_EDGES } from '../config/constants.js';
 
-export function evaluateInfraEdge(path, kind, tracks = null) {
+export function evaluateInfraEdge(path, kind, tracks = null, maxSpeedKmh = null) {
   const def = INFRA_EDGES[kind];
   if (!def) throw new Error(`Unknown infra edge kind: ${kind}`);
   const tCount = Math.max(1, Number(tracks) || def.defaultTracks);
-  const lengthKm = pathLengthKm(path);
-  const radiusKm = minRadiusKm(path, 0.15);
-
-  // 最小曲線半径による速度制限（鉄道 a=1.0、道路 a=1.5）
-  const lateralA = def.mode === 'rail' ? 1.0 : 1.5;
-  const curveSpeed = Number.isFinite(radiusKm) ? 3.6 * Math.sqrt(radiusKm * 1000 * lateralA) : def.maxSpeedKmh;
-  const designSpeedKmh = Math.max(20, Math.min(def.maxSpeedKmh, curveSpeed));
+  const targetSpeedKmh = Math.max(20, Number(maxSpeedKmh) || def.maxSpeedKmh);
+  const curv = analyzePathCurvature(path);
+  const lengthKm = curv.totalLenKm || pathLengthKm(path);
+  const radiusKm = curv.minRadiusKm;
 
   let water = 0;
   let known = 0;
@@ -54,18 +51,43 @@ export function evaluateInfraEdge(path, kind, tracks = null) {
   dev = hs.length ? dev / hs.length : 0;
 
   const avgSlope = slopeCount ? slopeSum / slopeCount : 0;
+
+  // セグメント別の局所曲線半径による速度制限＋連続カーブ（屈曲度）・急勾配による減速
+  const curveFactor = def.curveFactor || 1.0;
+  const lateralA = (def.mode === 'rail' ? 0.72 : 0.95) * curveFactor;
+  let segTimeHr = 0;
+  for (let i = 0; i < curv.segments.length; i++) {
+    const seg = curv.segments[i];
+    const vCurve = Number.isFinite(seg.radiusKm)
+      ? 3.6 * Math.sqrt(seg.radiusKm * 1000 * lateralA)
+      : targetSpeedKmh;
+    const vLocal = Math.max(18, Math.min(targetSpeedKmh, vCurve));
+    segTimeHr += seg.lenKm / vLocal;
+  }
+  const integratedSpeed = segTimeHr > 0 ? lengthKm / segTimeHr : targetSpeedKmh;
+  const sinuosityCoeff = (def.mode === 'rail' ? 0.22 : 0.28) / curveFactor;
+  const sinuosityScale = 1 / (1 + curv.sinuosityRadPerKm * sinuosityCoeff);
+  const gradeScale = 1 / (1 + Math.max(0, avgSlope - 0.02) * (def.mode === 'rail' ? 6.0 : 3.5));
+  const rawSpeed = Math.max(18, Math.min(targetSpeedKmh, integratedSpeed * sinuosityScale * gradeScale));
+  const designSpeedKmh = Math.abs(targetSpeedKmh - rawSpeed) < 1e-6 ? targetSpeedKmh : rawSpeed;
+  const curvePenaltyKmh = Math.max(0, targetSpeedKmh - designSpeedKmh);
+  const sinuosityDegPerKm = curv.sinuosityRadPerKm * (180 / Math.PI);
+
   const n = Math.max(1, known);
+  const hillScale = def.hillScale ?? 1.0;
   const adds = {
-    hill: Math.min(3.5, dev / 18 + avgSlope * 6),
+    hill: Math.min(3.5, (dev / 18 + avgSlope * 6) * hillScale),
     water: (water / n) * 4.5,
   };
   const mult = 1 + adds.hill + adds.water;
 
-  // 車線数・複線数による単価スケーリング（基準比 0.4 + 0.6 * ratio）
+  // 車線数・線数と設計最高速度による単価スケーリング
   const trackRatio = tCount / def.defaultTracks;
   const trackScale = 0.4 + 0.6 * trackRatio;
+  const speedRatio = targetSpeedKmh / def.maxSpeedKmh;
+  const speedScale = 0.72 + 0.28 * Math.pow(Math.max(0.5, speedRatio), 1.4);
 
-  const cost = Math.round(def.perKm * lengthKm * mult * trackScale);
+  const cost = Math.round(def.perKm * lengthKm * mult * trackScale * speedScale);
   const upkeep = Math.round(cost * def.upkeepRate);
   const capacity = Math.round(def.capacityPerTrack * tCount);
   const freeFlowTimeMin = lengthKm > 0 ? (lengthKm / designSpeedKmh) * 60 : 0;
@@ -74,9 +96,12 @@ export function evaluateInfraEdge(path, kind, tracks = null) {
     kind,
     mode: def.mode,
     tracks: tCount,
+    targetSpeedKmh,
     lengthKm,
     radiusKm,
     designSpeedKmh,
+    curvePenaltyKmh,
+    sinuosityDegPerKm,
     freeFlowTimeMin,
     capacity,
     adds,

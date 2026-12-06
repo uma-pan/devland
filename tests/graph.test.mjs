@@ -162,11 +162,11 @@ test('arcThenStraight forms wide sweeping curves without sharp kinks when drawin
   assert.ok(Number.isFinite(hp.radiusKm) && hp.radiusKm > 0.2);
 });
 
-test('6 road tiers form monotonic capacity/speed/cost hierarchy and connect within general vs expressway groups', async () => {
+test('4 customizable road classes scale capacity, cost, divider, and serialize custom lanes/speeds', async () => {
   const { ROAD_EDGE_KINDS } = await import('../js/config/constants.js');
   const { edgeKindsCompatible } = await import('../js/model/graph.js');
   seedFlatLand(...ORIGIN, 20);
-  assert.equal(ROAD_EDGE_KINDS.length, 6);
+  assert.equal(ROAD_EDGE_KINDS.length, 4);
 
   const straight = [ORIGIN, offsetLL(ORIGIN, 2.5, 0), offsetLL(ORIGIN, 5, 0)];
   let prevCap = 0;
@@ -182,26 +182,131 @@ test('6 road tiers form monotonic capacity/speed/cost hierarchy and connect with
     prevCost = ev.cost;
   }
 
+  // 国道はデフォルト2車線60km/hで、車線数(2→6)や最高速度(40→80)のカスタムで容量・速度・費用が変わること
+  const art2 = evaluateInfraEdge(straight, 'arterial', 2, 60);
+  const art6 = evaluateInfraEdge(straight, 'arterial', 6, 60);
+  const artSlow = evaluateInfraEdge(straight, 'arterial', 2, 40);
+  const artFast = evaluateInfraEdge(straight, 'arterial', 2, 80);
+  assert.equal(art2.tracks, 2);
+  assert.equal(art6.tracks, 6);
+  assert.equal(art6.capacity, art2.capacity * 3);
+  assert.ok(art6.cost >= art2.cost * 2.15, `6-lane arterial should cost much more than 2-lane (${art6.cost} vs ${art2.cost})`);
+  assert.equal(artSlow.designSpeedKmh, 40);
+  assert.equal(artFast.designSpeedKmh, 80);
+  assert.ok(artFast.cost > artSlow.cost, 'higher design speed should increase construction cost');
+
+  // 高速道路の暫定2車線70km/hと8車線120km/hの比較
+  const hw2 = evaluateInfraEdge(straight, 'highway', 2, 70);
+  const hw8 = evaluateInfraEdge(straight, 'highway', 8, 120);
+  assert.equal(hw8.capacity, hw2.capacity * 4);
+  assert.equal(hw2.designSpeedKmh, 70);
+  assert.equal(hw8.designSpeedKmh, 120);
+
   // 一般幹線同士・高規格高速同士は直結でき、一般道と高速は直接結合しない（IC経由）
   assert.equal(edgeKindsCompatible('local_road', 'arterial'), true);
   assert.equal(edgeKindsCompatible('arterial', 'avenue'), true);
   assert.equal(edgeKindsCompatible('bypass', 'highway'), true);
   assert.equal(edgeKindsCompatible('highway', 'highway_wide'), true);
-  assert.equal(edgeKindsCompatible('avenue', 'bypass'), false);
+  assert.equal(edgeKindsCompatible('arterial', 'bypass'), false);
   assert.equal(edgeKindsCompatible('arterial', 'highway'), false);
 
-  // 一般幹線同士のT字結合（avenue に local_road を接続）とバイパス/大動脈高速へのIC配置
+  // 車線数に応じた中央分離帯フラグとカスタム速度・車線数のセーブ往復
   const g = new InfraGraph();
-  const ave = g.addEdgePath([ORIGIN, offsetLL(ORIGIN, 4, 0)], 'avenue');
-  const branch = g.addEdgePath([offsetLL(ORIGIN, 2, 0.01), offsetLL(ORIGIN, 2, 2)], 'local_road');
-  assert.equal(branch.splitEvents.length, 1, 'local_road should split and T-connect into avenue');
-  assert.ok(ave.edge);
+  const r2 = g.addEdgePath([ORIGIN, offsetLL(ORIGIN, 4, 0)], 'arterial', { tracks: 2, maxSpeedKmh: 50 });
+  const r6 = g.addEdgePath([offsetLL(ORIGIN, 0, 2), offsetLL(ORIGIN, 4, 2)], 'arterial', { tracks: 6, maxSpeedKmh: 80 });
+  const gj = g.toGeoJSON();
+  const f2 = gj.edges.features.find((f) => f.properties.id === r2.edge.id);
+  const f6 = gj.edges.features.find((f) => f.properties.id === r6.edge.id);
+  assert.equal(f2.properties.hasDivider, false, '2-lane arterial should not render a median divider');
+  assert.equal(f6.properties.hasDivider, true, '6-lane arterial should render a median divider');
+  assert.ok(f6.properties.w > f2.properties.w, '6-lane arterial should render wider than 2-lane');
 
+  const g2 = new InfraGraph();
+  g2.deserialize(g.serialize());
+  const e2Restored = g2.getEdge(r2.edge.id);
+  const e6Restored = g2.getEdge(r6.edge.id);
+  assert.equal(e2Restored.tracks, 2);
+  assert.equal(e2Restored.targetSpeedKmh, 50);
+  assert.equal(e6Restored.tracks, 6);
+  assert.equal(e6Restored.targetSpeedKmh, 80);
+
+  // 旧セーブ互換（avenue / highway_wide）も正常に配置・IC接続可能
   g.addEdgePath([offsetLL(ORIGIN, 0, 4), offsetLL(ORIGIN, 6, 4)], 'bypass');
-  const bpIc = g.placeFacilityOnEdge(offsetLL(ORIGIN, 3, 4), 'ic', { snapKm: 0.6, name: 'バイパスIC' });
-  assert.equal(bpIc.ok, true, 'IC should be placeable on urban bypass');
-
+  assert.equal(g.placeFacilityOnEdge(offsetLL(ORIGIN, 3, 4), 'ic', { snapKm: 0.6, name: 'バイパスIC' }).ok, true);
   g.addEdgePath([offsetLL(ORIGIN, 0, 7), offsetLL(ORIGIN, 6, 7)], 'highway_wide');
-  const hwIc = g.placeFacilityOnEdge(offsetLL(ORIGIN, 3, 7), 'ic', { snapKm: 0.6, name: '大動脈IC' });
-  assert.equal(hwIc.ok, true, 'IC should be placeable on 6-lane highway_wide');
+  assert.equal(g.placeFacilityOnEdge(offsetLL(ORIGIN, 3, 7), 'ic', { snapKm: 0.6, name: '大動脈IC' }).ok, true);
 });
+
+test('6 rail varieties support conventional cross-connection, station placement, and subway hill mitigation', async () => {
+  const { RAIL_EDGE_KINDS } = await import('../js/config/constants.js');
+  const { edgeKindsCompatible } = await import('../js/model/graph.js');
+  seedFlatLand(...ORIGIN, 20);
+  assert.equal(RAIL_EDGE_KINDS.length, 6);
+
+  // 在来系5種（tram / local_rail / rail / commuter_rail / subway）は相互直結でき、新幹線とは別軌間
+  assert.equal(edgeKindsCompatible('tram', 'local_rail'), true);
+  assert.equal(edgeKindsCompatible('local_rail', 'rail'), true);
+  assert.equal(edgeKindsCompatible('rail', 'commuter_rail'), true);
+  assert.equal(edgeKindsCompatible('commuter_rail', 'subway'), true);
+  assert.equal(edgeKindsCompatible('rail', 'shinkansen'), false);
+  assert.equal(edgeKindsCompatible('subway', 'shinkansen'), false);
+
+  const g = new InfraGraph();
+  g.addEdgePath([ORIGIN, offsetLL(ORIGIN, 5, 0)], 'tram');
+  assert.equal(g.placeFacilityOnEdge(offsetLL(ORIGIN, 2.5, 0), 'station', { snapKm: 0.6, name: '電停' }).ok, true);
+
+  g.addEdgePath([offsetLL(ORIGIN, 0, 2), offsetLL(ORIGIN, 5, 2)], 'subway');
+  assert.equal(g.placeFacilityOnEdge(offsetLL(ORIGIN, 2.5, 2), 'station', { snapKm: 0.6, name: '地下鉄駅' }).ok, true);
+
+  g.addEdgePath([offsetLL(ORIGIN, 0, 4), offsetLL(ORIGIN, 5, 4)], 'shinkansen');
+  assert.equal(g.placeFacilityOnEdge(offsetLL(ORIGIN, 2.5, 4), 'station', { snapKm: 0.6, name: '誤駅' }).ok, false);
+  assert.equal(g.placeFacilityOnEdge(offsetLL(ORIGIN, 2.5, 4), 'shinkansen_station', { snapKm: 0.6, name: '新幹線駅' }).ok, true);
+
+  // 山岳・丘陵地形では地下鉄の地形倍率上昇が地上在来幹線より大幅に抑えられること
+  _clearTilesForTest();
+  const { tx, ty } = _tileCoordsForTest(...ORIGIN);
+  const hillyTile = new Float32Array(256 * 256);
+  for (let py = 0; py < 256; py++) {
+    for (let px = 0; px < 256; px++) {
+      hillyTile[py * 256 + px] = 80 + Math.sin(px * 0.28) * 90 + Math.cos(py * 0.25) * 60;
+    }
+  }
+  for (let dx = -2; dx <= 2; dx++) for (let dy = -2; dy <= 2; dy++) _setTileForTest(tx + dx, ty + dy, hillyTile);
+  const path = Array.from({ length: 21 }, (_, i) => offsetLL(ORIGIN, i * 0.25, 0));
+  const evSurface = evaluateInfraEdge(path, 'rail');
+  const evSubway = evaluateInfraEdge(path, 'subway');
+  assert.ok(evSubway.mult < evSurface.mult, `subway terrain mult (${evSubway.mult}) should be lower than surface rail (${evSurface.mult})`);
+});
+
+test('winding / curvy routes decelerate realistically compared to straight routes', () => {
+  seedFlatLand(...ORIGIN, 20);
+  const straight = Array.from({ length: 41 }, (_, i) => offsetLL(ORIGIN, i * 0.15, 0));
+  // 同じ約6km区間をS字連続カーブ（振幅0.22km、半波長0.6km）で蛇行するルート
+  const winding = Array.from({ length: 61 }, (_, i) => {
+    const x = i * 0.1;
+    const y = Math.sin(x * Math.PI / 0.6) * 0.22;
+    return offsetLL(ORIGIN, x, y);
+  });
+
+  const evRoadStraight = evaluateInfraEdge(straight, 'highway', 4, 100);
+  const evRoadWinding = evaluateInfraEdge(winding, 'highway', 4, 100);
+  assert.equal(evRoadStraight.designSpeedKmh, 100);
+  assert.equal(evRoadStraight.curvePenaltyKmh, 0);
+  assert.ok(
+    evRoadWinding.designSpeedKmh <= 75,
+    `winding highway should decelerate significantly from 100km/h, got ${evRoadWinding.designSpeedKmh}km/h`,
+  );
+  assert.ok(evRoadWinding.curvePenaltyKmh >= 25, `expected curvePenaltyKmh >= 25, got ${evRoadWinding.curvePenaltyKmh}`);
+  assert.ok(evRoadWinding.freeFlowTimeMin > evRoadStraight.freeFlowTimeMin * 1.4);
+
+  // 新幹線は急カーブで大幅に減速する一方、路面電車は急カーブ耐性が高いこと
+  const evShinkStraight = evaluateInfraEdge(straight, 'shinkansen');
+  const evShinkWinding = evaluateInfraEdge(winding, 'shinkansen');
+  const evTramStraight = evaluateInfraEdge(straight, 'tram');
+  const evTramWinding = evaluateInfraEdge(winding, 'tram');
+  const shinkRatio = evShinkWinding.designSpeedKmh / evShinkStraight.designSpeedKmh;
+  const tramRatio = evTramWinding.designSpeedKmh / evTramStraight.designSpeedKmh;
+  assert.ok(shinkRatio < 0.45, `shinkansen should heavily decelerate on tight S-curves, ratio=${shinkRatio}`);
+  assert.ok(tramRatio > shinkRatio + 0.25, `tram (${tramRatio}) should keep much higher speed ratio than shinkansen (${shinkRatio})`);
+});
+

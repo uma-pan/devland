@@ -57,7 +57,11 @@ export function createToolController({
   let tool = 'view';
   const opt = {
     road: 'arterial',
+    roadTracks: INFRA_EDGES.arterial.defaultTracks,
+    roadSpeed: INFRA_EDGES.arterial.maxSpeedKmh,
     rail: 'rail',
+    railTracks: INFRA_EDGES.rail.defaultTracks,
+    railSpeed: INFRA_EDGES.rail.maxSpeedKmh,
     facility: 'station',
     hub: 'port',
     zone: 'R_LOW',
@@ -114,6 +118,8 @@ export function createToolController({
   const isTouchDevice = () => typeof window !== 'undefined' && !!window.matchMedia?.('(pointer: coarse)').matches;
   const pickPx = (base) => (isTouchDevice() ? Math.round(base * 1.55) : base);
   const curEdgeKind = () => (tool === 'rail' ? opt.rail : opt.road);
+  const curTracks = () => (tool === 'rail' ? opt.railTracks : opt.roadTracks);
+  const curMaxSpeed = () => (tool === 'rail' ? opt.railSpeed : opt.roadSpeed);
   const tipEl = () => document.getElementById('tip');
   const mapEl = () => document.getElementById('map');
 
@@ -399,8 +405,15 @@ export function createToolController({
       modeLabel = '直線 [Q/Cで切替]';
     }
     const capStr = ev.capacity >= 10000 ? `${(ev.capacity / 10000).toFixed(1)}万/日` : `${ev.capacity.toLocaleString()}/日`;
-    tip.innerHTML = `<b>${ev.lengthKm.toFixed(2)} km　${formatYen(ev.cost)}</b>　倍率 ${ev.mult.toFixed(2)}x<br>
-      最高 ${Math.round(ev.designSpeedKmh)} km/h・容量 ${capStr}・所要 ${ev.freeFlowTimeMin.toFixed(1)}分<br>
+    const trackStr = ev.mode === 'rail'
+      ? (ev.tracks === 1 ? '単線' : ev.tracks === 2 ? '複線' : ev.tracks === 4 ? '複々線' : `${ev.tracks}線`)
+      : `${ev.tracks}車線`;
+    const pen = Math.round(ev.curvePenaltyKmh || 0);
+    const speedLine = pen >= 4
+      ? `実効 ${Math.round(ev.designSpeedKmh)} km/h <span class="warn">（カーブ減速 −${pen}）</span>`
+      : `最高 ${Math.round(ev.designSpeedKmh)} km/h`;
+    tip.innerHTML = `<b>${ev.lengthKm.toFixed(2)} km（${trackStr}）　${formatYen(ev.cost)}</b>　倍率 ${ev.mult.toFixed(2)}x<br>
+      ${speedLine}・容量 ${capStr}・所要 ${ev.freeFlowTimeMin.toFixed(1)}分<br>
       ${modeLabel}<br>
       <span class="adds"><span>起伏 +${ev.adds.hill.toFixed(2)}</span><span>海上 +${ev.adds.water.toFixed(2)}</span></span>
       ${!ev.terrainKnown ? '<br><span class="warn">地形を読み込み中</span>' : ''}${ev.cost > game.money ? '<br><span class="warn">資金が足りません</span>' : ''}`;
@@ -417,7 +430,7 @@ export function createToolController({
   function redrawPreview() {
     if (!chain || !lastMouse) return;
     const g = chainPiece(lastMouse.T);
-    preview = { ...g, ev: evaluateInfraEdge(g.path, curEdgeKind()) };
+    preview = { ...g, ev: evaluateInfraEdge(g.path, curEdgeKind(), curTracks(), curMaxSpeed()) };
     refreshDraft();
     showTip(lastMouse.point);
   }
@@ -429,9 +442,11 @@ export function createToolController({
     committing = true;
     try {
       const kind = curEdgeKind();
+      const tracks = curTracks();
+      const maxSpeedKmh = curMaxSpeed();
       const geom = chainPiece(T);
       await ensurePath(geom.path, 0.25);
-      const ev = evaluateInfraEdge(geom.path, kind);
+      const ev = evaluateInfraEdge(geom.path, kind, tracks, maxSpeedKmh);
       if (ev.lengthKm < 0.05) return;
       if (ev.cost > game.money) {
         log(`資金が足りません（${formatYen(ev.cost)}）`);
@@ -439,6 +454,8 @@ export function createToolController({
       }
       const res = commitGraphAction(
         (g) => g.addEdgePath(geom.path, kind, {
+          tracks,
+          maxSpeedKmh,
           snapKm: Math.max(0.08, kmPerPx(T[1]) * pickPx(14)),
           fromNodeId: chain.fromNodeId,
           toNodeId: snapHit?.nodeId || null,
@@ -462,18 +479,17 @@ export function createToolController({
 
   // ---------- 駅・新幹線駅・IC 配置 ----------
   function facilityMatchesEdge(facilityKind, edge) {
-    if (facilityKind === 'ic') {
-      const ed = INFRA_EDGES[edge.kind];
-      return ed?.mode === 'road' && !ed.directAccess;
-    }
+    const ed = INFRA_EDGES[edge.kind];
+    if (!ed) return false;
+    if (facilityKind === 'ic') return ed.mode === 'road' && !ed.directAccess;
     if (facilityKind === 'shinkansen_station') return edge.kind === 'shinkansen';
-    return edge.kind === 'rail';
+    return ed.mode === 'rail' && ed.railGroup !== 'shinkansen';
   }
 
   function facilityTargetLabel(kind) {
-    if (kind === 'ic') return '高速道路・都市バイパス';
+    if (kind === 'ic') return '高速道路・バイパス';
     if (kind === 'shinkansen_station') return INFRA_EDGES.shinkansen.name;
-    return INFRA_EDGES.rail.name;
+    return '在来線・地下鉄・LRT';
   }
 
   function placeFacility(lngLat) {
@@ -693,8 +709,22 @@ export function createToolController({
   }
 
   function setOption(key, val) {
-    opt[key] = val;
-    if (key === 'bcat') {
+    if (key === 'roadTracks' || key === 'roadSpeed' || key === 'railTracks' || key === 'railSpeed') {
+      opt[key] = Number(val);
+    } else {
+      opt[key] = val;
+    }
+    if (key === 'road' && INFRA_EDGES[val]) {
+      opt.roadTracks = INFRA_EDGES[val].defaultTracks;
+      opt.roadSpeed = INFRA_EDGES[val].maxSpeedKmh;
+      refCache.dirty = true;
+    } else if (key === 'rail' && INFRA_EDGES[val]) {
+      opt.railTracks = INFRA_EDGES[val].defaultTracks;
+      opt.railSpeed = INFRA_EDGES[val].maxSpeedKmh;
+      refCache.dirty = true;
+    } else if (key === 'curve') {
+      refCache.dirty = true;
+    } else if (key === 'bcat') {
       const cur = SPECIAL_BUILDINGS[opt.building];
       if (!cur || cur.category !== val) {
         const first = SPECIAL_BUILDING_LIST.find((b) => b.category === val);
@@ -856,7 +886,7 @@ export function createToolController({
       lastMouse = { T, point: e.point };
       if (chain) {
         const g = chainPiece(T);
-        preview = { ...g, ev: evaluateInfraEdge(g.path, curEdgeKind()) };
+        preview = { ...g, ev: evaluateInfraEdge(g.path, curEdgeKind(), curTracks(), curMaxSpeed()) };
         refreshDraft();
         showTip(e.point);
       }
@@ -1023,6 +1053,9 @@ export function createToolController({
     redo,
     clearHistory,
     endChain,
-    invalidateRefCache: () => { refCache.dirty = true; },
+    invalidateRefCache: () => {
+      refCache.dirty = true;
+      if (typeof map.once === 'function') map.once('idle', () => { refCache.dirty = true; });
+    },
   };
 }
