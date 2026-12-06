@@ -142,7 +142,7 @@ export function planOverpass(graph, ll, { nodeId = null, snapKm = 0.2, searchKm 
       const c = nearestCrossing(graph, hAny.edge, hAny.xy, searchKm, (o) => isAnyCrossable(o) && (o.grade || 'surface') !== (hAny.edge.grade || 'surface'));
       const me = `${kindName(hAny.edge)}はすでに${gradeName(hAny.edge)}です`;
       return c
-        ? { ok: false, reason: `${me}。${kindName(c.edge)}（${gradeName(c.edge)}）とは上下ですれ違っています（立体交差済み）`, X: toLL(c.X) }
+        ? { ok: false, reason: `${me}。${kindName(c.edge)}（${gradeName(c.edge)}）とは上下ですれ違っています（立体交差済み）${hAny.edge.mode === 'road' && c.edge.mode === 'road' ? '。ここで乗り降りしたいときは「高速IC」ツールのコンパクト型で' : ''}`, X: toLL(c.X) }
         : { ok: false, reason: `${me}（地上の道路・鉄道を選ぶと立体交差にできます）` };
     }
     if (!hit) return { ok: false, reason: '立体交差にしたい道路・鉄道（地上）の上を選んでください' };

@@ -1,5 +1,6 @@
 // IC の自動設計：高速道路上の地点と一般道上の地点を選ぶと、実際のランプ（道路エッジ）を組んだ IC を生成する。
 //  - ダイヤモンド型：選んだ一般道が近くで高速をまたいでいるとき。交差部の両側に4本の一方通行ランプ、一般道側に2つの交差点
+//  - コンパクト型：都市高速向けの詰めたダイヤモンド。上下線それぞれのランプが本線のすぐ脇を並走して降り、高架の真横で交差道路に取り付く
 //  - トランペット型：一般道が高速から離れているとき。ループ＋直結ランプ → 取付道路（料金所＝IC）→ 一般道
 //  - 並行ランプ型：都市高速の真下・脇を一般道が並走しているとき。上下線それぞれの出口・入口ランプ4本で街路へ直接降りる
 // DOM 非依存。planInterchange で計画（プレビュー・費用）を作り、buildInterchange でグラフに反映する
@@ -11,9 +12,10 @@ export const IC_FORMS = {
   auto: { id: 'auto', name: '自動', icon: '✨' },
   trumpet: { id: 'trumpet', name: 'トランペット型', icon: '🎺' },
   diamond: { id: 'diamond', name: 'ダイヤモンド型', icon: '🔷' },
+  compact: { id: 'compact', name: 'コンパクト型', icon: '🔹' },
   parallel: { id: 'parallel', name: '並行ランプ型', icon: '🏙️' },
 };
-export const IC_FORM_IDS = ['auto', 'trumpet', 'diamond', 'parallel'];
+export const IC_FORM_IDS = ['auto', 'compact', 'diamond', 'trumpet', 'parallel'];
 
 const isHighway = (e) => {
   const d = INFRA_EDGES[e.kind];
@@ -101,11 +103,12 @@ export function planInterchange(graph, hLL, rLL, form = 'auto', { snapKm = 0.25 
   const roadParallel = Math.abs(dot(rDir, u)) > 0.85;
   let f = form;
   if (form === 'auto') {
-    if (cross) f = 'diamond';
+    // 高架の都市高速・バイパスは場所を取らないコンパクト型、郊外の高速はダイヤモンド型
+    if (cross) f = (cross.hwEdge.grade === 'elevated' || cross.hwEdge.kind === 'bypass') ? 'compact' : 'diamond';
     else if (perpDist < 0.55 && roadParallel) f = 'parallel';
     else f = 'trumpet';
   }
-  if (f === 'diamond' && !cross) return { ok: false, reason: 'ダイヤモンド型は、高速をまたぐ一般道を選んでください', H: hHit.ll, form: f };
+  if ((f === 'diamond' || f === 'compact') && !cross) return { ok: false, reason: `${IC_FORMS[f].name}は、高速と交差する一般道を選んでください`, H: hHit.ll, form: f };
 
   const points = []; // { key, type: 'hw'|'road'|'new', xy }
   const edges = []; // { from, to, xy[], kind, tracks, oneway, spd }
@@ -119,33 +122,52 @@ export function planInterchange(graph, hLL, rLL, form = 'auto', { snapKm = 0.25 
     return { xy: hit.xy, dir: d };
   };
 
-  if (f === 'diamond') {
+  if (f === 'diamond' || f === 'compact') {
+    const compact = f === 'compact';
     const X = cross.X;
     u = cross.u;
     n = perp(u);
     let v = cross.v;
     if (dot(v, n) < 0) v = [-v[0], -v[1]];
-    if (dot(sub(Rxy, X), n) < 0) n = [-n[0], -n[1]], v = [-v[0], -v[1]];
+    // 選んだ一般道の側を n 側にする。左側通行の向き（n＝u の左）を保つため u ごと反転する
+    if (dot(sub(Rxy, X), n) < 0) u = [-u[0], -u[1]], n = [-n[0], -n[1]], v = [-v[0], -v[1]];
     if (Math.abs(dot(v, perp(u))) < 0.5) return { ok: false, reason: '一般道が高速と斜めに交わりすぎています（30°以上の角度が必要）', H: hHit.ll, form: f };
-    const D = 0.42, S = 0.2;
+    // コンパクト型：ランプは本線から W km 横に寄って並走し、交差道路にはその横ずれの位置で取り付く
+    const W = 0.045;
+    const sinX = Math.abs(dot(v, perp(u)));
+    const D = compact ? 0.3 : 0.42, S = compact ? W / sinX : 0.2;
     const hA = hwPoint(add(X, u, -D)), hB = hwPoint(add(X, u, D));
-    if (!hA || !hB) return { ok: false, reason: '高速道路の長さが足りません（交差部の前後に0.5km以上）', H: hHit.ll, form: f };
+    if (!hA || !hB) return { ok: false, reason: `高速道路の長さが足りません（交差部の前後に${D + 0.05}km以上）`, H: hHit.ll, form: f };
     const tPlus = graph.findNearestEdgePoint(toLL(add(X, v, S)), 0.08, (e) => e.id === rHit.edge.id || isLocalRoad(e));
     const tMinus = graph.findNearestEdgePoint(toLL(add(X, v, -S)), 0.08, (e) => e.id === rHit.edge.id || isLocalRoad(e));
     if (!tPlus || !tMinus) return { ok: false, reason: '一般道の長さが足りません（交差部の両側に0.2km以上）', H: hHit.ll, form: f };
     P('hA', 'hw', hA.xy); P('hB', 'hw', hB.xy);
     P('tP', 'road', tPlus.xy); P('tM', 'road', tMinus.xy);
-    const k = 0.18, kt = 0.12;
     // 左側通行：n 側の本線は +u 向き、反対側は −u 向き
-    const ramp = (from, to, xy) => edges.push({ from, to, xy, kind: 'ramp', tracks: 1, oneway: true, spd: 50 });
-    ramp('hA', 'tP', cubic(hA.xy, add(hA.xy, hA.dir, k), add(tPlus.xy, u, -kt), tPlus.xy));
-    ramp('tP', 'hB', cubic(tPlus.xy, add(tPlus.xy, u, kt), add(hB.xy, hB.dir, -k), hB.xy));
-    ramp('hB', 'tM', cubic(hB.xy, add(hB.xy, hB.dir, -k), add(tMinus.xy, u, kt), tMinus.xy));
-    ramp('tM', 'hA', cubic(tMinus.xy, add(tMinus.xy, u, -kt), add(hA.xy, hA.dir, k), hA.xy));
+    const ramp = (from, to, xy) => edges.push({ from, to, xy, kind: 'ramp', tracks: 1, oneway: true, spd: compact ? 40 : 50 });
+    if (compact) {
+      // 本線から横へ W 寄せたあと、本線と平行に交差道路まで降りる（＝本線脇の並走ランプ）
+      const side = (h, t, sgn, toward) => {
+        const shift = cubic(h.xy, add(h.xy, h.dir, 0.06 * toward), add(add(h.xy, u, 0.1 * toward), n, W * sgn), add(add(h.xy, u, 0.16 * toward), n, W * sgn), 10);
+        return [...shift, ...straight(shift.at(-1), t, 0.05).slice(1)];
+      };
+      ramp('hA', 'tP', side(hA, tPlus.xy, 1, 1));
+      ramp('tP', 'hB', side(hB, tPlus.xy, 1, -1).reverse());
+      ramp('hB', 'tM', side(hB, tMinus.xy, -1, -1));
+      ramp('tM', 'hA', side(hA, tMinus.xy, -1, 1).reverse());
+    } else {
+      const k = 0.18, kt = 0.12;
+      ramp('hA', 'tP', cubic(hA.xy, add(hA.xy, hA.dir, k), add(tPlus.xy, u, -kt), tPlus.xy));
+      ramp('tP', 'hB', cubic(tPlus.xy, add(tPlus.xy, u, kt), add(hB.xy, hB.dir, -k), hB.xy));
+      ramp('hB', 'tM', cubic(hB.xy, add(hB.xy, hB.dir, -k), add(tMinus.xy, u, kt), tMinus.xy));
+      ramp('tM', 'hA', cubic(tMinus.xy, add(tMinus.xy, u, -kt), add(hA.xy, hA.dir, k), hA.xy));
+    }
     return finish(graph, { f, points, edges, icKey: 'tP', H: toLL(X) });
   }
 
   if (f === 'parallel') {
+    // 一般道の側（n）が本線の進行方向 u の左になるよう u を決める（左側通行）
+    u = [n[1], -n[0]];
     if (!roadParallel) return { ok: false, reason: '並行ランプ型は、高速と並んで走る一般道を選んでください', H: hHit.ll, form: f };
     if (perpDist > 0.6) return { ok: false, reason: '並行ランプ型は、高速から0.6km以内を並走する一般道を選んでください', H: hHit.ll, form: f };
     // 選んだ高速地点の真横（一般道上）を基準に、前後へ出口・入口を振り分ける

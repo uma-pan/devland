@@ -57,7 +57,7 @@ test('diamond IC: the general road crosses the highway', () => {
   g2.addEdgePath([off(-3, 2), off(3, 2)], 'arterial');
   const bad = planInterchange(g2, off(0, 0), off(0, 2), 'diamond');
   assert.equal(bad.ok, false);
-  assert.match(bad.reason, /またぐ/);
+  assert.match(bad.reason, /交差する一般道/);
   // 近すぎる一般道はトランペット型にできない（自動なら並行ランプ型になる）
   const g3 = new InfraGraph();
   g3.addEdgePath([off(-6, 0), off(6, 0)], 'highway');
@@ -92,4 +92,81 @@ test('parallel-ramp IC: an urban expressway with a street running alongside or u
   g.addEdgePath([off(0.3, 0.1), off(0.3, 3)], 'arterial');
   const bad = planInterchange(g, off(0, 0), off(0.3, 1), 'parallel');
   assert.equal(bad.ok, false);
+});
+
+test('compact IC: ramps hug an elevated urban expressway and meet the cross road beside the viaduct', () => {
+  const g = new InfraGraph();
+  const hw = g.addEdgePath([off(-6, 0), off(6, 0)], 'highway', { grade: 'elevated' });
+  const road = g.addEdgePath([off(1, -3), off(1, 3)], 'arterial');
+  const plan = planInterchange(g, off(1.1, 0), off(1, 1));
+  assert.ok(plan.ok, plan.reason);
+  assert.equal(plan.form, 'compact');
+  assert.equal(plan.edges.length, 4);
+  // ランプは本線から 0.08km 以内に収まる（場所を取らない）
+  const [hx, hy] = toXY(off(0, 0));
+  for (const e of plan.edges) for (const p of e.xy) assert.ok(Math.abs(p[1] - hy) < 0.08, `${p[1] - hy}`);
+  // 交差道路側の取り付き（交差点）は高架の真横
+  const tP = plan.points.find((p) => p.key === 'tP');
+  assert.ok(Math.abs(tP.xy[1] - hy) < 0.07);
+  const r = buildInterchange(g, plan, { name: '都市IC' });
+  assert.equal(r.edges.length, 4);
+  for (const end of [road.fromNode.id, road.toNode.id]) {
+    assert.ok(reach(g, end, hw.fromNode.id));
+    assert.ok(reach(g, end, hw.toNode.id));
+    assert.ok(reach(g, hw.fromNode.id, end));
+    assert.ok(reach(g, hw.toNode.id, end));
+  }
+  // 郊外の（地上の）高速は従来どおりダイヤモンド型
+  const g2 = new InfraGraph();
+  g2.addEdgePath([off(-6, 0), off(6, 0)], 'highway');
+  g2.addEdgePath([off(1, -3), off(1, 3)], 'arterial');
+  assert.equal(planInterchange(g2, off(1.1, 0), off(1, 1)).form, 'diamond');
+  assert.equal(planInterchange(g2, off(1.1, 0), off(1, 1), 'compact').form, 'compact');
+});
+
+// 左側通行：本線から出るランプは進行方向の左へ分かれ、入るランプは左から合流する
+function assertLeftHand(plan) {
+  const hwPts = plan.points.filter((p) => p.type === 'hw');
+  const hw = new Set(hwPts.map((p) => p.key));
+  // 本線の向き（2つの取付点を結ぶ向き）。ランプの進む向きに合わせて符号を決める
+  const U = [hwPts[1].xy[0] - hwPts[0].xy[0], hwPts[1].xy[1] - hwPts[0].xy[1]];
+  const travel = (v) => ((U[0] * v[0] + U[1] * v[1]) >= 0 ? U : [-U[0], -U[1]]);
+  const left = (d, v) => -d[1] * v[0] + d[0] * v[1];
+  for (const e of plan.edges.filter((x) => x.oneway)) {
+    // 分かれ際・合流際（端から数点）の位置で判定する（並行ランプ型の反対車線側は、そのあと街路側へ渡る）
+    const xy = e.xy;
+    if (hw.has(e.from)) {
+      const v = [xy[3][0] - xy[0][0], xy[3][1] - xy[0][1]];
+      assert.ok(left(travel(v), v) > 0, `${plan.form} ${e.from}->${e.to} leaves to the right`);
+    }
+    if (hw.has(e.to)) {
+      const k = xy.length - 1;
+      const v = [xy[k - 3][0] - xy[k][0], xy[k - 3][1] - xy[k][1]];
+      // 合流：本線を進む向きは「ランプ上の点 → 合流点」の向き
+      assert.ok(left(travel([-v[0], -v[1]]), v) > 0, `${plan.form} ${e.from}->${e.to} merges from the right`);
+    }
+  }
+}
+
+test('every one-way IC ramp follows left-hand traffic, whichever side the road is on and whichever way the highway was drawn', () => {
+  for (const reversed of [false, true]) {
+    for (const side of [1, -1]) {
+      for (const form of ['diamond', 'compact']) {
+        const g = new InfraGraph();
+        const a = off(-6, 0), b = off(6, 0);
+        g.addEdgePath(reversed ? [b, a] : [a, b], 'highway');
+        g.addEdgePath([off(1, -3), off(1, 3)], 'arterial');
+        const plan = planInterchange(g, off(1.1, 0), off(1, 1.2 * side), form);
+        assert.ok(plan.ok, plan.reason);
+        assertLeftHand(plan);
+      }
+      const g = new InfraGraph();
+      const a = off(-6, 0), b = off(6, 0);
+      g.addEdgePath(reversed ? [b, a] : [a, b], 'bypass', { grade: 'elevated' });
+      g.addEdgePath([off(-6, 0.1 * side), off(6, 0.1 * side)], 'arterial');
+      const plan = planInterchange(g, off(0, 0), off(0.3, 0.1 * side), 'parallel');
+      assert.ok(plan.ok, plan.reason);
+      assertLeftHand(plan);
+    }
+  }
 });

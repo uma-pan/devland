@@ -816,9 +816,9 @@ function dockSummaryHTML(tool, opt) {
     const def = INFRA_NODES[opt[tool]];
     if (!def) return '';
     if (tool === 'facility' && opt.facility === 'ic') {
-      const forms = [['auto', '✨ 自動'], ['trumpet', '🎺 トランペット'], ['diamond', '🔷 ダイヤモンド'], ['parallel', '🏙️ 並行ランプ']]
+      const forms = [['auto', '✨ 自動'], ['compact', '🔹 コンパクト'], ['diamond', '🔷 ダイヤモンド'], ['trumpet', '🎺 トランペット'], ['parallel', '🏙️ 並行ランプ']]
         .map(([id, nm]) => `<button type="button" class="ic-form-btn${opt.icForm === id ? ' on' : ''}" data-ic-form="${id}">${nm}</button>`).join('');
-      return `<b>🔁 IC（ランプを自動で組む）</b>①高速道路の上をクリック → ②つなぎたい一般道をクリック。一般道が高速をまたいでいればダイヤモンド型、都市高速の真下・脇を並走していれば並行ランプ型（上下線の出入口4本）、離れていればトランペット型（料金所・取付道路つき）になります。<span class="ic-forms">${forms}</span>`;
+      return `<b>🔁 IC（ランプを自動で組む）</b>①高速道路の上をクリック → ②つなぎたい一般道をクリック。一般道が高速と交差していれば、高架の都市高速・バイパスならコンパクト型（上下線のランプが本線脇を降りて高架の真横に交差点）、地上の高速ならダイヤモンド型、都市高速の真下・脇を並走していれば並行ランプ型（上下線の出入口4本）、離れていればトランペット型（料金所・取付道路つき）になります。<span class="ic-forms">${forms}</span>`;
     }
     return `<b>${def.icon || ''} ${def.name}</b>建設 ${yen(def.cost)}・年維持 ${yen(def.upkeep)}・処理容量 ${fmtCap(def.capacity)} — ${def.desc || ''}`;
   }
