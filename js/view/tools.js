@@ -61,6 +61,7 @@ export function createToolController({
   checkLocked = () => null,
   onBuilt = () => {},
   onLinePick = () => {},
+  onPickVehicle = () => false,
 }) {
   let tool = 'view';
   const opt = {
@@ -79,6 +80,7 @@ export function createToolController({
     curve: 'smooth',
     trace: false,
     autoStation: false,
+    plan: false,
     bcat: 'civic',
     building: 'city_hall',
   };
@@ -176,6 +178,7 @@ export function createToolController({
     a.undo();
     future.push(a);
     if (chain) endChain();
+    refreshPlans();
     onChanged({ mesh: true, graph: true, buildings: true, top: true, info: true });
     onUIUpdate();
   }
@@ -191,6 +194,7 @@ export function createToolController({
     }
     a.do();
     history.push(a);
+    refreshPlans();
     onChanged({ mesh: true, graph: true, buildings: true, top: true, info: true });
     onUIUpdate();
   }
@@ -517,7 +521,7 @@ export function createToolController({
   function renderLayPanel() {
     const el = document.getElementById('layPanel');
     if (!el) return;
-    if (!chain || !preview || (tool !== 'rail' && tool !== 'road')) { el.hidden = true; return; }
+    if (!chain || !preview || (tool !== 'rail' && tool !== 'road') || preview.ev.lengthKm < 0.02) { el.hidden = true; return; }
     const ev = preview.ev;
     const prof = preview.prof || {};
     const base = ev.cost / (ev.mult || 1);
@@ -557,7 +561,7 @@ export function createToolController({
     const hint = prof.overLimit && ev.grade === 'surface'
       ? '<p class="lp-hint">急な坂を勾配上限まで緩めるため、トンネル・橋梁が増えて建設費が上がり、速度も落ちます。迂回するか地下/高架を検討しましょう。</p>'
       : '';
-    el.innerHTML = `<div class="lp-head"><b>📐 縦断図・工事内訳</b><small>${ev.lengthKm.toFixed(2)}km・${gradeDef.name}</small></div>
+    el.innerHTML = `<div class="lp-head"><b>📐 縦断図・工事内訳${opt.plan ? '（計画）' : ''}</b><small>${ev.lengthKm.toFixed(2)}km・${gradeDef.name}</small></div>
       ${prof.known ? profileSVG(prof, { width: 272, height: 58 }) : '<div class="muted small">地形データ読込中…</div>'}
       <dl class="lp-stats">${rows.map(([k, v]) => `<dt>${k}</dt><dd>${v}</dd>`).join('')}</dl>
       <div class="lp-bar">${bar}</div><div class="lp-legend">${legend}</div>${hint}`;
@@ -621,12 +625,13 @@ export function createToolController({
     else if (preview.roadTraced) tags.push('道路なぞり');
     else if (opt.trace && preview.traced) tags.push('なぞり');
     if (altHeld) tags.push('スナップOFF');
+    if (opt.plan) tags.push('📝 計画');
     if (multiGrade && ev.grade !== 'surface') tags.push(gradeDef.name);
     const pen = Math.round(ev.curvePenaltyKmh || 0);
     const warns = [];
     if (pen >= 4) warns.push(`カーブ減速 −${pen}km/h`);
     if (!ev.terrainKnown) warns.push('地形読込中');
-    if (ev.cost > game.money) warns.push('資金不足');
+    if (ev.cost > game.money && !opt.plan) warns.push('資金不足');
     const lock = checkLocked(ev.kind);
     if (lock) warns.push(lock);
     const prof = preview.prof;
@@ -680,6 +685,31 @@ export function createToolController({
       const ev = evaluateInfraEdge(geom.path, kind, tracks, maxSpeedKmh, grade);
       if (ev.lengthKm < 0.012) return;
       if (blockedByLock(kind)) return;
+      if (opt.plan) {
+        // 計画モード：お金を払わず計画線として保存（あとで「着工」でまとめて建設）
+        const piece = {
+          id: `P${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`,
+          path: geom.path.map((p) => [p[0], p[1]]),
+          kind, tracks, maxSpeedKmh, grade,
+          cost: ev.cost,
+          lengthKm: ev.lengthKm,
+          fromNodeId: chain.fromNodeId || null,
+          toNodeId: snapHit?.nodeId || null,
+        };
+        const add = () => { const gm = getGame(); gm.plans = [...(gm.plans || []), piece]; };
+        const del = () => { const gm = getGame(); gm.plans = (gm.plans || []).filter((p) => p.id !== piece.id); };
+        add();
+        doAction({ already: true, cost: 0, do: add, undo: del });
+        chain.P = piece.path[piece.path.length - 1];
+        chain.h = geom.heading;
+        chain.fromTrack = null;
+        chain.fromNodeId = null;
+        chain.fromSnapKm = 0;
+        showChainPoint(chain.P);
+        if (snapHit?.isSnap && !shiftHeld) endChain();
+        refreshPlans();
+        return;
+      }
       if (ev.cost > game.money) {
         log(`資金が足りません（${formatYen(ev.cost)}）`);
         return;
@@ -1000,6 +1030,122 @@ export function createToolController({
     return { ok: true, count: updatedCount, cost: totalCost };
   }
 
+  // ---------- 計画線（下書き）：表示・着工・破棄 ----------
+  function ensurePlanLayer() {
+    if (map.getSource('plans')) return;
+    map.addSource('plans', { type: 'geojson', data: EMPTY });
+    const before = map.getLayer('draft-bridge') ? 'draft-bridge' : undefined;
+    map.addLayer({
+      id: 'plans',
+      type: 'line',
+      source: 'plans',
+      layout: { 'line-cap': 'butt', 'line-join': 'round' },
+      paint: {
+        'line-color': ['get', 'color'],
+        'line-width': ['interpolate', ['linear'], ['zoom'], 7, 2, 13, 5],
+        'line-opacity': 0.7,
+        'line-dasharray': [2, 1.2],
+      },
+    }, before);
+  }
+
+  function refreshPlans() {
+    const game = getGame();
+    if (!game) return;
+    ensurePlanLayer();
+    const plans = game.plans || [];
+    map.getSource('plans')?.setData(fc(plans.map((p) => ({
+      type: 'Feature',
+      properties: { color: INFRA_EDGES[p.kind]?.color || '#64748b' },
+      geometry: { type: 'LineString', coordinates: p.path },
+    }))));
+    const bar = document.getElementById('planBar');
+    document.body.classList.toggle('has-plans', plans.length > 0);
+    if (!bar) return;
+    if (!plans.length) { bar.hidden = true; return; }
+    const total = plans.reduce((s, p) => s + (p.cost || 0), 0);
+    const km = plans.reduce((s, p) => s + (p.lengthKm || 0), 0);
+    bar.innerHTML = `<b>📝 計画線</b> ${plans.length}区間・${km.toFixed(1)}km・総額 <b class="${total > game.money ? 'neg' : ''}">${formatYen(total)}</b>
+      <button type="button" class="mini-btn pb-build" data-plan-build="1">🏗️ 着工</button>
+      <button type="button" class="mini-btn" data-plan-discard="1">破棄</button>`;
+    bar.hidden = false;
+  }
+
+  function planSnapshotAction(mutate) {
+    const game = getGame();
+    const g = game.world.graph;
+    const before = g.serialize();
+    const plansBefore = [...(game.plans || [])];
+    const out = mutate(g);
+    if (!out) return null;
+    const after = g.serialize();
+    const plansAfter = [...(game.plans || [])];
+    const cost = out.cost || 0;
+    game.money -= cost;
+    doAction({
+      already: true,
+      cost,
+      do: () => { game.world.graph.deserialize(after); game.plans = [...plansAfter]; game.money -= cost; },
+      undo: () => { game.world.graph.deserialize(before); game.plans = [...plansBefore]; game.money += cost; },
+    });
+    return out;
+  }
+
+  // 計画線を順に着工（資金が足りる分だけ）。区間の端は既存線・先に建てた計画線へ接続する
+  function buildPlans() {
+    const game = getGame();
+    const plans = game?.plans || [];
+    if (!plans.length) return;
+    const res = planSnapshotAction((g) => {
+      let budget = game.money;
+      const built = [];
+      let cost = 0;
+      let short = false;
+      for (const p of plans) {
+        if (checkLocked(p.kind)) continue;
+        const c = evaluateInfraEdge(p.path, p.kind, p.tracks, p.maxSpeedKmh, p.grade).cost;
+        if (c > budget) { short = true; break; }
+        const r = g.addEdgePath(p.path, p.kind, {
+          tracks: p.tracks,
+          maxSpeedKmh: p.maxSpeedKmh,
+          grade: p.grade,
+          fromNodeId: p.fromNodeId && g.getNode(p.fromNodeId) ? p.fromNodeId : null,
+          toNodeId: p.toNodeId && g.getNode(p.toNodeId) ? p.toNodeId : null,
+          fromSnapKm: 0.03,
+          toSnapKm: 0.03,
+        });
+        if (!r) continue;
+        built.push(p.id);
+        budget -= c;
+        cost += c;
+      }
+      if (!built.length) {
+        log(short ? '資金が足りないため着工できません' : '着工できる計画線がありません');
+        return null;
+      }
+      game.plans = plans.filter((p) => !built.includes(p.id));
+      return { cost, n: built.length, short };
+    });
+    if (!res) return;
+    log(`🏗️ 計画線 ${res.n}区間を着工・開通しました（${formatYen(res.cost)}）${res.short ? '。残りは資金が貯まったら着工できます' : ''}`);
+    refreshPlans();
+    onChanged({ graph: true, top: true, info: true });
+  }
+
+  function discardPlans() {
+    const game = getGame();
+    if (!game?.plans?.length) return;
+    const n = game.plans.length;
+    planSnapshotAction(() => { game.plans = []; return { cost: 0 }; });
+    log(`計画線 ${n}区間を破棄しました（Ctrl+Z で元に戻せます）`);
+    refreshPlans();
+  }
+
+  document.addEventListener('click', (e) => {
+    if (e.target.closest('[data-plan-build]')) buildPlans();
+    else if (e.target.closest('[data-plan-discard]')) discardPlans();
+  });
+
   // ---------- 駅の拡張（ホーム増設・Undo 対応） ----------
   function upgradeStation(nodeId, level) {
     const game = getGame();
@@ -1049,6 +1195,8 @@ export function createToolController({
       refCache.dirty = true;
     } else if (key === 'autoStation') {
       opt.autoStation = Boolean(val);
+    } else if (key === 'plan') {
+      opt.plan = Boolean(val);
     } else {
       opt[key] = val;
     }
@@ -1311,6 +1459,7 @@ export function createToolController({
     } else if (tool === 'view') {
       const nodeFeat = map.queryRenderedFeatures(e.point, { layers: ['infra-nodes'] })[0];
       if (nodeFeat) { onInspect({ kind: 'node', id: nodeFeat.properties.id }); return; }
+      if (onPickVehicle(e)) return;
       const hubFeat = map.queryRenderedFeatures(e.point, { layers: ['hub-buildings-3d'] })[0];
       if (hubFeat && hubFeat.properties.nodeId) { onInspect({ kind: 'node', id: hubFeat.properties.nodeId }); return; }
       const nearNode = game.world.graph.findNearestNode(ll, snapKmAt(e.lngLat, 14, { minKm: 0.012, maxKm: 1.5 }), (n) => INFRA_NODES[n.kind].isFacility);
@@ -1406,6 +1555,10 @@ export function createToolController({
         onUIUpdate();
         redrawPreview();
       }
+    } else if ((tool === 'road' || tool === 'rail') && lk === 'p') {
+      opt.plan = !opt.plan;
+      onUIUpdate();
+      redrawPreview();
     } else if (tool === 'rail' && lk === 'b') {
       opt.autoStation = !opt.autoStation;
       onUIUpdate();
@@ -1429,6 +1582,8 @@ export function createToolController({
     setOption,
     upgradeEdges,
     upgradeStation,
+    refreshPlans,
+    buildPlans,
     undo,
     redo,
     clearHistory,

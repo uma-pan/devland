@@ -200,12 +200,14 @@ function serviceRows(game, obj, isEdge, formatPeople) {
       warn: `<p class="warn-box">${isEdge ? 'この区間' : 'この駅'}を走る運行系統がないため、列車が来ません。下部ドックの「🚃 系統（8）」で駅を順にクリックして系統を作りましょう。</p>`,
     };
   }
-  const maxTph = isEdge ? maxTphForTracks(obj.tracks || 2) : 0;
+  const maxTph = isEdge ? (obj.maxTph || maxTphForTracks(obj.tracks || 2)) : 0;
+  const singleNote = isEdge && (obj.tracks || 2) <= 1 && obj.passMin > 0 ? `<dt>行き違い</dt><dd>駅間 ${obj.passMin.toFixed(1)}分の単線 → 最大 ${maxTph}本/時</dd>` : '';
   return {
     rows: `<dt>運行系統</dt><dd>${lineChips(game, obj.lineIds)}</dd>
       <dt>運転本数</dt><dd class="${isEdge && obj.serviceTph > maxTph ? 'minus' : ''}">${obj.serviceTph} 本/時${isEdge ? `（線路容量 ${maxTph}本/時）` : `・平均待ち ${(30 / obj.serviceTph).toFixed(1)}分`}</dd>
+      ${singleNote}
       ${isEdge ? `<dt>列車輸送力</dt><dd>${formatPeople(obj.effCapacity || obj.serviceCapacity || 0)}/日</dd>` : ''}`,
-    warn: isEdge && obj.serviceTph > maxTph ? '<p class="warn-box">線路容量を超える過密ダイヤです。複線化・複々線化するか、本数を減らしてください。</p>'
+    warn: isEdge && obj.serviceTph > maxTph ? `<p class="warn-box">線路容量を超える過密ダイヤです。${(obj.tracks || 2) <= 1 ? '単線は駅でしか行き違いできません。途中に駅（交換設備）を置くか、複線化してください。' : '複線化・複々線化するか、本数を減らしてください。'}</p>`
       : isEdge && (obj.congestion || 0) > 1.1 ? '<p class="warn-box">列車が満員です。系統の本数を増やすと輸送力が上がります。</p>' : '',
   };
 }

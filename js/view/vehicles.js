@@ -31,6 +31,10 @@ export function createVehicleLayer(map) {
   let lastFrame = 0;
   let rafId = 0;
   let lastT = 0;
+  let nextTid = 1;
+  let follow = null; // { tid, lid }
+  let onFollow = () => {};
+  let lastFollowEmit = 0;
 
   function ensureLayers() {
     if (map.getSource('vehicles')) return;
@@ -47,7 +51,7 @@ export function createVehicleLayer(map) {
           14, ['match', ['get', 'm'], 's', 5.5, 'r', 4.8, 't', 3.2, 2.6],
         ],
         'circle-color': ['case', ['has', 'c'], ['get', 'c'], ['match', ['get', 'm'], 's', '#ec4899', 'r', '#2563eb', 't', '#a16207', '#f97316']],
-        'circle-stroke-color': '#ffffff',
+        'circle-stroke-color': ['case', ['==', ['get', 'f'], 1], '#facc15', '#ffffff'],
         'circle-stroke-width': ['interpolate', ['linear'], ['zoom'], 9, 0.6, 14, 1.4],
         'circle-opacity': ['interpolate', ['linear'], ['zoom'], MIN_ZOOM, 0, MIN_ZOOM + 0.4, 0.95],
         'circle-stroke-opacity': ['interpolate', ['linear'], ['zoom'], MIN_ZOOM, 0, MIN_ZOOM + 0.4, 0.9],
@@ -146,7 +150,22 @@ export function createVehicleLayer(map) {
     if (xy.length < 2) return null;
     const cum = [0];
     for (let i = 1; i < xy.length; i++) cum.push(cum[i - 1] + Math.hypot(xy[i][0] - xy[i - 1][0], xy[i][1] - xy[i - 1][1]));
-    const g = { sig, path: null, xy, cum, len: cum[cum.length - 1] || 0.001, speedKmh: Math.max(20, (r.lengthKm / Math.max(1, r.timeMin)) * 60) };
+    // 停車駅の位置（経路上の距離）：ノード座標に最も近い経路点で求める
+    const stops = [];
+    let k = 0;
+    for (const nid of r.stations || []) {
+      const n = graph.getNode(nid);
+      if (!n) continue;
+      const p = toXY(n.ll);
+      let best = k, bd = Infinity;
+      for (let i = k; i < xy.length; i++) {
+        const d = Math.hypot(xy[i][0] - p[0], xy[i][1] - p[1]);
+        if (d < bd) { bd = d; best = i; }
+      }
+      k = best;
+      stops.push({ s: cum[best], name: n.name || '駅' });
+    }
+    const g = { sig, path: null, xy, cum, stops, len: cum[cum.length - 1] || 0.001, speedKmh: Math.max(20, (r.lengthKm / Math.max(1, r.timeMin)) * 60) };
     lineGeom.set(line.id, g);
     return g;
   }
@@ -173,7 +192,7 @@ export function createVehicleLayer(map) {
         for (const t of have) { t.c = line.color; next.push(t); }
         continue;
       }
-      for (let i = 0; i < n; i++) next.push({ lid: line.id, p: (base + (i * cycle) / n) % cycle, cycle, c: line.color, m: line.trainKind === 'shinkansen' ? 's' : 'r' });
+      for (let i = 0; i < n; i++) next.push({ id: nextTid++, lid: line.id, p: (base + (i * cycle) / n) % cycle, cycle, c: line.color, m: line.trainKind === 'shinkansen' ? 's' : 'r' });
     }
     trains = next;
   }
@@ -252,6 +271,11 @@ export function createVehicleLayer(map) {
       if (ll[0] < w || ll[0] > ea || ll[1] < so || ll[1] > no) continue;
       features.push({ type: 'Feature', properties: { m: v.m }, geometry: { type: 'Point', coordinates: ll } });
     }
+    if (follow && !trains.some((t) => t.id === follow.tid)) {
+      const alt = trains.find((t) => t.lid === follow.lid);
+      if (alt) follow.tid = alt.id; else stopFollow();
+    }
+    let followed = null;
     for (const t of trains) {
       const g = lineGeom.get(t.lid);
       if (!g) continue;
@@ -259,11 +283,43 @@ export function createVehicleLayer(map) {
       const fwd = t.p < g.len;
       const s = fwd ? t.p : t.cycle - t.p;
       const ll = pointAt(g, s, side * (fwd ? 1 : -1));
-      if (ll[0] < w || ll[0] > ea || ll[1] < so || ll[1] > no) continue;
-      features.push({ type: 'Feature', properties: { m: t.m, c: t.c }, geometry: { type: 'Point', coordinates: ll } });
+      const isF = follow && t.id === follow.tid;
+      if (isF) followed = { t, g, s, fwd, ll };
+      if (!isF && (ll[0] < w || ll[0] > ea || ll[1] < so || ll[1] > no)) continue;
+      features.push({ type: 'Feature', properties: { m: t.m, c: t.c, tid: t.id, lid: t.lid, f: isF ? 1 : 0 }, geometry: { type: 'Point', coordinates: ll } });
     }
     src.setData({ type: 'FeatureCollection', features });
+    if (followed) {
+      map.jumpTo({ center: followed.ll });
+      if (now - lastFollowEmit > 250) {
+        lastFollowEmit = now;
+        const { g, s, fwd } = followed;
+        const ahead = fwd ? g.stops.find((x) => x.s > s + 0.05) : [...g.stops].reverse().find((x) => x.s < s - 0.05);
+        const bound = fwd ? g.stops[g.stops.length - 1] : g.stops[0];
+        onFollow({ lineId: followed.t.lid, next: ahead?.name || null, nextKm: ahead ? Math.abs(ahead.s - s) : 0, bound: bound?.name || null, speedKmh: Math.round(g.speedKmh) });
+      }
+    }
   }
+
+  function stopFollow() {
+    if (!follow) return;
+    follow = null;
+    onFollow(null);
+  }
+
+  // クリック地点の列車を追跡（カメラが列車についていく）
+  function followAt(point) {
+    if (!map.getLayer('vehicles')) return false;
+    const r = 8;
+    const feats = map.queryRenderedFeatures([[point.x - r, point.y - r], [point.x + r, point.y + r]], { layers: ['vehicles'] });
+    const f = feats.find((x) => x.properties?.tid);
+    if (!f) return false;
+    follow = { tid: Number(f.properties.tid), lid: f.properties.lid };
+    if (map.getZoom() < 12) map.jumpTo({ zoom: 12.5 });
+    return true;
+  }
+
+  map.on('dragstart', () => stopFollow());
 
   function start() {
     if (!rafId && enabled) {
@@ -301,5 +357,9 @@ export function createVehicleLayer(map) {
     },
     setEnabled,
     isEnabled: () => enabled,
+    followAt,
+    stopFollow,
+    isFollowing: () => !!follow,
+    setOnFollow(fn) { onFollow = fn || (() => {}); },
   };
 }

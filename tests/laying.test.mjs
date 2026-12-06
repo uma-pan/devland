@@ -72,3 +72,44 @@ test('auto station conversion, nearest station along rail and station levels sur
   assert.equal(g2.getNode(st.node.id).capacity, 180000);
   assert.equal(g2.getNode(r.toNode.id).kind, 'station');
 });
+
+test('single track: long station gaps limit trains; a passing station in between raises the limit', async () => {
+  const { TransitLines, applyTransitService, singleTrackSegments, serviceCapacityFor } = await import('../js/model/lines.js');
+  const { diagramSVG } = await import('../js/view/diagram.js');
+  const g = new InfraGraph();
+  g.addEdgePath([off(0, 0), off(0, 24)], 'local_rail');
+  const a = g.placeFacilityOnEdge(off(0, 0), 'station', { snapKm: 0.3, name: 'A駅' }).node;
+  const b = g.placeFacilityOnEdge(off(0, 24), 'station', { snapKm: 0.3, name: 'B駅' }).node;
+  const world = { graph: g, transit: new TransitLines() };
+  const line = world.transit.add({ stops: [a.id, b.id], tph: 6 });
+  applyTransitService(world);
+  const segs = singleTrackSegments(g, line.route);
+  assert.equal(segs.length, 1);
+  assert.ok(segs[0].limit <= 2, `limit ${segs[0].limit}`);
+  assert.ok(line.overTph, 'too many trains for a 24km single-track gap');
+  const e = g.getEdge(line.route.edgeIds[0]);
+  assert.ok(e.serviceCapacity < serviceCapacityFor('local_rail', 6) * 0.5, 'capacity capped');
+  // 中間に交換駅を置くと区間が半分になり本数上限が上がる
+  g.placeFacilityOnEdge(off(0, 12), 'station', { snapKm: 0.3, name: '中駅' });
+  applyTransitService(world);
+  const segs2 = singleTrackSegments(g, line.route);
+  assert.equal(segs2.length, 2);
+  assert.ok(segs2[0].limit > segs[0].limit);
+  // 複線なら制約なし
+  for (const id of line.route.edgeIds) g.upgradeEdge(id, { tracks: 2 });
+  applyTransitService(world);
+  assert.equal(singleTrackSegments(g, line.route).length, 0);
+  assert.equal(line.overTph, false);
+  // ダイヤグラム
+  const svg = diagramSVG(g, line.route, { tph: 4 });
+  assert.ok(svg.includes('<polyline') && svg.includes('中'));
+});
+
+test('plans survive save/load', async () => {
+  const { createGameState, serializeGame, deserializeGame } = await import('../js/model/world.js');
+  const game = createGameState(region, { difficulty: 'easy' });
+  game.plans = [{ id: 'P1', path: [off(0, 0), off(1, 1)], kind: 'rail', tracks: 2, maxSpeedKmh: 120, grade: 'surface', cost: 1e9, lengthKm: 1.4 }];
+  const back = deserializeGame(serializeGame(game), { sampleTerrain: false });
+  assert.equal(back.plans.length, 1);
+  assert.equal(back.plans[0].kind, 'rail');
+});

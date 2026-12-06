@@ -128,6 +128,7 @@ export function serializeGame(game) {
     snapshots: game.snapshots || [],
     transit: game.world.transit ? game.world.transit.serialize() : null,
     policy: game.policy || createDefaultPolicy(),
+    plans: (game.plans || []).map((p) => ({ ...p, path: p.path.map((q) => [Math.round(q[0] * 1e5) / 1e5, Math.round(q[1] * 1e5) / 1e5]) })),
   };
 }
 
@@ -156,6 +157,9 @@ export function deserializeGame(data, { sampleTerrain = true } = {}) {
   game.negativeMonths = Number(data.negativeMonths) || 0;
   game.snapshots = sanitizeSnapshots(data.snapshots);
   game.policy = sanitizePolicy(data.policy);
+  game.plans = Array.isArray(data.plans)
+    ? data.plans.filter((p) => p && Array.isArray(p.path) && p.path.length >= 2 && typeof p.kind === 'string')
+    : [];
   game.world.graph.deserialize(data.graph);
   game.world.mesh.deserialize(data.cells || [], { sample: sampleTerrain });
   if (data.streets) game.world.streets.deserialize(data.streets);

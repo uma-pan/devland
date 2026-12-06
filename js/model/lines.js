@@ -155,6 +155,27 @@ export function lineTrainKind(graph, route) {
   return best;
 }
 
+// 経路上の単線区間（駅〜駅のあいだがすべて単線）と、その区間で可能な最大本数
+export function singleTrackSegments(graph, route) {
+  const out = [];
+  let segEdges = [], segTime = 0, single = true;
+  for (let i = 0; i < route.edgeIds.length; i++) {
+    const e = graph.getEdge(route.edgeIds[i]);
+    if (!e) continue;
+    segEdges.push(e);
+    segTime += Math.max(0.05, e.freeFlowTimeMin || 0);
+    if ((e.tracks || 2) > 1) single = false;
+    const nextNode = graph.getNode(route.nodeIds[i + 1]);
+    if (isStationKind(nextNode?.kind) || i === route.edgeIds.length - 1) {
+      if (single && segEdges.length) {
+        out.push({ edges: segEdges, timeMin: segTime, limit: Math.max(1, Math.min(12, Math.floor(60 / (2 * segTime + 2)))) });
+      }
+      segEdges = []; segTime = 0; single = true;
+    }
+  }
+  return out;
+}
+
 export function serviceCapacityFor(kind, tph, consist = 1) {
   const spec = TRAIN_SPECS[kind] || TRAIN_SPECS.rail;
   return Math.round(tph * spec.capacity * consist * SERVICE_HOURS_PER_DAY * 2 * PEAK_FACTOR);
@@ -172,6 +193,8 @@ export function applyTransitService(world, { fareScale = 1 } = {}) {
     e.lineIds = [];
     e.fareMult = 1;
     e._fareW = 0;
+    e.maxTph = maxTphForTracks(e.tracks || 2);
+    e.passMin = 0;
   }
   for (const n of graph.nodes.values()) {
     if (n.mode !== 'rail') continue;
@@ -188,7 +211,14 @@ export function applyTransitService(world, { fareScale = 1 } = {}) {
     line.valid = route.valid;
     line.trainKind = route.valid ? lineTrainKind(graph, route) : null;
     if (!route.valid) continue;
-    let overTph = false;
+    // 単線区間：列車の行き違いは駅（交換設備）でしかできない。
+    // 駅間の単線区間が長いほど 1 時間に走らせられる本数が減る（往復の走行時間＋交換の余裕）
+    for (const seg of singleTrackSegments(graph, route)) {
+      for (const se of seg.edges) {
+        se.maxTph = Math.min(se.maxTph, seg.limit);
+        se.passMin = Math.max(se.passMin, seg.timeMin);
+      }
+    }
     for (const id of route.edgeIds) {
       const e = graph.getEdge(id);
       if (!e) continue;
@@ -196,9 +226,7 @@ export function applyTransitService(world, { fareScale = 1 } = {}) {
       e.serviceCapacity += serviceCapacityFor(e.kind, line.tph, line.consist || 1);
       e._fareW += line.fare * fareScale * line.tph;
       if (!e.lineIds.includes(line.id)) e.lineIds.push(line.id);
-      if (e.serviceTph > maxTphForTracks(e.tracks || 2)) overTph = true;
     }
-    line.overTph = overTph;
     for (const nid of route.stations.concat(route.passed || [])) {
       const n = graph.getNode(nid);
       if (n) n.throughTph = (n.throughTph || 0) + line.tph;
@@ -213,6 +241,14 @@ export function applyTransitService(world, { fareScale = 1 } = {}) {
   }
   for (const e of graph.edges.values()) {
     if (e.serviceTph > 0) e.fareMult = e._fareW / e.serviceTph;
+    // 線路容量を超える分の列車は運転できない（輸送力を頭打ちにする）
+    if (e.serviceTph > e.maxTph) e.serviceCapacity = Math.round(e.serviceCapacity * (e.maxTph / e.serviceTph));
+  }
+  for (const line of transit.all()) {
+    line.overTph = !!line.valid && line.route.edgeIds.some((id) => {
+      const e = graph.getEdge(id);
+      return e && e.serviceTph > e.maxTph;
+    });
   }
   for (const n of graph.nodes.values()) {
     if (n.serviceTph > 0) n.fareMult = n._fareW / n.serviceTph;

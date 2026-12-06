@@ -1,8 +1,9 @@
 // 運行系統エディタ（ボトムドック）：駅を順にクリック → 色・本数・運賃を決めて開業
-import { computeLineRoute, lineTrainKind, railRoute, serviceCapacityFor } from '../model/lines.js';
+import { computeLineRoute, lineTrainKind, railRoute, serviceCapacityFor, singleTrackSegments } from '../model/lines.js';
 import { lineTrainCost } from '../sim/finance.js';
 import { TPH_OPTIONS, FARE_OPTIONS, LINE_COLORS, DEFAULT_TPH, TRAIN_SPECS } from '../config/transit.js';
 import { CONSIST_OPTIONS } from '../config/policies.js';
+import { diagramSVG } from './diagram.js';
 
 function esc(s) {
   return String(s ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
@@ -10,6 +11,7 @@ function esc(s) {
 
 export function createLineEditor({ getGame, transitLayer, log, formatYen, formatPeople, onTransitChanged }) {
   let draft = null;
+  let diagOpen = false;
 
   const transit = () => getGame()?.world?.transit;
   const graph = () => getGame()?.world?.graph;
@@ -75,7 +77,9 @@ export function createLineEditor({ getGame, transitLayer, log, formatYen, format
     const cost = lineTrainCost({ valid: true, trainKind, tph: draft.tph, route, consist: draft.consist || 1 });
     const roundTrip = route.timeMin * 2 + 10;
     const trains = Math.max(1, Math.ceil((roundTrip * draft.tph) / 60));
-    return { route, trainKind, cost, trains, capacity: serviceCapacityFor(trainKind, draft.tph, draft.consist || 1) };
+    const singles = singleTrackSegments(g, route);
+    const worst = singles.reduce((a, s) => (!a || s.limit < a.limit ? s : a), null);
+    return { route, trainKind, cost, trains, capacity: serviceCapacityFor(trainKind, draft.tph, draft.consist || 1), worst };
   }
 
   function commit() {
@@ -140,6 +144,7 @@ export function createLineEditor({ getGame, transitLayer, log, formatYen, format
     else if (act === 'fare') d.fare = Number(b.dataset.v);
     else if (act === 'consist') d.consist = Number(b.dataset.v);
     else if (act === 'express') d.express = b.dataset.v === '1';
+    else if (act === 'diagram') diagOpen = !diagOpen;
     else if (act === 'undo') d.stops.pop();
     else if (act === 'reverse') d.stops.reverse();
     else if (act === 'clear') draft = null;
@@ -159,7 +164,7 @@ export function createLineEditor({ getGame, transitLayer, log, formatYen, format
 
   function sig() {
     const t = transit();
-    return `${t?.version || 0}:${draft ? JSON.stringify({ ...draft, name: undefined }) : ''}`;
+    return `${t?.version || 0}:${diagOpen ? 'D' : ''}:${draft ? JSON.stringify({ ...draft, name: undefined }) : ''}`;
   }
 
   function summaryHTML() {
@@ -208,8 +213,10 @@ export function createLineEditor({ getGame, transitLayer, log, formatYen, format
       const spec = TRAIN_SPECS[p.trainKind] || TRAIN_SPECS.rail;
       const sched = p.route.timeMin > 0 ? Math.round(p.route.lengthKm / (p.route.timeMin / 60)) : 0;
       const passN = p.route.passed?.length || 0;
+      const singleWarn = p.worst && d.tph > p.worst.limit
+        ? `<br><span class="neg">⚠ 単線区間（駅間${p.worst.timeMin.toFixed(1)}分）は行き違いのため最大${p.worst.limit}本/時。途中に駅を置くか複線化を</span>` : '';
       info = `<div class="ln-info">${p.route.lengthKm.toFixed(1)}km・所要${Math.round(p.route.timeMin)}分（表定${sched}km/h）・${p.route.stations.length}駅停車${passN ? `・<b>${passN}駅通過</b>` : ''}・待ち平均${(30 / d.tph).toFixed(1)}分<br>
-        車両 ${p.trains}編成（定員${Math.round(spec.capacity * (d.consist || 1))}人）・輸送力 ${formatPeople(p.capacity)}/日・車両運行費 <b>${formatYen(p.cost)}/年</b></div>`;
+        車両 ${p.trains}編成（定員${Math.round(spec.capacity * (d.consist || 1))}人）・輸送力 ${formatPeople(p.capacity)}/日・車両運行費 <b>${formatYen(p.cost)}/年</b>${singleWarn}</div>`;
     } else if (p?.route) {
       info = '<div class="ln-info neg">停車駅の間で線路がつながっていません</div>';
     }
@@ -224,10 +231,11 @@ export function createLineEditor({ getGame, transitLayer, log, formatYen, format
       <div class="ln-row"><span class="dd-lbl">運賃</span><div class="seg">${fareBtns}</div></div>
       <div class="ln-row"><span class="dd-lbl">編成</span><div class="seg">${consistBtns}</div></div>
       <div class="ln-row"><span class="dd-lbl">停車</span><div class="seg"><button type="button" data-line-act="express" data-v="0" class="${d.express ? '' : 'on'}" title="経路上の駅すべてに停車">各駅停車</button><button type="button" data-line-act="express" data-v="1" class="${d.express ? 'on' : ''}" title="クリックした駅だけに停車して所要時間を短縮">快速（選んだ駅のみ）</button></div></div>
-      ${info}${sectionLoadHTML(d)}
+      ${info}${diagOpen && p?.route?.valid ? `<div class="dg-box"><div class="dd-lbl">📈 ダイヤグラム（1時間・実線＝下り／破線＝上り・${d.tph}本/時${d.express ? '・快速' : ''}）</div>${diagramSVG(g, p.route, { tph: d.tph, color: d.color })}</div>` : ''}${sectionLoadHTML(d)}
       <div class="ln-row ln-actions">
         <button type="button" class="mini-btn" data-line-act="undo"${d.stops.length ? '' : ' disabled'}>↶ 1駅戻す</button>
         <button type="button" class="mini-btn" data-line-act="reverse"${d.stops.length > 1 ? '' : ' disabled'}>⇄ 反転</button>
+        <button type="button" class="mini-btn${diagOpen ? ' on' : ''}" data-line-act="diagram"${p?.route?.valid ? '' : ' disabled'}>📈 ダイヤ</button>
         <button type="button" class="mini-btn" data-line-act="clear">${d.editId ? '編集をやめる' : 'クリア'}</button>
         <button type="button" class="ln-commit" data-line-act="commit"${p?.route?.valid ? '' : ' disabled'}>${d.editId ? '変更を保存' : '✓ 運行開始'}</button>
       </div>

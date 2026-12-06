@@ -316,7 +316,7 @@ export function createGovPanelController({ containerEl, toggleBtnEl, getGame, fo
         <tbody>${sorted.map((l) => {
           const w = Math.round((Math.abs(l.profit) / maxAbs) * 100);
           const warn = !l.valid ? '<span class="warn-badge" title="停車駅の間の線路が途切れています">⚠不通</span>'
-            : l.overTph ? '<span class="warn-badge" title="線路容量を超える本数です。複線化・複々線化を検討してください">⚠過密ダイヤ</span>'
+            : l.overTph ? '<span class="warn-badge" title="線路容量を超える本数です（超えた分は運転できません）。単線なら途中に駅を置くか複線化を">⚠過密ダイヤ</span>'
             : l.maxCong > 1.2 ? '<span class="warn-badge" title="列車が満員です。本数を増やしましょう">⚠満員</span>' : '';
           return `<tr class="gov-line-row" data-jump-lon="${l.ll[0]}" data-jump-lat="${l.ll[1]}" data-jump-kind="edge" data-jump-id="${esc(l.edgeIds[0] || '')}">
             <td><span class="line-swatch" style="background:${l.color}"></span><b>${esc(l.name)}</b> ${l.express ? '<span class="exp-badge">快速</span>' : ''}${warn}</td>
