@@ -489,6 +489,12 @@ $('info').addEventListener('click', (e) => {
     if (res.ok) refreshInfo({ force: true });
     return;
   }
+  const ov = e.target.closest('[data-junction-overpass]');
+  if (ov && game) {
+    const res = tools.buildOverpassAt(ov.dataset.nodeId);
+    if (res.ok) refreshInfo({ force: true });
+    return;
+  }
   const jc = e.target.closest('[data-junction-control]');
   if (jc && game) {
     const res = tools.setJunctionControl(jc.dataset.nodeId, jc.dataset.junctionControl);
@@ -743,7 +749,14 @@ function renderDockCardsHTML(tool, opt) {
         <div class="bc-cost">${yen(def.cost)}</div>
         <div class="bc-tag">${def.tag || `容量 ${fmtCap(def.capacity)}`}</div>
       </button>`;
-    }).join('');
+    }).join('') + (tool === 'facility' ? `<button type="button" class="bdock-card" data-dock-opt="facility" data-dock-val="overpass" style="--card-accent:#2563eb" title="一般道の立体交差：交差点の近くで高架にしたい道路をクリックすると、交差点の前後を高架でまたぐ本線と、地上の側道・交差点を組みます">
+        <div class="bc-top">
+          <span class="bc-icon">🌉</span>
+          <span class="bc-name">立体交差</span>
+        </div>
+        <div class="bc-cost">高架ぶんの建設費</div>
+        <div class="bc-tag">一般道・高架＋側道</div>
+      </button>` : '');
   }
 
   if (tool === 'zone') {
@@ -795,6 +808,9 @@ function dockSummaryHTML(tool, opt) {
     const grade = tool === 'rail' ? opt.railGrade : opt.roadGrade;
     const gradeName = INFRA_GRADES[resolveEdgeGrade(def, grade)]?.name || '地上';
     return `<b>${def.icon || ''} ${def.name}（${trackLabel(def.mode, tracks)}・${speed}km/h・${gradeName}）</b>${def.desc || ''}`;
+  }
+  if (tool === 'facility' && opt.facility === 'overpass') {
+    return '<b>🌉 立体交差（一般道）</b>交差点の近くで、高架にしたい道路をクリック。交差点の前後約0.3kmを高架の本線でまたぎ（通過交通は信号なし）、元の道路は側道として交差点に残ります。つながっていない交差でも側道と交差点でつなぎます。';
   }
   if (tool === 'facility' || tool === 'hub') {
     const def = INFRA_NODES[opt[tool]];

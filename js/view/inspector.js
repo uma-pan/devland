@@ -11,6 +11,7 @@ import { maxTphForTracks } from '../config/transit.js';
 import { analyzeProfile, profileSVG } from '../model/profile.js';
 import { STATION_LEVELS } from '../sim/stationInfo.js';
 import { JUNCTION_FORMS, junctionType, formOf, formsFor, formCost, formUpkeep, formCapMult, junctionDelayMin, junctionDelayBreakdown, junctionEdgeDelayMin, isBuiltIC, rampLinks } from '../model/junctions.js';
+import { planOverpass } from '../model/overpass.js';
 
 // 一方通行の切り替え・向きの反転（ランプは既定で一方通行）
 function renderOneway(g, e) {
@@ -26,10 +27,10 @@ function renderOneway(g, e) {
 }
 
 // 交差点・JCT・IC の形式の選択ボタン
-function renderJunctionForms(g, n, formatYen) {
+function renderJunctionForms(g, n, formatYen, skip = []) {
   const t = junctionType(g, n);
   const cur = formOf(g, n);
-  const ids = formsFor(g, n);
+  const ids = formsFor(g, n).filter((id) => id === cur || !skip.includes(id));
   if (ids.length < 2) return '';
   const base = INFRA_NODES[n.kind].capacity * (n.level || 1);
   const btns = ids.map((id) => {
@@ -44,6 +45,17 @@ function renderJunctionForms(g, n, formatYen) {
   }).join('');
   const title = t === 'jct' ? '🛣️ JCTの形式を変更' : t === 'ic' ? '🔁 ICの形式を変更' : '🚦 交差点の形式を変更';
   return `<div class="st-levels"><div class="upgrade-title"><span>${title}</span></div>${btns}</div>`;
+}
+
+// 一般道の交差点を実際の高架＋側道の立体交差にするボタン
+function renderOverpassBtn(g, n, formatYen) {
+  const plan = planOverpass(g, null, { nodeId: n.id });
+  if (!plan.ok) return `<p class="muted small">🌉 ${esc(plan.reason)}</p>`;
+  const kn = INFRA_EDGES[plan.kind].short || INFRA_EDGES[plan.kind].name;
+  return `<div class="st-levels"><div class="upgrade-title"><span>🌉 実際に立体交差をつくる</span></div>
+    <button type="button" class="st-lv jf-btn" data-junction-overpass="1" data-node-id="${esc(n.id)}">
+      <b>🌉 ${esc(kn)}を高架にする</b><small>高架${plan.lengthKm.toFixed(2)}km・${plan.tracks}車線・${formatYen(plan.cost)}</small>
+      <small class="muted">交差点の前後を高架の本線でまたぎ、地上は側道として信号交差点に残します（道路ができるので後から改良・撤去できます）。</small></button></div>`;
 }
 
 // 主道路の素通り／平面部・ランプの遅れ（表示）
@@ -71,6 +83,14 @@ function renderJunction(g, n, formatYen, formatPeople, backBtn) {
   const kinds = [...new Set(roads.map((e) => INFRA_EDGES[e.kind].short || INFRA_EDGES[e.kind].name))].join('・');
   const cong = Math.round((n.congestion || 0) * 100);
   const cars = (v) => `${formatPeople(v).replace(/人$/, '')}台`;
+  if (t === 'merge' && !roads.some((e) => INFRA_EDGES[e.kind]?.ramp)) {
+    const el = roads.find((e) => e.grade === 'elevated');
+    return `<h3>${esc(n.name || '立体交差の取り付け部')}</h3><dl>
+      <dt>接続</dt><dd>${roads.length}方向（${esc(kinds)}）</dd>
+      ${el ? `<dt>高架の本線</dt><dd>${(el.lengthKm || 0).toFixed(2)}km・${el.tracks}車線</dd>` : ''}
+      <dt>通過の遅れ</dt><dd>${junctionDelayMin(g, n).toFixed(2)}分/台</dd></dl>
+      <p class="muted small">ここで本線は高架へ上がり、交差点に出入りする車は地上の側道へ分かれます。信号はありません。</p>${backBtn}`;
+  }
   if (t === 'merge') {
     const d = junctionDelayBreakdown(g, n);
     const ramps = roads.filter((e) => INFRA_EDGES[e.kind]?.ramp);
@@ -90,6 +110,8 @@ function renderJunction(g, n, formatYen, formatPeople, backBtn) {
   }
   const cur = formOf(g, n);
   const f = JUNCTION_FORMS[cur];
+  // 実際に高架＋側道を組めるなら、記号だけの「片側高架」は出さない
+  const ovOk = t === 'intersection' && planOverpass(g, null, { nodeId: n.id }).ok;
   const muni = resolveAdminAt(n.ll[0], n.ll[1])?.muni || '';
   const title = n.name || (t === 'jct' ? `${muni.replace(/(市|町|村|区)$/, '')}JCT` : f.name);
   const warn = cong >= 90
@@ -103,7 +125,7 @@ function renderJunction(g, n, formatYen, formatPeople, backBtn) {
     <dt>混雑率</dt><dd class="${cong >= 90 ? 'minus' : ''}">${cong}%</dd>
     ${delayRows(g, n)}
     ${n.upkeep ? `<dt>年間維持費</dt><dd>${formatYen(n.upkeep)}</dd>` : ''}</dl>
-    ${renderJunctionForms(g, n, formatYen)}${warn}
+    ${t === 'intersection' ? renderOverpassBtn(g, n, formatYen) : ''}${renderJunctionForms(g, n, formatYen, ovOk ? ['flyover'] : [])}${warn}
     ${t === 'jct' ? '<p class="muted small">高速・都市高速どうしを直接つなぐと自動でJCTになります。つながずに交差させ、道路ツールの「ランプ」で本線どうしを結べば、自分で設計したJCTを作れます。一般道とはIC（または一般道へ降りるランプ）で乗り降りできます。</p>' : ''}${backBtn}`;
 }
 

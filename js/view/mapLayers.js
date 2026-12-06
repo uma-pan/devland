@@ -103,6 +103,8 @@ const ZONING_FILL_OPACITY = ['interpolate', ['linear'], ['get', 'dev'], 0, 0.36,
 
 const NORMAL_EDGE_COLOR = ['get', 'color'];
 const NORMAL_EDGE_WIDTH = ['interpolate', ['linear'], ['zoom'], 7, ['*', ['get', 'w'], 0.45], 14, ['*', ['get', 'w'], 2.2]];
+const OVP_EDGE_WIDTH = ['interpolate', ['linear'], ['zoom'], 7, ['*', ['get', 'w'], 0.3], 14, ['*', ['get', 'w'], 1.45]];
+const OVP_CASING_WIDTH = ['interpolate', ['linear'], ['zoom'], 7, ['+', ['*', ['get', 'w'], 0.3], 0.8], 14, ['+', ['*', ['get', 'w'], 1.45], 2.6]];
 const NORMAL_CASING_WIDTH = ['interpolate', ['linear'], ['zoom'], 7, ['+', ['*', ['get', 'w'], 0.45], 0.8], 14, ['+', ['*', ['get', 'w'], 2.2], 3]];
 
 const POP_EXPR = [
@@ -529,6 +531,24 @@ export function initWorldLayers(map) {
     },
   });
 
+  // 一般道の立体交差：高架の本線を側道の上に一回り細く重ね、両脇に地上の側道が見えるようにする
+  map.addLayer({
+    id: 'infra-overpass-casing',
+    type: 'line',
+    source: 'infra-edges',
+    filter: ['==', ['get', 'ovp'], true],
+    layout: { 'line-cap': 'butt', 'line-join': 'round' },
+    paint: { 'line-color': '#ffffff', 'line-width': OVP_CASING_WIDTH },
+  });
+  map.addLayer({
+    id: 'infra-overpass',
+    type: 'line',
+    source: 'infra-edges',
+    filter: ['==', ['get', 'ovp'], true],
+    layout: { 'line-cap': 'butt', 'line-join': 'round' },
+    paint: { 'line-color': NORMAL_EDGE_COLOR, 'line-width': OVP_EDGE_WIDTH },
+  });
+
   // 一方通行（ランプなど）の向きの矢印
   if (!map.hasImage('ow-arrow')) {
     // 進行方向（+x）を向いた三角の矢印
@@ -671,6 +691,7 @@ function applyPaintState(map) {
   // まずエッジを通常スタイルにリセット（congestion のみ上書き）
   map.setPaintProperty('infra-edges', 'line-color', NORMAL_EDGE_COLOR);
   map.setPaintProperty('infra-edges', 'line-width', NORMAL_EDGE_WIDTH);
+  if (map.getLayer('infra-overpass')) map.setPaintProperty('infra-overpass', 'line-color', NORMAL_EDGE_COLOR);
   map.setPaintProperty('infra-casing', 'line-width', NORMAL_CASING_WIDTH);
   if (map.getLayer('infra-underground')) {
     map.setPaintProperty('infra-underground', 'line-color', NORMAL_EDGE_COLOR);
@@ -741,6 +762,7 @@ function applyPaintState(map) {
         0.0, '#22c55e', 0.6, '#eab308', 0.9, '#f97316', 1.2, '#dc2626',
       ];
       map.setPaintProperty('infra-edges', 'line-color', congColor);
+      if (map.getLayer('infra-overpass')) map.setPaintProperty('infra-overpass', 'line-color', congColor);
       map.setPaintProperty('infra-edges', 'line-width', flowWidth);
       map.setPaintProperty('infra-casing', 'line-width', flowCasing);
       if (map.getLayer('infra-underground')) {
@@ -1057,6 +1079,8 @@ function ensureJunctionLayers(map) {
       'circle-opacity': ['interpolate', ['linear'], ['zoom'], 10, 0.6, 12, 1],
     },
   }, before);
+  // 立体交差の高架は、下の側道の交差点マーカーより上に描く
+  for (const id of ['infra-overpass-casing', 'infra-overpass']) if (map.getLayer(id)) map.moveLayer(id, before);
   map.addLayer({
     id: 'junction-badges',
     type: 'symbol',

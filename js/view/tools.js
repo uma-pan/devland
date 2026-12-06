@@ -12,6 +12,7 @@ import { REF_ROAD_LAYERS, REF_RAIL_LAYERS } from './mapLayers.js';
 import { stationSiteInfo, nearestStationFromNode, STATION_LEVELS } from '../sim/stationInfo.js';
 import { analyzeProfile, profileSVG } from '../model/profile.js';
 import { planInterchange, buildInterchange, IC_FORMS, IC_FORM_IDS } from '../model/interchange.js';
+import { planOverpass, buildOverpass } from '../model/overpass.js';
 import { JUNCTION_FORMS, formOf, formsFor, formCost, junctionType } from '../model/junctions.js';
 
 const EMPTY = { type: 'FeatureCollection', features: [] };
@@ -810,7 +811,7 @@ export function createToolController({
       id: 'ic-plan-line', type: 'line', source: 'ic-plan', filter: ['==', ['geometry-type'], 'LineString'],
       layout: { 'line-cap': 'round', 'line-join': 'round' },
       paint: {
-        'line-color': ['case', ['get', 'bad'], '#ef4444', ['get', 'ramp'], '#f97316', '#475569'],
+        'line-color': ['case', ['get', 'bad'], '#ef4444', ['get', 'ramp'], '#f97316', ['get', 'elevated'], '#2563eb', '#475569'],
         'line-width': ['interpolate', ['linear'], ['zoom'], 11, 1.6, 16, 5],
         'line-dasharray': [2, 1.2],
       },
@@ -818,9 +819,9 @@ export function createToolController({
     map.addLayer({
       id: 'ic-plan-pt', type: 'circle', source: 'ic-plan', filter: ['==', ['geometry-type'], 'Point'],
       paint: {
-        'circle-radius': ['case', ['get', 'ic'], 7, 6],
-        'circle-color': ['case', ['get', 'ic'], '#ea580c', '#ffffff'],
-        'circle-stroke-color': '#ea580c', 'circle-stroke-width': 2.5,
+        'circle-radius': ['case', ['get', 'ic'], 7, ['get', 'cross'], 7, 6],
+        'circle-color': ['case', ['get', 'ic'], '#ea580c', ['get', 'cross'], '#2563eb', '#ffffff'],
+        'circle-stroke-color': ['case', ['any', ['get', 'cross'], ['get', 'end']], '#2563eb', '#ea580c'], 'circle-stroke-width': 2.5,
       },
     });
   }
@@ -902,6 +903,51 @@ export function createToolController({
     opt.icForm = IC_FORM_IDS[(i + 1) % IC_FORM_IDS.length];
     log(`IC の形式：${IC_FORMS[opt.icForm].name}`);
     onUIUpdate();
+  }
+
+  // ---------- 一般道の立体交差（交差点付近の道路を選ぶと、前後を高架でまたぐ本線＋側道の交差点を生成） ----------
+  const overpassSnap = (lngLat) => snapKmAt(lngLat, 15, { minKm: 0.008, maxKm: 1.2 });
+  function overpassHover(e) {
+    const game = getGame();
+    const g = game.world.graph;
+    const plan = planOverpass(g, [e.lngLat.lng, e.lngLat.lat], { snapKm: overpassSnap(e.lngLat) });
+    const tip = tipEl();
+    setSnapPoint(null);
+    if (plan.ok) {
+      setIcPlanData(plan.preview);
+      const short = plan.cost > game.money;
+      const kn = INFRA_EDGES[plan.kind].short || INFRA_EDGES[plan.kind].name;
+      if (tip) {
+        tip.innerHTML = `🌉 <b>立体交差</b>：${kn}を高架にして交差点をまたぐ（${plan.lengthKm.toFixed(2)}km・${plan.tracks}車線）<br>`
+          + `<b class="${short ? 'neg' : ''}">${formatYen(plan.cost)}</b>${short ? ' <span class="warn">資金不足</span>' : ''}<small>　地上は側道として交差点に残ります・クリックで建設</small>`;
+        placeTip(tip, e.point);
+      }
+    } else {
+      setIcPlanData(plan.X ? { type: 'FeatureCollection', features: [{ type: 'Feature', properties: { cross: true }, geometry: { type: 'Point', coordinates: plan.X } }] } : null);
+      if (tip) { tip.innerHTML = `🌉 ${plan.reason}`; placeTip(tip, e.point); }
+    }
+  }
+  function commitOverpass(plan) {
+    const game = getGame();
+    if (!plan.ok) { log(`立体交差にできません：${plan.reason}`); return { ok: false }; }
+    if (plan.cost > game.money) { log(`資金が足りません（${formatYen(plan.cost)}）`); return { ok: false }; }
+    const res = commitGraphAction((gr) => buildOverpass(gr, plan), plan.cost);
+    if (!res?.edge) { log('立体交差の建設に失敗しました'); return { ok: false }; }
+    const kn = INFRA_EDGES[plan.kind].short || INFRA_EDGES[plan.kind].name;
+    log(`🌉 ${kn}の立体交差を建設しました（高架${plan.lengthKm.toFixed(2)}km・${formatYen(plan.cost)}）。通過交通は信号なしで高架を、出入りする車は側道の交差点を通ります`);
+    setIcPlanData(null);
+    onChanged({ graph: true, top: true, info: true });
+    return { ok: true, node: res.node };
+  }
+  function overpassClick(lngLat) {
+    const g = getGame().world.graph;
+    commitOverpass(planOverpass(g, [lngLat.lng, lngLat.lat], { snapKm: overpassSnap(lngLat) }));
+  }
+  // インスペクタの「高架で立体交差にする」：交差点の主道路を高架にする
+  function buildOverpassAt(nodeId) {
+    const g = getGame()?.world?.graph;
+    if (!g) return { ok: false };
+    return commitOverpass(planOverpass(g, null, { nodeId }));
   }
 
   function placeFacility(lngLat) {
@@ -1545,6 +1591,9 @@ export function createToolController({
     } else if (tool === 'facility' && opt.facility === 'ic') {
       icHover(e);
       return;
+    } else if (tool === 'facility' && opt.facility === 'overpass') {
+      overpassHover(e);
+      return;
     } else if (tool === 'facility') {
       const hit = game.world.graph.findNearestEdgePoint(ll, snapKmAt(e.lngLat, 15, { minKm: 0.008, maxKm: 1.5 }), (ed) => facilityMatchesEdge(opt.facility, ed));
       if (hit) snap = hit.ll;
@@ -1608,6 +1657,8 @@ export function createToolController({
       commitPiece(T, hit);
     } else if (tool === 'facility' && opt.facility === 'ic') {
       icClick(e.lngLat);
+    } else if (tool === 'facility' && opt.facility === 'overpass') {
+      overpassClick(e.lngLat);
     } else if (tool === 'facility') {
       placeFacility(e.lngLat);
     } else if (tool === 'hub') {
@@ -1756,6 +1807,7 @@ export function createToolController({
     upgradeEdges,
     upgradeStation,
     setJunctionControl,
+    buildOverpassAt,
     setEdgeOneway,
     reverseEdge,
     refreshPlans,

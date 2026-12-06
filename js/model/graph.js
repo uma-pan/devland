@@ -675,6 +675,27 @@ export class InfraGraph {
     return n;
   }
 
+  // ノード src につながる道路をすべて dst へ付け替え、src を消す（同じ地点の交差をひとつの交差点にまとめる）
+  mergeNodeInto(srcId, dstId) {
+    const src = this.nodes.get(srcId), dst = this.nodes.get(dstId);
+    if (!src || !dst || srcId === dstId) return null;
+    if (!this.adj.has(dstId)) this.adj.set(dstId, new Set());
+    for (const eid of [...(this.adj.get(srcId) || [])]) {
+      const e = this.edges.get(eid);
+      if (!e) continue;
+      if (e.from === srcId) { e.from = dstId; e.path[0] = [...dst.ll]; e.xy[0] = [...dst.xy]; }
+      if (e.to === srcId) { e.to = dstId; e.path[e.path.length - 1] = [...dst.ll]; e.xy[e.xy.length - 1] = [...dst.xy]; }
+      e.bboxXY = polylineBBox(e.xy);
+      if (e.from === e.to) { this.edges.delete(eid); this.adj.get(dstId).delete(eid); continue; }
+      this.adj.get(dstId).add(eid);
+    }
+    this.adj.delete(srcId);
+    this.nodes.delete(srcId);
+    this._version++;
+    this.recomputeRoadRailInteractions();
+    return dst;
+  }
+
   // 道路の一方通行の切り替え
   setEdgeOneway(edgeId, oneway) {
     const e = this.edges.get(edgeId);
@@ -791,6 +812,8 @@ export class InfraGraph {
           w: dynW,
           tracks: e.tracks,
           hasDivider,
+          // 一般道の立体交差の高架（側道の上に一回り細く描く）
+          ovp: (e.grade === 'elevated') && !!def.directAccess && this.nodes.get(e.from)?.control === 'merge' && this.nodes.get(e.to)?.control === 'merge',
           oneway: !!e.oneway,
           tramShared: !!e.tramShared,
           crossingCount: e.crossingCount || 0,

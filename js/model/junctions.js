@@ -107,6 +107,8 @@ export function junctionType(graph, node) {
   if (node.kind !== 'junction') return 'none';
   const es = roadEdges(graph, node.id);
   if (es.length < 3) return 'none';
+  // 一般道の高架の取り付け部（地上の側道と高架の本線の分かれ目）
+  if (node.control === 'merge') return T_MERGE;
   const direct = es.some((e) => INFRA_EDGES[e.kind]?.directAccess);
   if (direct) return T_INT;
   // ランプが本線から分かれる・合流する点（プレイヤーが組んだ JCT・IC の部品）
