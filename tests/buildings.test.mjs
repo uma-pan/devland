@@ -156,17 +156,21 @@ test('procedural 2.5D zoned buildings exhibit varied colors, roof/tower multi-pa
     c.landValue = z === 'O_HIGH' ? 1200000 : 350000;
   });
 
+  // 非ユニークなゾーニング建物は白〜淡いオフホワイト基調に統一されつつ、形状・屋根段差・高さの多様性を保つこと
   const fc = mesh.toBuildingsGeoJSON(null, { detail: 'high' });
   const colors = new Set(fc.features.map((f) => f.properties.color));
-  assert.ok(colors.size >= 16, `expected rich color variety across zoned buildings (>=16 distinct colors), got ${colors.size}`);
+  assert.ok(colors.size >= 4, `expected subtle white/light-neutral shading variety (>=4), got ${colors.size}`);
+  for (const hex of colors) {
+    const r = parseInt(hex.slice(1, 3), 16);
+    const g = parseInt(hex.slice(3, 5), 16);
+    const b = parseInt(hex.slice(5, 7), 16);
+    assert.ok(r >= 210 && g >= 215 && b >= 220, `expected architectural white/pale-neutral color, got ${hex}`);
+  }
 
   const multiParts = fc.features.filter((f) => f.properties.base > 0);
   assert.ok(multiParts.length >= 15, `expected roofs/setbacks/towers with base > 0, got ${multiParts.length}`);
 
-  // 低層住宅にも色付き屋根（base > 0）と複数色が含まれること
   const rLowParts = fc.features.filter((f) => f.properties.z === 'R_LOW');
-  const rLowColors = new Set(rLowParts.map((f) => f.properties.color));
-  assert.ok(rLowColors.size >= 5, `expected varied wall & roof colors in R_LOW, got ${rLowColors.size}`);
   assert.ok(rLowParts.some((f) => f.properties.base > 0), 'expected 2-tier roofed houses in R_LOW');
 
   // 商業地域は低層〜超高層まで幅広い高さ分散を持つこと
@@ -181,12 +185,35 @@ test('procedural 2.5D zoned buildings exhibit varied colors, roof/tower multi-pa
   }
 });
 
-test('buildHubBuildingsGeoJSON emits multi-part 2.5D architecture for ports and airports', async () => {
-  const { buildHubBuildingsGeoJSON } = await import('../js/model/buildings.js');
+test('buildHubBuildingsGeoJSON emits multi-part 2.5D architecture and clears existing procedural buildings under airports, ports, and special buildings', async () => {
+  const { buildHubBuildingsGeoJSON, isInsideHubFootprint } = await import('../js/model/buildings.js');
   seedFlat(...ORIGIN, 2);
   const game = createGameState(region);
-  const g = game.world.graph;
-  const ap = g.addNode({ kind: 'airport', ll: offsetLL(ORIGIN, 3, 2), name: '新千歳空港' });
+  const { graph: g, mesh, buildings } = game.world;
+  const apLL = offsetLL(ORIGIN, 1.0, 1.0);
+  const [agx, agy] = llToGrid(...apLL);
+  for (let dx = -2; dx <= 2; dx++) {
+    for (let dy = -2; dy <= 2; dy++) {
+      mesh.setZone(agx + dx, agy + dy, 'R_LOW');
+      const c = mesh.get(agx + dx, agy + dy);
+      if (c) c.dev = 0.9;
+    }
+  }
+
+  const before = mesh.toBuildingsGeoJSON(null, { detail: 'high', buildings, graph: g });
+  const ap = g.addNode({ kind: 'airport', ll: apLL, name: '新千歳空港' });
+  const after = mesh.toBuildingsGeoJSON(null, { detail: 'high', buildings, graph: g });
+
+  assert.ok(after.features.length < before.features.length, `expected airport to clear procedural buildings (${after.features.length} vs ${before.features.length})`);
+  // 空港敷地内にプロシージャル建物の中心が1棟も残っていないこと
+  for (const f of after.features) {
+    const ring = f.geometry.coordinates[0];
+    const cx = (ring[0][0] + ring[2][0]) * 0.5;
+    const cy = (ring[0][1] + ring[2][1]) * 0.5;
+    const [x, y] = toXY([cx, cy]);
+    assert.equal(isInsideHubFootprint(g, x, y, 0), false, 'procedural building should not overlap airport footprint');
+  }
+
   const fc = buildHubBuildingsGeoJSON(g);
   const portParts = fc.features.filter((f) => f.properties.kind === 'port');
   const airportParts = fc.features.filter((f) => f.properties.nodeId === ap.id);
@@ -200,4 +227,5 @@ test('buildHubBuildingsGeoJSON emits multi-part 2.5D architecture for ports and 
     assert.ok(/^#[0-9a-f]{6}$/i.test(f.properties.color), `invalid hex color: ${f.properties.color}`);
   }
 });
+
 

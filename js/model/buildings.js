@@ -408,11 +408,11 @@ export class BuildingRegistry {
     return false;
   }
 
-  // プロシージャル2.5D建物が特別建物の敷地に食い込まないかチェック
-  isInsideFootprint(x, y, padKm = 0.015) {
+  // プロシージャル2.5D建物が特別建物の敷地に食い込まないかチェック（余裕を持たせて既存建物を確実に除去）
+  isInsideFootprint(x, y, padKm = 0.018) {
     if (this.items.size === 0) return false;
     for (const b of this.items.values()) {
-      const half = b._halfFoot + padKm;
+      const half = Math.max(b._halfFoot, 0.085) + padKm + 0.012;
       if (Math.abs(x - b.xy[0]) <= half && Math.abs(y - b.xy[1]) <= half) return true;
     }
     return false;
@@ -522,6 +522,26 @@ export class BuildingRegistry {
       this.add({ id: it.id, kind: it.kind, ll: it.ll, name: it.name });
     }
   }
+}
+
+// 港湾・空港の敷地フットプリント（半幅 hw, 半奥行 hd km）
+export const HUB_FOOTPRINTS = {
+  port: { hw: 0.145, hd: 0.145 },
+  airport: { hw: 0.415, hd: 0.145 },
+};
+
+// 港湾・空港の敷地内に既存プロシージャル建物が重ならないよう判定する
+export function isInsideHubFootprint(graph, x, y, padKm = 0.015) {
+  if (!graph?.nodes || graph.nodes.size === 0) return false;
+  for (const node of graph.nodes.values()) {
+    const fp = HUB_FOOTPRINTS[node.kind];
+    if (!fp) continue;
+    const xy = node.xy || toXY(node.ll);
+    if (Math.abs(x - xy[0]) <= fp.hw + padKm && Math.abs(y - xy[1]) <= fp.hd + padKm) {
+      return true;
+    }
+  }
+  return false;
 }
 
 // 港湾・空港ノード（初期ゲートウェイ含む）の 2.5D 複合施設モデル（埠頭・ガントリークレーン・滑走路・管制塔等）

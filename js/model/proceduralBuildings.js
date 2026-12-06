@@ -2,24 +2,25 @@
 // 建築シルエット（基壇＋セットバック・L字・ツイン・塔屋・切妻風屋根段差・工場サイロ/煙突）と
 // 用途別カラーパレットを組み合わせて、均一にならない日本的な都市景観を生成する
 
+// 非ユニークなゾーニング建物は建築模型風の清潔な白〜淡いオフホワイト基調に統一（ユニーク建物や港・空港の彩りを際立たせる）
 export const BLD_PAL = {
-  O_HIGH:  ['#c4d4e6', '#b0c5dc', '#d4e0ee', '#eef1f6', '#e2e6ef', '#9caabf', '#b6c1d0', '#e8dfd2'],
-  C_HIGH:  ['#ede1d1', '#e3d0ba', '#dfb59f', '#d5c1ad', '#d3dce6', '#f2eee7', '#d4dfd8', '#d9d4cc'],
-  R_HIGH:  ['#f2efe8', '#ebe2d3', '#dfd1be', '#d8b7a4', '#dadfe6', '#cfdbe5', '#d5ded9'],
-  C_LOW:   ['#f2ede2', '#e7dac6', '#dfd0bb', '#d7dfe7', '#e5c6b5', '#eceae4'],
-  R_LOW:   ['#f4f1ea', '#ebe5d9', '#e5dfd2', '#edf0f3', '#e4ddd1', '#f1e9de'],
-  I_LIGHT: ['#bcc8d6', '#cfd7e2', '#c3ccd7', '#e8e3d9', '#dcd5c9', '#b5c2ce'],
-  I_HEAVY: ['#b3bfce', '#a4b1c1', '#c6cfd9', '#9ba8b8', '#bcc5d1'],
-  A:       ['#f0ece2', '#e6dfd0', '#edf2f5'],
+  O_HIGH:  ['#ffffff', '#f8fafc', '#f1f5f9', '#eef2f7', '#e8edf4'],
+  C_HIGH:  ['#ffffff', '#fafbfc', '#f4f6f9', '#eef1f6', '#e9edf3'],
+  R_HIGH:  ['#ffffff', '#fafbfc', '#f4f6f9', '#eff2f6'],
+  C_LOW:   ['#ffffff', '#fbfbfc', '#f5f6f8', '#eff1f5'],
+  R_LOW:   ['#ffffff', '#fcfcfd', '#f6f7f9', '#f0f2f5'],
+  I_LIGHT: ['#f8fafc', '#f1f4f8', '#eaeef4', '#e3e8ef'],
+  I_HEAVY: ['#f4f6f9', '#ebeef3', '#e2e7ee', '#dce2ea'],
+  A:       ['#ffffff', '#fafaf8', '#f3f4f6'],
 };
 
 const ROOF_PAL = {
-  R_LOW:   ['#768292', '#9b745d', '#6d8473', '#5c6d82', '#b57a63', '#8c857c'],
-  C_LOW:   ['#7d8a9a', '#a37760', '#697a8c', '#90887e'],
-  O_CROWN: ['#dce7f4', '#c9d8eb', '#f4f7fb', '#b8cbe0', '#e8e2d6'],
-  C_TOP:   ['#c97b63', '#7f93a8', '#b8946e', '#6f857c', '#9a8c9e'],
-  I_ROOF:  ['#8899ad', '#77879b', '#98a6b6', '#7d9289'],
-  A_ROOF:  ['#8b6f5c', '#6c7986', '#74876e'],
+  R_LOW:   ['#edf0f5', '#e4e8f0', '#f4f6f9', '#dce2ec'],
+  C_LOW:   ['#edf0f5', '#e5e9f0', '#f2f4f8'],
+  O_CROWN: ['#f8fafc', '#eef2f7', '#ffffff', '#e5eaf2'],
+  C_TOP:   ['#eef1f6', '#e4e8f0', '#f5f7fa'],
+  I_ROOF:  ['#e5e9f0', '#dce2ea', '#eef1f6'],
+  A_ROOF:  ['#e7ebf0', '#dfe4ec', '#f0f2f6'],
 };
 
 function pick(arr, r) {
@@ -226,7 +227,7 @@ export function emitProceduralBuilding({
       const aptCol = pick(BLD_PAL.R_HIGH, rCol);
       emitBox(0, 0, hw * 0.84, hd * 0.78, h, 0, aptCol);
       if (rType < 0.5 && h >= 16) {
-        emitBox(hw * 0.2, 0, hw * 0.25, hd * 0.35, Math.min(maxH, h + 2.5), h, '#cfd6df');
+        emitBox(hw * 0.2, 0, hw * 0.25, hd * 0.35, Math.min(maxH, h + 2.5), h, '#e4e9f0');
       }
       return;
     }
@@ -238,11 +239,11 @@ export function emitProceduralBuilding({
       // コンビナート・ツインサイロ＋高煙突（すべて maxH 以下）
       emitBox(0, 0, hw, hd * 0.92, baseH, 0, col);
       const siloH = Math.min(maxH, baseH + 7 + rH * 7);
-      emitBox(-hw * 0.38, -hd * 0.1, hw * 0.28, hd * 0.32, siloH, baseH, '#dce3ec');
-      emitBox(hw * 0.12, -hd * 0.1, hw * 0.28, hd * 0.32, siloH * 0.92, baseH, '#cfd8e3');
+      emitBox(-hw * 0.38, -hd * 0.1, hw * 0.28, hd * 0.32, siloH, baseH, '#edf1f6');
+      emitBox(hw * 0.12, -hd * 0.1, hw * 0.28, hd * 0.32, siloH * 0.92, baseH, '#e3e8f0');
       if (dev > 0.35 && rSpike > 0.45) {
         const stackH = Math.min(maxH, baseH + 14 + rAcc * 12);
-        emitBox(hw * 0.56, hd * 0.24, hw * 0.14, hd * 0.14, stackH, baseH, rAcc > 0.55 ? '#c96a58' : '#bfc8d4');
+        emitBox(hw * 0.56, hd * 0.24, hw * 0.14, hd * 0.14, stackH, baseH, '#dce2ea');
       }
     } else if (rType < 0.74) {
       // のこぎり屋根・段差付き工場建屋
@@ -256,7 +257,7 @@ export function emitProceduralBuilding({
       // 大型物流倉庫＋事務所棟
       emitBox(-hw * 0.12, 0, hw * 0.84, hd * 0.94, baseH, 0, col);
       const officeH = Math.min(maxH, baseH + 4.5);
-      emitBox(hw * 0.58, -hd * 0.18, hw * 0.34, hd * 0.52, officeH, 0, '#dce2ea');
+      emitBox(hw * 0.58, -hd * 0.18, hw * 0.34, hd * 0.52, officeH, 0, '#e6ebf2');
     }
     return;
   }

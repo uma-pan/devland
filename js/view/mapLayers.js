@@ -200,6 +200,41 @@ export function initWorldLayers(map) {
     });
   }
 
+  // 現実の都道府県・市区町村界（地理院ベクトルタイル AdmBdry を控えめに描画）
+  if (map.getSource('gsivt')) {
+    if (!map.getLayer('admin-muni-border')) {
+      map.addLayer({
+        id: 'admin-muni-border',
+        type: 'line',
+        source: 'gsivt',
+        'source-layer': 'AdmBdry',
+        minzoom: 8,
+        filter: ['==', ['get', 'vt_code'], 1212],
+        paint: {
+          'line-color': '#64748b',
+          'line-width': ['interpolate', ['linear'], ['zoom'], 8, 0.5, 13, 1.1],
+          'line-dasharray': [4, 3],
+          'line-opacity': 0.28,
+        },
+      });
+    }
+    if (!map.getLayer('admin-pref-border')) {
+      map.addLayer({
+        id: 'admin-pref-border',
+        type: 'line',
+        source: 'gsivt',
+        'source-layer': 'AdmBdry',
+        filter: ['==', ['get', 'vt_code'], 1211],
+        paint: {
+          'line-color': '#475569',
+          'line-width': ['interpolate', ['linear'], ['zoom'], 6, 0.9, 12, 1.8],
+          'line-dasharray': [6, 3],
+          'line-opacity': 0.36,
+        },
+      });
+    }
+  }
+
   initMeshLayers(map);
 
   for (const id of ['local-streets', 'buildings-3d', 'special-buildings-3d', 'hub-buildings-3d', 'infra-edges', 'infra-nodes', 'draft', 'brush', 'snap']) {
@@ -626,14 +661,14 @@ export function updateMeshCellsOnly(map, grid, { zoom = map.getZoom() } = {}) {
 }
 
 // ズームレベルに応じて 250m セルまたは 1km マクロ集約、自律街路・2.5D立体建物を更新する
-export function updateMeshLayer(map, grid, { zoom = map.getZoom(), bounds = null, streets = null, buildings = null, skipBuildings = false } = {}) {
+export function updateMeshLayer(map, grid, { zoom = map.getZoom(), bounds = null, streets = null, buildings = null, graph = null, skipBuildings = false } = {}) {
   const src = map.getSource('mesh-cells');
   if (!src || !grid) return;
   const macro = zoom < 9.5;
   src.setData(grid.toGeoJSON({ macro }));
   updateLocalStreetsLayer(map, grid, { zoom, bounds, streets, force: true });
   if (!skipBuildings) {
-    updateBuildingsLayer(map, grid, { zoom, bounds, streets, buildings, force: true });
+    updateBuildingsLayer(map, grid, { zoom, bounds, streets, buildings, graph, force: true });
   }
 }
 
@@ -673,7 +708,7 @@ export function updateLocalStreetsLayer(map, grid, { zoom = map.getZoom(), bound
   }
 }
 
-export function updateBuildingsLayer(map, grid, { zoom = map.getZoom(), bounds = null, streets = null, buildings = null, force = true } = {}) {
+export function updateBuildingsLayer(map, grid, { zoom = map.getZoom(), bounds = null, streets = null, buildings = null, graph = null, force = true } = {}) {
   const src = map.getSource('buildings-3d');
   if (!src || !grid) return;
   if (zoom < 10.2) {
@@ -698,6 +733,7 @@ export function updateBuildingsLayer(map, grid, { zoom = map.getZoom(), bounds =
   if (detail === 'high' && streets && streets.segmentCount > 0) {
     const { fc, coveredCells } = streets.toRoadsideBuildingsGeoJSON(grid, bbox, {
       buildings,
+      graph,
       maxFeatures: maxFeats,
       centerXY,
     });
@@ -707,6 +743,7 @@ export function updateBuildingsLayer(map, grid, { zoom = map.getZoom(), bounds =
         detail: 'high',
         excludeKeys: coveredCells,
         buildings,
+        graph,
         maxFeatures: remain,
       });
       if (fallback.features.length) {
@@ -715,7 +752,7 @@ export function updateBuildingsLayer(map, grid, { zoom = map.getZoom(), bounds =
     }
     src.setData(fc);
   } else {
-    src.setData(grid.toBuildingsGeoJSON(bbox, { detail, buildings, maxFeatures: maxFeats }));
+    src.setData(grid.toBuildingsGeoJSON(bbox, { detail, buildings, graph, maxFeatures: maxFeats }));
   }
   layerState.bldEmpty = false;
   layerState.bldBBox = bbox;

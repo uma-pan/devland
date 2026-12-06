@@ -417,6 +417,55 @@ body.dock-drawer-compact #log { bottom: 132px; }
 body.dock-drawer-compact #loading { bottom: 132px; }
 
 /* ---------- スマートフォン・狭い画面レイアウト ---------- */
+/* インスペクタ内 名称変更 UI */
+.title-edit-row {
+  display: flex; align-items: center; justify-content: space-between; gap: 6px; margin-bottom: 6px;
+}
+.title-edit-row[hidden] { display: none; }
+.title-edit-h { margin: 0; font-size: 15px; line-height: 1.3; word-break: break-word; }
+.rename-btn {
+  flex: none; border: 1px solid var(--line); background: var(--bg); color: var(--sub);
+  border-radius: 6px; padding: 3px 8px; font-size: 11px; font-weight: 600; white-space: nowrap;
+}
+.rename-btn:hover { background: var(--ink); color: #fff; border-color: var(--ink); }
+.rename-form {
+  display: flex; align-items: center; gap: 4px; margin-bottom: 8px;
+}
+.rename-form[hidden] { display: none; }
+.rename-input {
+  flex: 1; min-width: 0; border: 1px solid #38bdf8; border-radius: 6px;
+  padding: 5px 7px; font-size: 13px; color: var(--ink); background: #fff;
+  outline: none; box-shadow: 0 0 0 2px rgba(56, 189, 248, .18);
+}
+.rename-save {
+  flex: none; border: 0; background: var(--ink); color: #fff;
+  border-radius: 6px; padding: 5px 9px; font-size: 11.5px; font-weight: 700;
+}
+.rename-save:hover { background: #373247; }
+.rename-cancel {
+  flex: none; border: 1px solid var(--line); background: var(--bg); color: var(--sub);
+  border-radius: 6px; padding: 5px 7px; font-size: 11.5px;
+}
+.rename-cancel:hover { background: #fee2e2; color: #b91c1c; border-color: #fecaca; }
+
+/* 都道府県・市区町村別 統計テーブル */
+.admin-table-wrap { max-height: 220px; overflow: auto; }
+.admin-table {
+  width: 100%; border-collapse: collapse; font-size: 11.5px;
+}
+.admin-table th {
+  text-align: right; color: var(--sub); font-weight: 600; font-size: 10.5px;
+  padding: 4px 5px; border-bottom: 1px solid var(--line); position: sticky; top: 0; background: #fff;
+}
+.admin-table th:first-child, .admin-table td:first-child { text-align: left; }
+.admin-table td {
+  text-align: right; padding: 5px 5px; border-bottom: 1px solid #f1eff6;
+  font-variant-numeric: tabular-nums; white-space: nowrap;
+}
+.admin-table tbody tr { cursor: pointer; transition: background .1s; }
+.admin-table tbody tr:hover { background: #f3f1fb; }
+.admin-pref { display: block; font-size: 10px; color: var(--sub); font-weight: 500; }
+
 @media (max-width: 820px) {
   :root { --top: 66px; }
 

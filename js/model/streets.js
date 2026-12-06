@@ -6,6 +6,7 @@ import { sampleTerrainBasic } from '../terrain.js';
 import { CELL_KM, INFRA_EDGES, INFRA_NODES, MESH_ZONES } from '../config/constants.js';
 import { xyToGrid, cellKey } from './grid.js';
 import { BLD_PAL, emitProceduralBuilding } from './proceduralBuildings.js';
+import { isInsideHubFootprint } from './buildings.js';
 
 const KM_PER_DEG_LAT = 110.574;
 const BUCKET_KM = 0.14;
@@ -837,7 +838,7 @@ export class StreetNetwork {
   }
 
   // ---------- 沿道2.5D建築群の生成（伸びた街路の両側に建物を整列配置） ----------
-  toRoadsideBuildingsGeoJSON(mesh, bbox = null, { buildings = null, maxFeatures = Infinity, centerXY = null } = {}) {
+  toRoadsideBuildingsGeoJSON(mesh, bbox = null, { buildings = null, graph = null, maxFeatures = Infinity, centerXY = null } = {}) {
     const features = [];
     const coveredCells = new Set();
     if (!mesh || this.segments.length === 0) {
@@ -855,6 +856,7 @@ export class StreetNetwork {
     const invCellKm = 1 / CELL_KM;
     const invCellArea = 1 / (CELL_KM * CELL_KM);
     const hasSpecial = !!(buildings && buildings.size > 0);
+    const hasHubs = !!(graph?.nodes && graph.nodes.size > 0);
     const segs = this.segments;
     const segBuckets = this.segBuckets;
 
@@ -1034,6 +1036,7 @@ export class StreetNetwork {
           const hd = depth * 0.5;
           const rad = Math.sqrt(hw * hw + hd * hd) * 0.78;
           if (hasSpecial && buildings.isInsideFootprint(cx, cy, rad)) continue;
+          if (hasHubs && isInsideHubFootprint(graph, cx, cy, rad)) continue;
           if (hitsOtherStreet(cx, cy, rad + 0.005, segId)) continue;
           if (overlapsExisting(cx, cy, rad)) continue;
           recordPlaced(cx, cy, rad);

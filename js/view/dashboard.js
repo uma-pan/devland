@@ -1,8 +1,17 @@
-// 統計ダッシュボード（地域GDP・産業構造・輸送分担率・SVG推移チャート・拠点/路線ランキング）
+// 統計ダッシュボード（地域GDP・産業構造・輸送分担率・都道府県/市区町村別統計・SVG推移チャート・ランキング）
 import { INFRA_EDGES, INFRA_NODES, MESH_ZONES } from '../config/constants.js';
+import { resolveAdminAt, aggregateAdminStats } from '../config/places.js';
 
 function pct1(x) {
   return `${(Math.max(0, x || 0) * 100).toFixed(1)}%`;
+}
+
+function esc(s) {
+  return String(s ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;');
 }
 
 // 外部ライブラリ不要の軽量 SVG 折れ線＋エリアチャート
@@ -131,6 +140,9 @@ export function createDashboardController({ containerEl, toggleBtnEl, getGame, f
       { label: '徒歩・域内', value: ms.walk, color: '#5fc28a' },
     ];
 
+    // 現実の都道府県・市区町村別集計
+    const { prefectures, municipalities } = aggregateAdminStats(mesh, graph);
+
     // ランキング1: 乗降客数・取扱量トップ拠点
     const topNodes = [...graph.nodes.values()]
       .filter((n) => INFRA_NODES[n.kind]?.isFacility)
@@ -159,11 +171,26 @@ export function createDashboardController({ containerEl, toggleBtnEl, getGame, f
       formatMax: formatYen,
     });
 
+    const renderAdminTable = (rows, { showPref = false, limit = 12 } = {}) => {
+      if (!rows.length) return '<p class="muted small">用途地域を指定すると都道府県・市区町村別に自動集計されます。</p>';
+      return `<div class="admin-table-wrap"><table class="admin-table">
+        <thead><tr><th>名称</th><th>人口</th><th>昼間</th><th>従業者</th><th>GDP</th><th>地価</th></tr></thead>
+        <tbody>${rows.slice(0, limit).map((r) => `<tr data-jump-lon="${r.centerLL[0]}" data-jump-lat="${r.centerLL[1]}" data-jump-kind="area" data-jump-id="${esc(r.name)}">
+          <td><b>${esc(r.name)}</b>${showPref ? `<small class="admin-pref">${esc(r.pref)}</small>` : ''}</td>
+          <td>${formatPeople(r.pop)}</td>
+          <td>${formatPeople(r.dayPop)}</td>
+          <td>${formatPeople(r.jobs)}</td>
+          <td>${formatYen(r.gdp)}</td>
+          <td>${r.avgLandValue ? `${Math.round(r.avgLandValue / 10000).toLocaleString()}万` : '—'}</td>
+        </tr>`).join('')}</tbody>
+      </table></div>`;
+    };
+
     containerEl.innerHTML = `<div class="dash-card">
       <div class="dash-head">
         <div>
           <h2>国土・経済統計ダッシュボード</h2>
-          <p class="muted small">地域GDP・産業構造・交通機関分担率・ボトルネック診断</p>
+          <p class="muted small">都道府県・市区町村別統計・地域GDP・産業構造・交通機関分担率・ボトルネック診断</p>
         </div>
         <button class="dash-close" data-close-dash="1" title="閉じる（G / Esc）">✕</button>
       </div>
@@ -175,6 +202,17 @@ export function createDashboardController({ containerEl, toggleBtnEl, getGame, f
         <div class="kpi"><span>年間財政収支</span><b class="${net < 0 ? 'minus' : ''}">${net >= 0 ? '+' : ''}${formatYen(net)}</b><small>税 ${formatYen(s.tax)} / 維持 ${formatYen(s.upkeep)}</small></div>
         <div class="kpi"><span>鉄道網延長</span><b>${(railKm + shinkansenKm).toFixed(1)} km</b><small>在来 ${railKm.toFixed(1)} / 新幹線 ${shinkansenKm.toFixed(1)}</small></div>
         <div class="kpi"><span>道路骨格延長</span><b>${(arterialKm + highwayKm).toFixed(1)} km</b><small>一般 ${arterialKm.toFixed(1)} / 高速・高規格 ${highwayKm.toFixed(1)}</small></div>
+      </div>
+
+      <div class="dash-grid">
+        <section class="dash-box">
+          <h3>都道府県別 統計（${prefectures.length}）</h3>
+          ${renderAdminTable(prefectures, { showPref: false, limit: 10 })}
+        </section>
+        <section class="dash-box">
+          <h3>市区町村別 統計（上位15 / 全${municipalities.length}）</h3>
+          ${renderAdminTable(municipalities, { showPref: prefectures.length > 1, limit: 15 })}
+        </section>
       </div>
 
       <div class="dash-grid">
@@ -210,8 +248,8 @@ export function createDashboardController({ containerEl, toggleBtnEl, getGame, f
         <section class="dash-box">
           <h3>乗降・取扱トップ拠点</h3>
           ${topNodes.length ? `<ol class="rank">${topNodes.map((n) =>
-            `<li data-jump-lon="${n.ll[0]}" data-jump-lat="${n.ll[1]}" data-jump-kind="node" data-jump-id="${n.id}">
-              <span>${n.name || INFRA_NODES[n.kind].name}</span><b>${formatPeople(n.ridership || 0)}/日</b>
+            `<li data-jump-lon="${n.ll[0]}" data-jump-lat="${n.ll[1]}" data-jump-kind="node" data-jump-id="${esc(n.id)}">
+              <span>${esc(n.name || INFRA_NODES[n.kind].name)}</span><b>${formatPeople(n.ridership || 0)}/日</b>
             </li>`
           ).join('')}</ol>` : '<p class="muted small">拠点なし</p>'}
         </section>
@@ -221,8 +259,8 @@ export function createDashboardController({ containerEl, toggleBtnEl, getGame, f
           ${topEdges.length ? `<ol class="rank">${topEdges.map((e) => {
             const mid = e.path[Math.floor(e.path.length / 2)];
             const pctVal = Math.round((e.congestion || 0) * 100);
-            return `<li data-jump-lon="${mid[0]}" data-jump-lat="${mid[1]}" data-jump-kind="edge" data-jump-id="${e.id}">
-              <span>${INFRA_EDGES[e.kind].name} (${e.lengthKm.toFixed(1)}km)</span>
+            return `<li data-jump-lon="${mid[0]}" data-jump-lat="${mid[1]}" data-jump-kind="edge" data-jump-id="${esc(e.id)}">
+              <span>${esc(INFRA_EDGES[e.kind].name)} (${e.lengthKm.toFixed(1)}km)</span>
               <b class="${pctVal >= 90 ? 'minus' : ''}">${pctVal}%</b>
             </li>`;
           }).join('')}</ol>` : '<p class="muted small">路線なし</p>'}
@@ -230,12 +268,14 @@ export function createDashboardController({ containerEl, toggleBtnEl, getGame, f
 
         <section class="dash-box">
           <h3>地価トップ地区（250m）</h3>
-          ${topCells.length ? `<ol class="rank">${topCells.map((c) =>
-            `<li data-jump-lon="${c.ll[0]}" data-jump-lat="${c.ll[1]}" data-jump-kind="cell" data-jump-id="${c.key}">
-              <span>${MESH_ZONES[c.zone]?.short || c.zone} (${formatPeople(c.pop + c.jobs.commercial + c.jobs.office + c.jobs.industry)})</span>
+          ${topCells.length ? `<ol class="rank">${topCells.map((c) => {
+            const a = c._admin || resolveAdminAt(c.ll[0], c.ll[1]);
+            const place = a.district || a.muniShort;
+            return `<li data-jump-lon="${c.ll[0]}" data-jump-lat="${c.ll[1]}" data-jump-kind="cell" data-jump-id="${esc(c.key)}">
+              <span>${esc(place)}・${MESH_ZONES[c.zone]?.short || c.zone}</span>
               <b>${Math.round(c.landValue / 10000).toLocaleString()}万/m²</b>
-            </li>`
-          ).join('')}</ol>` : '<p class="muted small">ゾーニングなし</p>'}
+            </li>`;
+          }).join('')}</ol>` : '<p class="muted small">ゾーニングなし</p>'}
         </section>
       </div>
     </div>`;

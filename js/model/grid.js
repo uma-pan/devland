@@ -3,6 +3,7 @@ import { toXY, toLL, kmPerDegLon } from '../geo.js';
 import { sampleTerrain } from '../terrain.js';
 import { CELL_KM, TAZ_STRIDE, MESH_ZONES } from '../config/constants.js';
 import { BLD_PAL, emitProceduralBuilding } from './proceduralBuildings.js';
+import { isInsideHubFootprint } from './buildings.js';
 
 const KM_PER_DEG_LAT = 110.574;
 
@@ -472,7 +473,7 @@ export class MeshGrid {
 
   // 開発度・用途・地価に応じて 2.5D 立体建物群（fill-extrusion 用）をプロシージャルに生成する
   // detail: 'high' (zoom >= 12.2, 個別ビル・戸建て・セットバックタワー) | 'mid' (zoom 10.2〜12.2, 軽量塊LOD)
-  toBuildingsGeoJSON(bbox = null, { detail = 'high', excludeKeys = null, buildings = null, maxFeatures = Infinity } = {}) {
+  toBuildingsGeoJSON(bbox = null, { detail = 'high', excludeKeys = null, buildings = null, graph = null, maxFeatures = Infinity } = {}) {
     const features = [];
     let gx0 = -Infinity, gy0 = -Infinity, gx1 = Infinity, gy1 = Infinity;
     if (bbox) {
@@ -486,6 +487,7 @@ export class MeshGrid {
     const invLat = 1 / KM_PER_DEG_LAT;
     const invCellArea = 1 / (CELL_KM * CELL_KM);
     const hasSpecial = !!(buildings && buildings.size > 0);
+    const hasHubs = !!(graph?.nodes && graph.nodes.size > 0);
 
     // セル座標ごとの決定論的 PRNG（再描画しても同じ建物が同じ場所で伸びる）
     const makeRand = (gx, gy) => {
@@ -532,7 +534,10 @@ export class MeshGrid {
 
       const pushBox = (bx0, by0, bx1, by1, heightM, baseM, color) => {
         if (heightM <= baseM + 0.5 || features.length >= maxFeatures) return;
-        if (hasSpecial && buildings.isInsideFootprint((bx0 + bx1) * 0.5, (by0 + by1) * 0.5, 0.012)) return;
+        const cx = (bx0 + bx1) * 0.5;
+        const cy = (by0 + by1) * 0.5;
+        if (hasSpecial && buildings.isInsideFootprint(cx, cy, 0.015)) return;
+        if (hasHubs && isInsideHubFootprint(graph, cx, cy, 0.015)) return;
         const lon0 = bx0 * invLon, lat0 = by0 * invLat;
         const lon1 = bx1 * invLon, lat1 = by1 * invLat;
         const sw = [lon0, lat0];

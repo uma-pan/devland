@@ -152,7 +152,7 @@ function refreshMesh() {
   lastMeshMacro = z < 9.5;
   lastBldLod = bldLodFor(z);
   lastStreetLod = streetLodFor(z);
-  updateMeshLayer(map, game.world.mesh, { zoom: z, streets: game.world.streets, buildings: game.world.buildings });
+  updateMeshLayer(map, game.world.mesh, { zoom: z, streets: game.world.streets, buildings: game.world.buildings, graph: game.world.graph });
 }
 window.__refreshMesh = refreshMesh;
 
@@ -296,7 +296,8 @@ syncLayoutMetrics();
 
 // ---------- インスペクタ ----------
 let selected = null;
-function refreshInfo() {
+function refreshInfo({ force = false } = {}) {
+  if (!force && document.activeElement?.classList?.contains('rename-input')) return;
   renderInspector({
     el: $('info'),
     game,
@@ -305,7 +306,7 @@ function refreshInfo() {
     formatPeople: people,
     onClearSelection: () => {
       selected = null;
-      refreshInfo();
+      refreshInfo({ force: true });
     },
   });
   updateSheetSummary();
@@ -314,7 +315,38 @@ function refreshInfo() {
 $('info').addEventListener('click', (e) => {
   if (e.target.closest('[data-back]')) {
     selected = null;
-    refreshInfo();
+    refreshInfo({ force: true });
+    return;
+  }
+  if (e.target.closest('[data-rename-open]')) {
+    const row = $('info').querySelector('.title-edit-row');
+    const form = $('info').querySelector('.rename-form');
+    if (row && form) {
+      row.hidden = true;
+      form.hidden = false;
+      const inp = form.querySelector('.rename-input');
+      inp?.focus();
+      inp?.select();
+    }
+    return;
+  }
+  if (e.target.closest('[data-rename-cancel]')) {
+    const row = $('info').querySelector('.title-edit-row');
+    const form = $('info').querySelector('.rename-form');
+    if (row && form) {
+      form.hidden = true;
+      row.hidden = false;
+    }
+    return;
+  }
+  const muniLi = e.target.closest('[data-muni-lon]');
+  if (muniLi) {
+    const lon = Number(muniLi.dataset.muniLon);
+    const lat = Number(muniLi.dataset.muniLat);
+    if (Number.isFinite(lon) && Number.isFinite(lat)) {
+      map.easeTo({ center: [lon, lat], zoom: Math.max(map.getZoom(), 11.8) });
+      if (isMobile()) setSheetOpen(false);
+    }
     return;
   }
   const li = e.target.closest('[data-node]');
@@ -324,7 +356,35 @@ $('info').addEventListener('click', (e) => {
   selected = { kind: 'node', id: n.id };
   map.easeTo({ center: n.ll, zoom: Math.max(map.getZoom(), 12.5) });
   if (isMobile()) setSheetOpen(false);
-  refreshInfo();
+  refreshInfo({ force: true });
+});
+
+$('info').addEventListener('submit', (e) => {
+  const form = e.target.closest('.rename-form');
+  if (!form || !game) return;
+  e.preventDefault();
+  const nextName = (form.querySelector('.rename-input')?.value || '').trim().slice(0, 24);
+  if (!nextName) return;
+  const kind = form.dataset.renameKind;
+  const id = form.dataset.renameId;
+  if (kind === 'node') {
+    const n = game.world.graph.getNode(id);
+    if (n) {
+      n.name = nextName;
+      refreshLabels();
+      log(`「${nextName}」に名称を変更しました`);
+    }
+  } else if (kind === 'building') {
+    const b = game.world.buildings?.get(id);
+    if (b) {
+      b.name = nextName;
+      refreshLabels();
+      log(`「${nextName}」に名称を変更しました`);
+    }
+  }
+  refreshInfo({ force: true });
+  if (dashboard.isOpen()) dashboard.render();
+  scheduleSave();
 });
 
 // ---------- ツール連携 ----------
@@ -878,7 +938,7 @@ async function handleCameraSettle() {
     const z = map.getZoom();
     // 前回パディング範囲内に収まっており LOD 変化もない場合は再構築をスキップ
     updateLocalStreetsLayer(map, game.world.mesh, { zoom: z, streets: game.world.streets, force: false });
-    updateBuildingsLayer(map, game.world.mesh, { zoom: z, streets: game.world.streets, buildings: game.world.buildings, force: false });
+    updateBuildingsLayer(map, game.world.mesh, { zoom: z, streets: game.world.streets, buildings: game.world.buildings, graph: game.world.graph, force: false });
     lastBldLod = bldLodFor(z);
     lastStreetLod = streetLodFor(z);
   }
@@ -988,7 +1048,7 @@ map.on('zoom', () => {
   }
   if (bldLodFor(z) !== lastBldLod) {
     lastBldLod = bldLodFor(z);
-    updateBuildingsLayer(map, game.world.mesh, { zoom: z, streets: game.world.streets, buildings: game.world.buildings, force: true });
+    updateBuildingsLayer(map, game.world.mesh, { zoom: z, streets: game.world.streets, buildings: game.world.buildings, graph: game.world.graph, force: true });
   }
   if (streetLodFor(z) !== lastStreetLod) {
     lastStreetLod = streetLodFor(z);

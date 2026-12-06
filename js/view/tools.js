@@ -3,6 +3,7 @@ import { distKm, arcThenStraight, headingAt, toXY, toLL } from '../geo.js';
 import { elevation, sampleTerrain, ensureAround, ensurePath } from '../terrain.js';
 import { INFRA_EDGES, INFRA_NODES, MESH_ZONES } from '../config/constants.js';
 import { SPECIAL_BUILDINGS, SPECIAL_BUILDING_LIST } from '../config/buildings.js';
+import { suggestFacilityName } from '../config/places.js';
 import { evaluateInfraEdge } from '../model/cost.js';
 import { edgeKindsCompatible } from '../model/graph.js';
 import { parseCellKey } from '../model/grid.js';
@@ -302,39 +303,8 @@ export function createToolController({
 
   function autoFacilityName(ll, kind) {
     const g = getGame().world.graph;
-    const used = new Set([...g.nodes.values()].map((n) => n.name).filter(Boolean));
-    const hubs = [...g.nodes.values()].filter((n) => n.kind === 'port' || n.kind === 'airport');
-    let bestHub = null;
-    let bestD = Infinity;
-    for (const h of hubs) {
-      const d = distKm(ll, h.ll);
-      if (d < bestD) { bestD = d; bestHub = h; }
-    }
-    const suffix =
-      kind === 'station' ? '駅' :
-      kind === 'shinkansen_station' ? '新幹線駅' :
-      kind === 'ic' ? 'IC' :
-      kind === 'port' ? '港' :
-      kind === 'airport' ? '空港' : '';
-
-    let base;
-    if (bestHub && bestD < 15 && kind !== 'port' && kind !== 'airport') {
-      const root = bestHub.name.replace(/(港|空港)$/, '');
-      if (bestD < 4) base = `${root}${suffix}`;
-      else {
-        const a = toXY(ll), b = toXY(bestHub.ll);
-        const dx = a[0] - b[0], dy = a[1] - b[1];
-        const dir = Math.abs(dx) > Math.abs(dy) ? (dx > 0 ? '東' : '西') : (dy > 0 ? '北' : '南');
-        base = `${dir}${root}${suffix}`;
-      }
-    } else {
-      base = `新${suffix}`;
-    }
-    if (!used.has(base)) return base;
-    for (let k = 2; ; k++) {
-      const cand = `${base}${k}`;
-      if (!used.has(cand)) return cand;
-    }
+    const usedNames = new Set([...g.nodes.values()].map((n) => n.name).filter(Boolean));
+    return suggestFacilityName({ ll, kind, usedNames, map });
   }
 
   // ---------- 骨格敷設（円弧＋直線 / 現実路線なぞり） ----------
@@ -605,30 +575,27 @@ export function createToolController({
     const node = commitGraphAction((g) => g.addNode({ kind, ll, name }), def.cost);
     if (!node) return;
     log(`${node.name}を建設しました`);
-    onChanged({ graph: true, top: true, info: true });
+    onChanged({ graph: true, mesh: true, top: true, info: true });
   }
 
   // ---------- 特別建物・ランドマーク建設 ----------
+  const MAJOR_BUILDING_KINDS = new Set([
+    'city_hall', 'landmark_tower', 'tv_tower', 'stadium', 'arena', 'university',
+    'convention_center', 'museum', 'clock_museum', 'concert_hall', 'theme_park', 'tech_park', 'hospital',
+  ]);
+
   function autoBuildingName(ll, kind) {
     const game = getGame();
     const def = SPECIAL_BUILDINGS[kind];
-    const used = new Set((game.world.buildings?.all() || []).map((b) => b.name));
-    const hubs = [...game.world.graph.nodes.values()].filter((n) => INFRA_NODES[n.kind]?.isFacility && n.name);
-    let bestHub = null;
-    let bestD = Infinity;
-    for (const h of hubs) {
-      const d = distKm(ll, h.ll);
-      if (d < bestD) { bestD = d; bestHub = h; }
-    }
-    const root = bestHub && bestD < 10
-      ? bestHub.name.replace(/(港|空港|新幹線駅|駅|IC)$/, '')
-      : '中央';
-    const base = `${root}${def.suffix}`;
-    if (!used.has(base)) return base;
-    for (let k = 2; ; k++) {
-      const cand = `${base}${k}`;
-      if (!used.has(cand)) return cand;
-    }
+    const usedNames = new Set((game.world.buildings?.all() || []).map((b) => b.name));
+    return suggestFacilityName({
+      ll,
+      kind,
+      suffix: def.suffix || '',
+      isMajor: MAJOR_BUILDING_KINDS.has(kind),
+      usedNames,
+      map,
+    });
   }
 
   async function placeBuilding(lngLat) {
@@ -733,10 +700,11 @@ export function createToolController({
     const nHit = g.findNearestNode(ll, rKm, (n) => INFRA_NODES[n.kind].isFacility);
     if (nHit) {
       if (nHit.node.fixed) { log(`${nHit.node.name}は初期ゲートウェイのため撤去できません`); return; }
+      const isHub = nHit.node.kind === 'port' || nHit.node.kind === 'airport';
       const name = nHit.node.name || INFRA_NODES[nHit.node.kind].name;
       commitGraphAction((gr) => gr.removeNode(nHit.node.id), 0);
       log(`${name}を撤去しました`);
-      onChanged({ graph: true, top: true, info: true });
+      onChanged({ graph: true, mesh: isHub, top: true, info: true });
       return;
     }
 
