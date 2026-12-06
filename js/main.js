@@ -3,7 +3,7 @@ import { registerBasemap, BASE_SOURCES, BASE_LAYERS } from './basemap.js';
 import { setRefLat } from './geo.js';
 import { ensureAround, ensurePath, ensureTerrain } from './terrain.js';
 import { getRegion, DEFAULT_REGION_ID } from './config/regions.js';
-import { START_YEAR, INFRA_EDGES, INFRA_NODES, MESH_ZONES } from './config/constants.js';
+import { START_YEAR, INFRA_EDGES, INFRA_NODES, MESH_ZONES, ROAD_EDGE_KINDS, RAIL_EDGE_KINDS } from './config/constants.js';
 import { BUILDING_CATEGORIES, SPECIAL_BUILDINGS, SPECIAL_BUILDING_LIST } from './config/buildings.js';
 import {
   SAVE_KEY,
@@ -287,6 +287,7 @@ if (typeof ResizeObserver !== 'undefined') {
 }
 mobileMQ.addEventListener('change', () => {
   syncLayoutMetrics();
+  if (typeof refreshToolUI === 'function' && game?.ready) refreshToolUI();
   setTimeout(() => map.resize(), 50);
 });
 window.addEventListener('resize', syncLayoutMetrics);
@@ -368,11 +369,20 @@ const tools = createToolController({
   onUIUpdate: () => refreshToolUI(),
 });
 
-// ---------- CS2 風ボトム特別建物ドック ----------
-let renderedDockCat = null;
-function initBuildingDock() {
-  const tabsEl = $('bdockTabs');
-  const cardsEl = $('bdockCards');
+// ---------- CS2 風・統一ボトムコマンドドック（PCは全ツール項目を下部表示） ----------
+let renderedDockKey = null;
+
+function edgeCap(def) {
+  return def.defaultTracks * def.capacityPerTrack;
+}
+
+function fmtCap(cap) {
+  return cap >= 10000 ? `${(cap / 10000).toFixed(cap >= 100000 ? 0 : 1)}万/日` : `${cap.toLocaleString()}/日`;
+}
+
+function initBottomDock() {
+  const tabsEl = $('ddTabs');
+  const cardsEl = $('ddCards');
   if (!tabsEl || !cardsEl) return;
 
   tabsEl.innerHTML = BUILDING_CATEGORIES.map((cat) => {
@@ -386,36 +396,77 @@ function initBuildingDock() {
   });
 
   cardsEl.addEventListener('click', (e) => {
-    const card = e.target.closest('button[data-building]');
-    if (card) tools.setOption('building', card.dataset.building);
+    const card = e.target.closest('button[data-dock-opt]');
+    if (card) tools.setOption(card.dataset.dockOpt, card.dataset.dockVal);
   });
 
-  $('bdockClose')?.addEventListener('click', () => tools.setTool('view'));
+  $('ddClose')?.addEventListener('click', () => tools.setTool('view'));
+  $('dUndoBtn')?.addEventListener('click', () => tools.undo());
+  $('dRedoBtn')?.addEventListener('click', () => tools.redo());
 }
-initBuildingDock();
+initBottomDock();
 
-function refreshBuildingDock(isBuildingTool, opt) {
-  const dock = $('buildingDock');
-  if (!dock) return;
-  dock.hidden = !isBuildingTool;
-  document.body.classList.toggle('building-dock-open', isBuildingTool);
-  if (!isBuildingTool) return;
+function renderDockCardsHTML(tool, opt) {
+  if (tool === 'road' || tool === 'rail') {
+    const kinds = tool === 'road' ? ROAD_EDGE_KINDS : RAIL_EDGE_KINDS;
+    const maxCap = tool === 'road' ? 150000 : 140000;
+    return kinds.map((k) => {
+      const def = INFRA_EDGES[k];
+      const cap = edgeCap(def);
+      const pct = Math.min(100, Math.max(8, Math.round((cap / maxCap) * 100)));
+      return `<button type="button" class="bdock-card road-card" data-dock-opt="${tool}" data-dock-val="${k}" style="--card-accent:${def.accent || def.color}" title="${def.name}（${yen(def.perKm)}/km・最高${def.maxSpeedKmh}km/h・容量${fmtCap(cap)}）：${def.desc || ''}">
+        <div class="bc-top">
+          <span class="bc-icon">${def.icon || '🛣️'}</span>
+          <span class="bc-name">${def.short || def.name}</span>
+        </div>
+        <div class="bc-cost">${yen(def.perKm)}/km</div>
+        <div class="bc-tag">${def.tag || `${def.maxSpeedKmh}km/h・${fmtCap(cap)}`}</div>
+        <div class="bc-cap" title="輸送容量 ${fmtCap(cap)}"><i style="width:${pct}%"></i></div>
+      </button>`;
+    }).join('');
+  }
 
-  const tabsEl = $('bdockTabs');
-  const cardsEl = $('bdockCards');
-  const sumEl = $('bdockSummary');
+  if (tool === 'facility' || tool === 'hub') {
+    const kinds = tool === 'facility' ? ['station', 'shinkansen_station', 'ic'] : ['port', 'airport'];
+    return kinds.map((k) => {
+      const def = INFRA_NODES[k];
+      return `<button type="button" class="bdock-card" data-dock-opt="${tool}" data-dock-val="${k}" style="--card-accent:${def.accent || '#3b82f6'}" title="${def.name}（建設 ${yen(def.cost)}・年維持 ${yen(def.upkeep)}）：${def.desc || ''}">
+        <div class="bc-top">
+          <span class="bc-icon">${def.icon || '🚉'}</span>
+          <span class="bc-name">${def.name}</span>
+        </div>
+        <div class="bc-cost">${yen(def.cost)}</div>
+        <div class="bc-tag">${def.tag || `容量 ${fmtCap(def.capacity)}`}</div>
+      </button>`;
+    }).join('');
+  }
 
-  tabsEl?.querySelectorAll('button[data-bcat]').forEach((b) => {
-    const on = b.dataset.bcat === opt.bcat;
-    b.classList.toggle('on', on);
-    b.setAttribute('aria-selected', String(on));
-  });
+  if (tool === 'zone') {
+    const zoneCards = Object.entries(MESH_ZONES).map(([code, z]) => `
+      <button type="button" class="bdock-card zone-card" data-dock-opt="zone" data-dock-val="${code}" style="--card-accent:${z.color}" title="${z.name}（容積率${z.far}%・高さ${z.maxHeightM}m）：${z.note}">
+        <div class="bc-top">
+          <span class="bc-swatch"></span>
+          <span class="bc-name">${z.short}</span>
+        </div>
+        <div class="bc-cost" style="color:${z.dark}">容積${z.far}% / ${z.maxHeightM}m</div>
+        <div class="bc-tag">${z.name}</div>
+      </button>`).join('');
+    const clearCard = `
+      <button type="button" class="bdock-card zone-card" data-dock-opt="zone" data-dock-val="X" style="--card-accent:#94a3b8" title="指定済みの用途地域を解除します">
+        <div class="bc-top">
+          <span class="bc-icon">🧹</span>
+          <span class="bc-name">指定解除</span>
+        </div>
+        <div class="bc-cost" style="color:#64748b">リセット</div>
+        <div class="bc-tag">用途地域を消去</div>
+      </button>`;
+    return zoneCards + clearCard;
+  }
 
-  if (cardsEl && renderedDockCat !== opt.bcat) {
-    renderedDockCat = opt.bcat;
+  if (tool === 'building') {
     const list = SPECIAL_BUILDING_LIST.filter((b) => b.category === opt.bcat);
-    cardsEl.innerHTML = list.map((def) => `
-      <button type="button" class="bdock-card" data-building="${def.id}" style="--card-accent:${def.accent || '#3b82f6'}" title="${def.name}（建設 ${yen(def.cost)}・年維持 ${yen(def.upkeep)}・半径${def.radiusKm}km）：${def.desc}">
+    return list.map((def) => `
+      <button type="button" class="bdock-card" data-dock-opt="building" data-dock-val="${def.id}" style="--card-accent:${def.accent || '#3b82f6'}" title="${def.name}（建設 ${yen(def.cost)}・年維持 ${yen(def.upkeep)}・半径${def.radiusKm}km）：${def.desc}">
         <div class="bc-top">
           <span class="bc-icon">${def.icon || '🏛️'}</span>
           <span class="bc-name">${def.name}</span>
@@ -425,13 +476,90 @@ function refreshBuildingDock(isBuildingTool, opt) {
       </button>`).join('');
   }
 
-  cardsEl?.querySelectorAll('button[data-building]').forEach((c) => {
-    c.classList.toggle('on', c.dataset.building === opt.building);
-  });
+  return '';
+}
 
-  const def = SPECIAL_BUILDINGS[opt.building];
-  if (sumEl && def) {
-    sumEl.innerHTML = `<b>${def.icon || ''} ${def.name}</b>建設 ${yen(def.cost)}・年維持 ${yen(def.upkeep)}・半径${def.radiusKm}km — ${def.desc}`;
+function dockSummaryHTML(tool, opt) {
+  if (tool === 'road' || tool === 'rail') {
+    const k = opt[tool];
+    const def = INFRA_EDGES[k];
+    if (!def) return '';
+    return `<b>${def.icon || ''} ${def.name}</b>${yen(def.perKm)}/km・最高 ${def.maxSpeedKmh}km/h・輸送容量 ${fmtCap(edgeCap(def))} — ${def.desc || ''}`;
+  }
+  if (tool === 'facility' || tool === 'hub') {
+    const def = INFRA_NODES[opt[tool]];
+    if (!def) return '';
+    return `<b>${def.icon || ''} ${def.name}</b>建設 ${yen(def.cost)}・年維持 ${yen(def.upkeep)}・処理容量 ${fmtCap(def.capacity)} — ${def.desc || ''}`;
+  }
+  if (tool === 'zone') {
+    if (opt.zone === 'X') return '<b>🧹 指定解除</b>ドラッグした250mセルの用途地域指定を解除します。';
+    const z = MESH_ZONES[opt.zone];
+    if (!z) return '';
+    return `<b>${z.name}</b>容積率 ${z.far}%・高さ上限 ${z.maxHeightM}m — ${z.note}`;
+  }
+  if (tool === 'building') {
+    const def = SPECIAL_BUILDINGS[opt.building];
+    if (!def) return '';
+    return `<b>${def.icon || ''} ${def.name}</b>建設 ${yen(def.cost)}・年維持 ${yen(def.upkeep)}・半径${def.radiusKm}km — ${def.desc}`;
+  }
+  if (tool === 'remove') {
+    return '<b>🗑️ 撤去モード</b>路線・駅・IC・港湾・空港・特別建物をクリックして撤去します（初期ゲートウェイは撤去不可）。';
+  }
+  return '';
+}
+
+function refreshBottomDock(t, opt) {
+  const drawer = $('dockDrawer');
+  if (!drawer) return;
+  const mobile = isMobile();
+
+  // PCでは view 以外の全ツールをマップ下部ドロワーに表示。モバイルは建物カタログおよび敷設クイックバーのみ表示
+  const showDrawer = mobile
+    ? (t === 'building' || t === 'road' || t === 'rail')
+    : (t !== 'view');
+  const compact = t === 'remove' || (mobile && (t === 'road' || t === 'rail'));
+
+  drawer.hidden = !showDrawer;
+  drawer.classList.toggle('compact-drawer', compact);
+  document.body.classList.toggle('dock-drawer-open', showDrawer && !compact);
+  document.body.classList.toggle('dock-drawer-compact', showDrawer && compact);
+  if (!showDrawer) return;
+
+  const tabsEl = $('ddTabs');
+  const cardsEl = $('ddCards');
+  const sumEl = $('ddSummary');
+  const curveWrap = $('ddCurveWrap');
+  const brushWrap = $('ddBrushWrap');
+
+  const isBld = t === 'building';
+  if (tabsEl) {
+    tabsEl.hidden = !isBld;
+    if (isBld) {
+      tabsEl.querySelectorAll('button[data-bcat]').forEach((b) => {
+        const on = b.dataset.bcat === opt.bcat;
+        b.classList.toggle('on', on);
+        b.setAttribute('aria-selected', String(on));
+      });
+    }
+  }
+  if (curveWrap) curveWrap.hidden = !(t === 'road' || t === 'rail');
+  if (brushWrap) brushWrap.hidden = !(t === 'zone' && !mobile);
+
+  if (cardsEl && !compact) {
+    const nextKey = isBld ? `building:${opt.bcat}` : t;
+    if (renderedDockKey !== nextKey) {
+      renderedDockKey = nextKey;
+      cardsEl.innerHTML = renderDockCardsHTML(t, opt);
+    }
+    const activeOptKey = t;
+    const activeVal = opt[activeOptKey];
+    cardsEl.querySelectorAll('button[data-dock-opt]').forEach((c) => {
+      c.classList.toggle('on', c.dataset.dockOpt === activeOptKey && c.dataset.dockVal === activeVal);
+    });
+  }
+
+  if (sumEl) {
+    sumEl.innerHTML = dockSummaryHTML(t, opt);
   }
 }
 
@@ -453,12 +581,8 @@ function refreshToolUI() {
     t === 'road' || t === 'rail' || t === 'facility' || t === 'hub' || t === 'zone'
   );
 
-  // 道路・鉄道敷設時の下部中央フローティング切替バー
-  const dqBar = $('drawQuickBar');
-  if (dqBar) dqBar.hidden = !(t === 'road' || t === 'rail');
-
-  // CS2 風マップ下部特別建物ドック
-  refreshBuildingDock(t === 'building', opt);
+  // CS2 風統一ボトムドック更新
+  refreshBottomDock(t, opt);
 
   document.querySelectorAll('#zoneOpts [data-opt="zone"] button').forEach((b) => {
     const zDef = MESH_ZONES[b.dataset.v];
@@ -471,7 +595,7 @@ function refreshToolUI() {
   });
   document.querySelectorAll('#roadOpts [data-opt="road"] button, #railOpts [data-opt="rail"] button').forEach((b) => {
     const def = INFRA_EDGES[b.dataset.v];
-    if (def) b.title = `${yen(def.perKm)}/km・上限 ${def.maxSpeedKmh}km/h`;
+    if (def) b.title = `${yen(def.perKm)}/km・上限 ${def.maxSpeedKmh}km/h・容量 ${fmtCap(edgeCap(def))}`;
   });
 
   setZoningHighlight(map, t === 'zone');
@@ -482,14 +606,20 @@ function refreshToolUI() {
   } else if (t === 'zone') {
     const zDef = MESH_ZONES[opt.zone];
     if (zDef) hintText = `${zDef.name}（容積率${zDef.far}%・高さ${zDef.maxHeightM}m）：${zDef.note}。WASD / 中ボタンドラッグで移動。`;
+  } else if (t === 'road' || t === 'rail') {
+    const def = INFRA_EDGES[opt[t]];
+    if (def) hintText = `${def.name}（${yen(def.perKm)}/km・最高${def.maxSpeedKmh}km/h・容量${fmtCap(edgeCap(def))}）：${def.desc}`;
   }
   $('toolHint').textContent = hintText;
+  if ($('pcHint')) $('pcHint').textContent = hintText;
   const noUndo = !tools.canUndo();
   const noRedo = !tools.canRedo();
   $('undoBtn').disabled = noUndo;
   $('redoBtn').disabled = noRedo;
   if ($('mUndoBtn')) $('mUndoBtn').disabled = noUndo;
   if ($('mRedoBtn')) $('mRedoBtn').disabled = noRedo;
+  if ($('dUndoBtn')) $('dUndoBtn').disabled = noUndo;
+  if ($('dRedoBtn')) $('dRedoBtn').disabled = noRedo;
   if ($('chainFinishBtn')) $('chainFinishBtn').hidden = !tools.isChaining();
   if (isMobile() || isTouch()) syncLayoutMetrics();
 }

@@ -1,5 +1,5 @@
 // インフラグラフの BPR 混雑実効所要時間計算と、拠点 Node 単位のモード別 Dijkstra 最短経路探索
-import { INFRA_NODES } from '../config/constants.js';
+import { INFRA_EDGES, INFRA_NODES } from '../config/constants.js';
 
 // 軽量バイナリ最小ヒープ（Dijkstra 用・並列配列でペア配列アロケーションを回避）
 class MinHeap {
@@ -68,9 +68,9 @@ export function getAccessNodes(graph) {
       continue;
     }
     if (node.kind === 'junction') {
-      // 主要幹線（arterial）に接続する交差点のみ直接アクセス拠点とする（高速道路の単なる中間点は除外）
+      // 直接アクセス可能な一般幹線（市道・主要幹線・大通り）に接続する交差点のみアクセス拠点とする（高速・バイパスの中間点は除外）
       const inc = graph.edgesOf(node.id);
-      if (inc.some((e) => e.kind === 'arterial')) out.push(node);
+      if (inc.some((e) => INFRA_EDGES[e.kind]?.directAccess)) out.push(node);
     }
   }
   return out;

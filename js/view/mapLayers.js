@@ -261,6 +261,23 @@ export function initWorldLayers(map) {
     },
   });
 
+  // 6車線大通り・高速道路系の中央分離帯（道路の格を視覚的に区別）
+  map.addLayer({
+    id: 'infra-road-divider',
+    type: 'line',
+    source: 'infra-edges',
+    minzoom: 9.5,
+    filter: ['in', ['get', 'kind'], ['literal', ['avenue', 'bypass', 'highway', 'highway_wide']]],
+    layout: { 'line-cap': 'round', 'line-join': 'round' },
+    paint: {
+      'line-color': ['match', ['get', 'kind'], 'avenue', 'rgba(255,255,255,0.78)', 'rgba(255,255,255,0.72)'],
+      'line-width': ['interpolate', ['linear'], ['zoom'],
+        9.5, ['match', ['get', 'kind'], 'highway_wide', 1.15, 'avenue', 0.85, 0.7],
+        14,  ['match', ['get', 'kind'], 'highway_wide', 2.4, 'avenue', 1.8, 1.4],
+      ],
+    },
+  });
+
   map.addLayer({
     id: 'infra-rail-ties',
     type: 'line',
@@ -325,6 +342,7 @@ function applyPaintState(map) {
   map.setPaintProperty('infra-edges', 'line-width', NORMAL_EDGE_WIDTH);
   map.setPaintProperty('infra-casing', 'line-width', NORMAL_CASING_WIDTH);
   map.setLayoutProperty('infra-rail-ties', 'visibility', 'visible');
+  if (map.getLayer('infra-road-divider')) map.setLayoutProperty('infra-road-divider', 'visibility', 'visible');
 
   switch (currentOverlay) {
     case 'pop':
@@ -387,6 +405,7 @@ function applyPaintState(map) {
       map.setPaintProperty('infra-edges', 'line-width', flowWidth);
       map.setPaintProperty('infra-casing', 'line-width', flowCasing);
       map.setLayoutProperty('infra-rail-ties', 'visibility', 'none');
+      if (map.getLayer('infra-road-divider')) map.setLayoutProperty('infra-road-divider', 'visibility', 'none');
       break;
     }
 

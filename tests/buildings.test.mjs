@@ -141,3 +141,42 @@ test('Japanese 8-district zoning enforces strict height caps (e.g. 12m in 低層
   for (const b of lowBlds) assert.ok(b.properties.h <= MESH_ZONES.R_LOW.maxHeightM + 0.05, `R_LOW exceeded 12m: ${b.properties.h}`);
   for (const b of midBlds) assert.ok(b.properties.h <= MESH_ZONES.R_HIGH.maxHeightM + 0.05, `R_HIGH exceeded 45m: ${b.properties.h}`);
 });
+
+test('procedural 2.5D zoned buildings exhibit varied colors, roof/tower multi-parts, and skyline height diversity', () => {
+  seedFlat(...ORIGIN, 2);
+  const game = createGameState(region);
+  const { mesh } = game.world;
+  const [gx, gy] = llToGrid(...ORIGIN);
+
+  const zones = ['R_LOW', 'R_HIGH', 'C_LOW', 'C_HIGH', 'O_HIGH', 'I_LIGHT', 'I_HEAVY'];
+  zones.forEach((z, i) => {
+    mesh.setZone(gx + i, gy, z);
+    const c = mesh.get(gx + i, gy);
+    c.dev = 0.92;
+    c.landValue = z === 'O_HIGH' ? 1200000 : 350000;
+  });
+
+  const fc = mesh.toBuildingsGeoJSON(null, { detail: 'high' });
+  const colors = new Set(fc.features.map((f) => f.properties.color));
+  assert.ok(colors.size >= 16, `expected rich color variety across zoned buildings (>=16 distinct colors), got ${colors.size}`);
+
+  const multiParts = fc.features.filter((f) => f.properties.base > 0);
+  assert.ok(multiParts.length >= 15, `expected roofs/setbacks/towers with base > 0, got ${multiParts.length}`);
+
+  // 低層住宅にも色付き屋根（base > 0）と複数色が含まれること
+  const rLowParts = fc.features.filter((f) => f.properties.z === 'R_LOW');
+  const rLowColors = new Set(rLowParts.map((f) => f.properties.color));
+  assert.ok(rLowColors.size >= 5, `expected varied wall & roof colors in R_LOW, got ${rLowColors.size}`);
+  assert.ok(rLowParts.some((f) => f.properties.base > 0), 'expected 2-tier roofed houses in R_LOW');
+
+  // 商業地域は低層〜超高層まで幅広い高さ分散を持つこと
+  const oHeights = fc.features.filter((f) => f.properties.z === 'O_HIGH').map((f) => f.properties.h);
+  const spread = Math.max(...oHeights) - Math.min(...oHeights);
+  assert.ok(spread >= 80, `expected strong O_HIGH skyline height spread (>=80m), got ${spread}`);
+
+  // すべての用途地域で maxHeightM を厳守すること
+  for (const f of fc.features) {
+    const cap = MESH_ZONES[f.properties.z].maxHeightM;
+    assert.ok(f.properties.h <= cap + 0.05, `${f.properties.z} exceeded height cap ${cap}m: ${f.properties.h}`);
+  }
+});

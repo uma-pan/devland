@@ -161,3 +161,47 @@ test('arcThenStraight forms wide sweeping curves without sharp kinks when drawin
   assert.ok(hp.path.length >= 10 && hp.path.length <= 200);
   assert.ok(Number.isFinite(hp.radiusKm) && hp.radiusKm > 0.2);
 });
+
+test('6 road tiers form monotonic capacity/speed/cost hierarchy and connect within general vs expressway groups', async () => {
+  const { ROAD_EDGE_KINDS } = await import('../js/config/constants.js');
+  const { edgeKindsCompatible } = await import('../js/model/graph.js');
+  seedFlatLand(...ORIGIN, 20);
+  assert.equal(ROAD_EDGE_KINDS.length, 6);
+
+  const straight = [ORIGIN, offsetLL(ORIGIN, 2.5, 0), offsetLL(ORIGIN, 5, 0)];
+  let prevCap = 0;
+  let prevSpeed = 0;
+  let prevCost = 0;
+  for (const k of ROAD_EDGE_KINDS) {
+    const ev = evaluateInfraEdge(straight, k);
+    assert.ok(ev.capacity > prevCap, `${k} capacity (${ev.capacity}) should exceed previous (${prevCap})`);
+    assert.ok(ev.designSpeedKmh > prevSpeed, `${k} speed (${ev.designSpeedKmh}) should exceed previous (${prevSpeed})`);
+    assert.ok(ev.cost > prevCost, `${k} cost (${ev.cost}) should exceed previous (${prevCost})`);
+    prevCap = ev.capacity;
+    prevSpeed = ev.designSpeedKmh;
+    prevCost = ev.cost;
+  }
+
+  // 一般幹線同士・高規格高速同士は直結でき、一般道と高速は直接結合しない（IC経由）
+  assert.equal(edgeKindsCompatible('local_road', 'arterial'), true);
+  assert.equal(edgeKindsCompatible('arterial', 'avenue'), true);
+  assert.equal(edgeKindsCompatible('bypass', 'highway'), true);
+  assert.equal(edgeKindsCompatible('highway', 'highway_wide'), true);
+  assert.equal(edgeKindsCompatible('avenue', 'bypass'), false);
+  assert.equal(edgeKindsCompatible('arterial', 'highway'), false);
+
+  // 一般幹線同士のT字結合（avenue に local_road を接続）とバイパス/大動脈高速へのIC配置
+  const g = new InfraGraph();
+  const ave = g.addEdgePath([ORIGIN, offsetLL(ORIGIN, 4, 0)], 'avenue');
+  const branch = g.addEdgePath([offsetLL(ORIGIN, 2, 0.01), offsetLL(ORIGIN, 2, 2)], 'local_road');
+  assert.equal(branch.splitEvents.length, 1, 'local_road should split and T-connect into avenue');
+  assert.ok(ave.edge);
+
+  g.addEdgePath([offsetLL(ORIGIN, 0, 4), offsetLL(ORIGIN, 6, 4)], 'bypass');
+  const bpIc = g.placeFacilityOnEdge(offsetLL(ORIGIN, 3, 4), 'ic', { snapKm: 0.6, name: 'バイパスIC' });
+  assert.equal(bpIc.ok, true, 'IC should be placeable on urban bypass');
+
+  g.addEdgePath([offsetLL(ORIGIN, 0, 7), offsetLL(ORIGIN, 6, 7)], 'highway_wide');
+  const hwIc = g.placeFacilityOnEdge(offsetLL(ORIGIN, 3, 7), 'ic', { snapKm: 0.6, name: '大動脈IC' });
+  assert.equal(hwIc.ok, true, 'IC should be placeable on 6-lane highway_wide');
+});

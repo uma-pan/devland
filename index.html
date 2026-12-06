@@ -56,8 +56,13 @@
 
     <section class="opts">
       <div id="roadOpts" hidden>
-        <div class="seg" data-opt="road">
-          <button data-v="arterial">主要幹線</button><button data-v="highway">高速道路</button>
+        <div class="seg roads" data-opt="road">
+          <button data-v="local_road">市道</button>
+          <button data-v="arterial">主要幹線</button>
+          <button data-v="avenue">大通り</button>
+          <button data-v="bypass">バイパス</button>
+          <button data-v="highway">高速4車</button>
+          <button data-v="highway_wide">高速6車</button>
         </div>
         <div class="row"><label>曲線</label>
           <div class="seg" data-opt="curve"><button data-v="smooth">なめらか</button><button data-v="straight">直線</button></div>
@@ -109,6 +114,7 @@
     <section class="info" id="info"></section>
 
     <section class="foot">
+      <p class="hint pc-hint" id="pcHint"></p>
       <button id="newGameBtn" class="ghost">最初からやり直す</button>
       <p class="muted small">地図・標高：国土地理院</p>
     </section>
@@ -122,21 +128,49 @@
     </div>
     <div id="overlayLegend" hidden></div>
   </div>
-  <div id="drawQuickBar" class="draw-quick-bar" hidden>
-    <div class="seg dq-curve" data-opt="curve">
-      <button data-v="smooth" title="なめらか曲線（Q / C で切替）">なめらか</button>
-      <button data-v="straight" title="直線（Q / C で切替・Shift押下で一時直線）">直線</button>
+  <section id="bottomDock" class="bottom-dock" aria-label="ツールと項目カタログ">
+    <div id="dockDrawer" class="dock-drawer" hidden>
+      <div class="dd-head">
+        <div id="ddTabs" class="bdock-tabs" role="tablist" hidden></div>
+        <div id="ddSummary" class="bdock-summary"></div>
+        <div class="dd-controls">
+          <div id="ddCurveWrap" class="dd-curve-wrap" hidden>
+            <div class="seg dq-curve" data-opt="curve">
+              <button data-v="smooth" title="なめらか曲線（Q / C で切替）">なめらか</button>
+              <button data-v="straight" title="直線（Q / C で切替・Shift押下で一時直線）">直線</button>
+            </div>
+            <span class="dq-key" title="Q / C / Tab キーで瞬時切替">Q / C</span>
+            <button id="chainFinishBtn" class="chain-finish" type="button" hidden>敷設を終了 ✓</button>
+          </div>
+          <div id="ddBrushWrap" class="dd-brush-wrap" hidden>
+            <span class="dd-lbl">筆</span>
+            <div class="seg dq-brush" data-opt="brush">
+              <button data-v="s">小</button><button data-v="m">中</button><button data-v="l">大</button>
+            </div>
+          </div>
+          <button id="ddClose" class="bdock-close" type="button" title="閉じる（Esc）">✕</button>
+        </div>
+      </div>
+      <div id="ddCards" class="bdock-cards"></div>
     </div>
-    <span class="dq-key" title="Q または C キーでなめらか⇔直線を瞬時切替">Q / C</span>
-    <button id="chainFinishBtn" class="chain-finish" type="button" hidden>敷設を終了 ✓</button>
-  </div>
-  <section id="buildingDock" class="building-dock" aria-label="特別建物カタログ" hidden>
-    <div class="bdock-head">
-      <div id="bdockTabs" class="bdock-tabs" role="tablist"></div>
-      <div id="bdockSummary" class="bdock-summary"></div>
-      <button id="bdockClose" class="bdock-close" type="button" title="閉じる（Esc）">✕</button>
+
+    <div id="dockBar" class="dock-bar" role="toolbar" aria-label="開発ツール">
+      <div class="dock-tools tools">
+        <button data-tool="view" class="on"><span class="dt-ico">👁️</span><span>見る</span><kbd>Esc</kbd></button>
+        <button data-tool="road"><span class="dt-ico">🛣️</span><span>道路</span><kbd>1</kbd></button>
+        <button data-tool="rail"><span class="dt-ico">🚆</span><span>鉄道</span><kbd>2</kbd></button>
+        <button data-tool="facility"><span class="dt-ico">🚉</span><span>駅・IC</span><kbd>3</kbd></button>
+        <button data-tool="hub"><span class="dt-ico">⚓</span><span>港・空港</span><kbd>4</kbd></button>
+        <button data-tool="zone"><span class="dt-ico">🗺️</span><span>用途地域</span><kbd>5</kbd></button>
+        <button data-tool="building"><span class="dt-ico">🏛️</span><span>建物</span><kbd>7</kbd></button>
+        <button data-tool="remove"><span class="dt-ico">🗑️</span><span>撤去</span><kbd>6</kbd></button>
+      </div>
+      <div class="dock-sep" aria-hidden="true"></div>
+      <div class="dock-undo">
+        <button id="dUndoBtn" type="button" title="元に戻す（Ctrl+Z）" disabled>↶</button>
+        <button id="dRedoBtn" type="button" title="やり直す（Ctrl+Y）" disabled>↷</button>
+      </div>
     </div>
-    <div id="bdockCards" class="bdock-cards"></div>
   </section>
   <div id="dashboard" hidden></div>
   <div id="tip" hidden></div>

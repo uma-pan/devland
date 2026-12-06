@@ -28,11 +28,17 @@ function splitPolyline(path, xy, segIdx, t, midLL) {
   return [left, right];
 }
 
-// 異なるエッジ種別同士が分岐・直通結合できるか（幹線と高速はIC経由、在来線と新幹線は別軌間）
+// 異なるエッジ種別同士が分岐・直通結合できるか
+// 一般幹線同士(directAccess=true)は直接交差点接続、高規格・高速同士(directAccess=false)はJCT接続
+// 一般道と高速はIC経由、在来線と新幹線は別軌間のため直通しない
 export function edgeKindsCompatible(kindA, kindB) {
   if (kindA === kindB) return true;
-  // 幹線道路と高速道路は直接T字結合しない（IC経由で接続）
-  // 在来線と新幹線も直通分岐しない（駅乗換リンクで接続）
+  const a = INFRA_EDGES[kindA];
+  const b = INFRA_EDGES[kindB];
+  if (!a || !b) return false;
+  if (a.mode === 'road' && b.mode === 'road') {
+    return !!a.directAccess === !!b.directAccess;
+  }
   return false;
 }
 
@@ -308,17 +314,17 @@ export class InfraGraph {
     const nodeDef = INFRA_NODES[kind];
     if (!nodeDef || !nodeDef.isFacility) throw new Error(`Invalid facility node kind: ${kind}`);
 
-    const targetEdgeKind =
-      kind === 'ic' ? 'highway' :
-      kind === 'shinkansen_station' ? 'shinkansen' :
-      kind === 'station' ? 'rail' : null;
-    if (!targetEdgeKind) throw new Error(`Facility ${kind} is not placed on an edge`);
+    const edgeMatches =
+      kind === 'ic' ? ((e) => INFRA_EDGES[e.kind]?.mode === 'road' && !INFRA_EDGES[e.kind]?.directAccess) :
+      kind === 'shinkansen_station' ? ((e) => e.kind === 'shinkansen') :
+      kind === 'station' ? ((e) => e.kind === 'rail') : null;
+    if (!edgeMatches) throw new Error(`Facility ${kind} is not placed on an edge`);
 
     // 近くに既存の同種施設がないかチェック
     const dup = this.findNearestNode(ll, 0.4, (n) => n.kind === kind);
     if (dup) return { ok: false, reason: 'duplicate', existing: dup.node };
 
-    const hit = this.findNearestEdgePoint(ll, snapKm, (e) => e.kind === targetEdgeKind);
+    const hit = this.findNearestEdgePoint(ll, snapKm, edgeMatches);
     if (!hit) return { ok: false, reason: 'no_edge' };
 
     // 既存端点（非施設の分岐点）に近ければそのノードを昇格する

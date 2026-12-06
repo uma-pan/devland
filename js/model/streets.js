@@ -3,8 +3,9 @@
 // 実地形（海・急斜面回避）と用途別街区パターンに従って街を形成する。
 import { toXY, toLL, kmPerDegLon } from '../geo.js';
 import { sampleTerrainBasic } from '../terrain.js';
-import { CELL_KM, INFRA_NODES, MESH_ZONES } from '../config/constants.js';
+import { CELL_KM, INFRA_EDGES, INFRA_NODES, MESH_ZONES } from '../config/constants.js';
 import { xyToGrid, cellKey } from './grid.js';
+import { BLD_PAL, emitProceduralBuilding } from './proceduralBuildings.js';
 
 const KM_PER_DEG_LAT = 110.574;
 const BUCKET_KM = 0.14;
@@ -84,18 +85,6 @@ function zoneStreetSpec(zone) {
       return { stepMin: 0.1, stepMax: 0.125, jitter: 0.08, branchProb: 0.55, minClear: 0.068, steps: 8, organic: false };
   }
 }
-
-// Subway Builder 風のミニマル建築模型カラーパレット
-const BLD_PAL = {
-  O_HIGH:  ['#f4f6fa', '#eceff5', '#e4e8f1', '#f8f9fc'],
-  C_HIGH:  ['#f8f6f2', '#f1eee8', '#e8e4dc', '#faf8f5'],
-  R_HIGH:  ['#f5f4f0', '#eceae4', '#e4e2db', '#f9f8f5'],
-  C_LOW:   ['#f6f4ee', '#ede9e0', '#e6e2d8'],
-  R_LOW:   ['#f4f2ec', '#ebe8e0', '#e3dfd6'],
-  I_LIGHT: ['#e6eaef', '#dce1e8', '#d3d9e2'],
-  I_HEAVY: ['#dce0e6', '#cfd5de', '#c5ccd6'],
-  A:       ['#edeae0', '#e5e1d4'],
-};
 
 export class StreetNetwork {
   constructor() {
@@ -425,12 +414,14 @@ export class StreetNetwork {
       }
     }
 
-    // 2. プレイヤーが敷いた主要幹線道路（arterial のみ。高速道路はICからのみ接続）沿いから垂直に発芽
+    // 2. プレイヤーが敷いた一般幹線道路（directAccess=true：市道・主要幹線・大通り）沿いから垂直に発芽（高速・バイパスはICからのみ接続）
     for (const edge of graph.edges.values()) {
-      if (edge.kind !== 'arterial' || !edge.path || edge.path.length < 2) continue;
+      const eDef = INFRA_EDGES[edge.kind];
+      if (!eDef?.directAccess || !edge.path || edge.path.length < 2) continue;
       const xyPath = edge.path.map((ll) => toXY(ll));
       let accDist = 0.09; // 始点から少し進んだ位置から開始
-      const spacing = 0.21; // 約210mおきに支線交差点を候補化
+      const spacing = edge.kind === 'avenue' ? 0.24 : edge.kind === 'local_road' ? 0.19 : 0.21;
+      const seedTier = edge.kind === 'local_road' ? 3 : 2;
 
       for (let i = 0; i < xyPath.length - 1; i++) {
         const [x0, y0] = xyPath[i];
@@ -461,9 +452,9 @@ export class StreetNetwork {
                 }
               } else {
                 addedSeeds = true;
-                const root = this._findNearestNode(px, py, 0.055) || this._addNode(px, py, 2);
-                this._pushFrontier(root.id, ang + Math.PI / 2, 2, 7, 2);
-                this._pushFrontier(root.id, ang - Math.PI / 2, 2, 7, 2);
+                const root = this._findNearestNode(px, py, 0.055) || this._addNode(px, py, seedTier);
+                this._pushFrontier(root.id, ang + Math.PI / 2, seedTier, 7, 2);
+                this._pushFrontier(root.id, ang - Math.PI / 2, seedTier, 7, 2);
               }
             }
           }
@@ -762,7 +753,7 @@ export class StreetNetwork {
           }
         }
         for (const e of graph.edges.values()) {
-          if (e.kind !== 'arterial' || !e.xy) continue;
+          if (!INFRA_EDGES[e.kind]?.directAccess || !e.xy) continue;
           for (let i = 0; i < e.xy.length; i++) {
             const p = e.xy[i];
             infraCells.add(bucketKey(Math.floor(p[0] * invCell), Math.floor(p[1] * invCell)));
@@ -1012,10 +1003,13 @@ export class StreetNetwork {
           const rOrder = hash01(segId, k, sBase + 1);
           const rW = hash01(segId, k, sBase + 2);
           const rD = hash01(segId, k, sBase + 3);
+          const rSetback = hash01(segId, k, sBase + 7);
+          const rOpen = hash01(segId, k, sBase + 8);
+          if (rOpen < 0.08) continue; // ポケット空き地・駐車場による自然な抜け感
 
           const depth = depthMin + (depthMax - depthMin) * rD;
-          const width = actualPitch * (0.68 + rW * 0.24);
-          const offset = roadHalfW + 0.0028 + depth * 0.5;
+          const width = actualPitch * (0.58 + rW * 0.34);
+          const offset = roadHalfW + 0.0024 + rSetback * 0.0036 + depth * 0.5;
 
           const cx = ax + nx * offset;
           const cy = ay + ny * offset;
@@ -1040,24 +1034,27 @@ export class StreetNetwork {
           const rSpike = hash01(segId, k, sBase + 4);
           const rH = hash01(segId, k, sBase + 5);
           const rCol = hash01(segId, k, sBase + 6);
+          const rType = hash01(segId, k, sBase + 9);
+          const rAcc = hash01(segId, k, sBase + 10);
 
           const m = getCellMeta(cell);
           const z = m.z;
           const maxH = m.maxH;
           const lvScale = m.lvScale;
-          const color = m.palette[Math.floor(rCol * m.palette.length)];
           const denomGrow = 1 - threshold * 0.5;
           const rawGrow = (dev - threshold * 0.5) / (denomGrow > 0.2 ? denomGrow : 0.2);
           const localGrow = rawGrow < 0.1 ? 0.1 : rawGrow > 1 ? 1 : rawGrow;
 
-          const pushRotBox = (bhw, bhd, heightM, baseM, col) => {
+          const pushRotBox = (ox, oy, bhw, bhd, heightM, baseM, col) => {
             if (heightM <= baseM + 0.5 || features.length >= maxFeatures) return;
+            const pcx = cx + ux * ox + nx * oy;
+            const pcy = cy + uy * ox + ny * oy;
             const wx = ux * bhw, wy = uy * bhw;
             const dx = -uy * bhd, dy = ux * bhd;
-            const p0 = [(cx - wx - dx) * invLon, (cy - wy - dy) * invLat];
-            const p1 = [(cx + wx - dx) * invLon, (cy + wy - dy) * invLat];
-            const p2 = [(cx + wx + dx) * invLon, (cy + wy + dy) * invLat];
-            const p3 = [(cx - wx + dx) * invLon, (cy - wy + dy) * invLat];
+            const p0 = [(pcx - wx - dx) * invLon, (pcy - wy - dy) * invLat];
+            const p1 = [(pcx + wx - dx) * invLon, (pcy + wy - dy) * invLat];
+            const p2 = [(pcx + wx + dx) * invLon, (pcy + wy + dy) * invLat];
+            const p3 = [(pcx - wx + dx) * invLon, (pcy - wy + dy) * invLat];
             features.push({
               type: 'Feature',
               properties: {
@@ -1078,38 +1075,21 @@ export class StreetNetwork {
             });
           };
 
-          if (z === 'O_HIGH' || z === 'C_HIGH' || z === 'R_HIGH') {
-            const minH = z === 'O_HIGH' ? 26 : (z === 'C_HIGH' ? 16 : 12);
-            const spanH = z === 'O_HIGH' ? 195 : (z === 'C_HIGH' ? 68 : 34);
-            const spike = rSpike > 0.78 ? 1.32 : (0.64 + rH * 0.5);
-            const totalH = Math.min(maxH, (minH + spanH * localGrow * lvScale) * spike);
-            if (totalH > 85 && width > 0.022 && depth > 0.018) {
-              const podiumH = Math.min(28, totalH * 0.24);
-              pushRotBox(hw, hd, podiumH, 0, color);
-              pushRotBox(width * 0.34, depth * 0.34, totalH, podiumH, '#f8f9fc');
-            } else {
-              pushRotBox(hw, hd, totalH, 0, color);
-            }
-          } else if (z === 'I_LIGHT' || z === 'I_HEAVY') {
-            // 準工業は町工場・倉庫とマンションが混在
-            const isApt = z === 'I_LIGHT' && rSpike > 0.54;
-            const rawH = isApt
-              ? (12 + 34 * localGrow * lvScale * (0.72 + rH * 0.45))
-              : ((z === 'I_HEAVY' ? 12 : 9) + (z === 'I_HEAVY' ? 15 : 10) * dev * (0.75 + rH * 0.5));
-            const h = Math.min(maxH, rawH);
-            pushRotBox(hw, hd, h, 0, color);
-            if (z === 'I_HEAVY' && dev > 0.45 && rSpike > 0.66) {
-              pushRotBox(width * 0.14, depth * 0.14, h + 18 + rH * 22, h, '#cfd5de');
-            }
-          } else if (z === 'C_LOW') {
-            // 住居地域：低〜中層マンション・ロードサイド店舗混在（最大60m）
-            const h = Math.min(maxH, 8 + 36 * localGrow * lvScale * (0.62 + rH * 0.55));
-            pushRotBox(hw, hd, h, 0, color);
-          } else {
-            // 低層住居専用：高さ12m制限の戸建て
-            const h = Math.min(maxH, 5.5 + 5.5 * dev * (0.7 + rH * 0.5));
-            pushRotBox(hw, hd, h, 0, color);
-          }
+          emitProceduralBuilding({
+            zone: z,
+            hw,
+            hd,
+            dev,
+            localGrow,
+            lvScale,
+            maxH,
+            rType,
+            rH,
+            rSpike,
+            rCol,
+            rAcc,
+            emitBox: pushRotBox,
+          });
         }
       }
     }

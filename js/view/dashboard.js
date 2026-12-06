@@ -93,10 +93,13 @@ export function createDashboardController({ containerEl, toggleBtnEl, getGame, f
     // 路線延長の集計
     let railKm = 0, shinkansenKm = 0, arterialKm = 0, highwayKm = 0;
     for (const e of graph.edges.values()) {
+      const def = INFRA_EDGES[e.kind];
       if (e.kind === 'rail') railKm += e.lengthKm;
       else if (e.kind === 'shinkansen') shinkansenKm += e.lengthKm;
-      else if (e.kind === 'arterial') arterialKm += e.lengthKm;
-      else if (e.kind === 'highway') highwayKm += e.lengthKm;
+      else if (def?.mode === 'road') {
+        if (def.directAccess) arterialKm += e.lengthKm;
+        else highwayKm += e.lengthKm;
+      }
     }
 
     const net = s.tax - s.upkeep;
@@ -162,7 +165,7 @@ export function createDashboardController({ containerEl, toggleBtnEl, getGame, f
           <h2>国土・経済統計ダッシュボード</h2>
           <p class="muted small">地域GDP・産業構造・交通機関分担率・ボトルネック診断</p>
         </div>
-        <button class="dash-close" data-close-dash="1" title="閉じる（D / Esc）">✕</button>
+        <button class="dash-close" data-close-dash="1" title="閉じる（G / Esc）">✕</button>
       </div>
 
       <div class="dash-kpis">
@@ -171,7 +174,7 @@ export function createDashboardController({ containerEl, toggleBtnEl, getGame, f
         <div class="kpi"><span>地域GDP（年額）</span><b>${formatYen(s.gdp)}</b><small>1人当たり ${formatYen(s.gdpPerCapita || 0)}</small></div>
         <div class="kpi"><span>年間財政収支</span><b class="${net < 0 ? 'minus' : ''}">${net >= 0 ? '+' : ''}${formatYen(net)}</b><small>税 ${formatYen(s.tax)} / 維持 ${formatYen(s.upkeep)}</small></div>
         <div class="kpi"><span>鉄道網延長</span><b>${(railKm + shinkansenKm).toFixed(1)} km</b><small>在来 ${railKm.toFixed(1)} / 新幹線 ${shinkansenKm.toFixed(1)}</small></div>
-        <div class="kpi"><span>道路骨格延長</span><b>${(arterialKm + highwayKm).toFixed(1)} km</b><small>幹線 ${arterialKm.toFixed(1)} / 高速 ${highwayKm.toFixed(1)}</small></div>
+        <div class="kpi"><span>道路骨格延長</span><b>${(arterialKm + highwayKm).toFixed(1)} km</b><small>一般 ${arterialKm.toFixed(1)} / 高速・高規格 ${highwayKm.toFixed(1)}</small></div>
       </div>
 
       <div class="dash-grid">

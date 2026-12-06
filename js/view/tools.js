@@ -325,8 +325,10 @@ export function createToolController({
     const modeLabel = shiftHeld
       ? '直線ロック (Shift)'
       : (opt.curve === 'smooth' ? 'なめらか [Q/Cで直線]' : '直線 [Q/Cでなめらか]');
+    const capStr = ev.capacity >= 10000 ? `${(ev.capacity / 10000).toFixed(1)}万/日` : `${ev.capacity.toLocaleString()}/日`;
     tip.innerHTML = `<b>${ev.lengthKm.toFixed(2)} km　${formatYen(ev.cost)}</b>　倍率 ${ev.mult.toFixed(2)}x<br>
-      最高 ${Math.round(ev.designSpeedKmh)} km/h・所要 ${ev.freeFlowTimeMin.toFixed(1)}分・${modeLabel}<br>
+      最高 ${Math.round(ev.designSpeedKmh)} km/h・容量 ${capStr}・所要 ${ev.freeFlowTimeMin.toFixed(1)}分<br>
+      ${modeLabel}<br>
       <span class="adds"><span>起伏 +${ev.adds.hill.toFixed(2)}</span><span>海上 +${ev.adds.water.toFixed(2)}</span></span>
       ${!ev.terrainKnown ? '<br><span class="warn">地形を読み込み中</span>' : ''}${ev.cost > game.money ? '<br><span class="warn">資金が足りません</span>' : ''}`;
     const rect = mapEl().getBoundingClientRect();
@@ -355,7 +357,7 @@ export function createToolController({
     try {
       const kind = curEdgeKind();
       const geom = chainPiece(T);
-      await ensurePath(geom.path, 0.3);
+      await ensurePath(geom.path, 0.25);
       const ev = evaluateInfraEdge(geom.path, kind);
       if (ev.lengthKm < 0.05) return;
       if (ev.cost > game.money) {
@@ -386,10 +388,19 @@ export function createToolController({
   }
 
   // ---------- 駅・新幹線駅・IC 配置 ----------
-  function facilityTargetEdgeKind(kind) {
-    if (kind === 'ic') return 'highway';
-    if (kind === 'shinkansen_station') return 'shinkansen';
-    return 'rail';
+  function facilityMatchesEdge(facilityKind, edge) {
+    if (facilityKind === 'ic') {
+      const ed = INFRA_EDGES[edge.kind];
+      return ed?.mode === 'road' && !ed.directAccess;
+    }
+    if (facilityKind === 'shinkansen_station') return edge.kind === 'shinkansen';
+    return edge.kind === 'rail';
+  }
+
+  function facilityTargetLabel(kind) {
+    if (kind === 'ic') return '高速道路・都市バイパス';
+    if (kind === 'shinkansen_station') return INFRA_EDGES.shinkansen.name;
+    return INFRA_EDGES.rail.name;
   }
 
   function placeFacility(lngLat) {
@@ -411,7 +422,7 @@ export function createToolController({
     }, def.cost);
 
     if (!res) {
-      const targetName = INFRA_EDGES[facilityTargetEdgeKind(kind)].name;
+      const targetName = facilityTargetLabel(kind);
       if (failReason === 'duplicate' || failReason === 'occupied') log(`近くにすでに${def.name}があります`);
       else log(`${def.name}は${targetName}の上に配置してください`);
       return;
@@ -780,8 +791,7 @@ export function createToolController({
     } else if (tool === 'zone') {
       setBrushData(brushCircle(ll, BRUSH_KM[opt.brush]));
     } else if (tool === 'facility') {
-      const targetKind = facilityTargetEdgeKind(opt.facility);
-      const hit = game.world.graph.findNearestEdgePoint(ll, Math.max(0.25, kmPerPx(e.lngLat.lat) * pickPx(16)), (ed) => ed.kind === targetKind);
+      const hit = game.world.graph.findNearestEdgePoint(ll, Math.max(0.25, kmPerPx(e.lngLat.lat) * pickPx(16)), (ed) => facilityMatchesEdge(opt.facility, ed));
       if (hit) snap = hit.ll;
       setBrushData(null);
     } else if (tool === 'building') {

@@ -2,18 +2,9 @@
 import { toXY, toLL, kmPerDegLon } from '../geo.js';
 import { sampleTerrain } from '../terrain.js';
 import { CELL_KM, TAZ_STRIDE, MESH_ZONES } from '../config/constants.js';
+import { BLD_PAL, emitProceduralBuilding } from './proceduralBuildings.js';
 
 const KM_PER_DEG_LAT = 110.574;
-const BLD_PAL = {
-  O_HIGH:  ['#f4f6fa', '#eceff5', '#e4e8f1', '#f8f9fc'],
-  C_HIGH:  ['#f8f6f2', '#f1eee8', '#e8e4dc', '#faf8f5'],
-  R_HIGH:  ['#f5f4f0', '#eceae4', '#e4e2db', '#f9f8f5'],
-  C_LOW:   ['#f6f4ee', '#ede9e0', '#e6e2d8'],
-  R_LOW:   ['#f4f2ec', '#ebe8e0', '#e3dfd6'],
-  I_LIGHT: ['#e9ecf1', '#e0e4eb', '#eceae4'],
-  I_HEAVY: ['#dce0e6', '#cfd5de', '#c5ccd6'],
-  A:       ['#edeae0', '#e5e1d4'],
-};
 
 export function cellKey(gx, gy) {
   return `${gx},${gy}`;
@@ -585,109 +576,67 @@ export class MeshGrid {
         continue;
       }
 
-      // フル詳細 LOD（zoom >= 12.2）：日本式用途地域の高さ制限・混在建築群
+      // フル詳細 LOD（zoom >= 12.2）：日本式用途地域の高さ制限・多様な建築シルエット群
       if (z === 'A') {
         if (dev >= 0.2) {
-          const cx = x0 + (0.2 + rnd() * 0.55) * CELL_KM;
-          const cy = y0 + (0.2 + rnd() * 0.55) * CELL_KM;
-          pushBox(cx, cy, cx + 0.028, cy + 0.018, Math.min(maxH, 5 + rnd() * 2.5), 0, palette[Math.floor(rnd() * palLen)]);
+          const cx = x0 + (0.24 + rnd() * 0.52) * CELL_KM;
+          const cy = y0 + (0.24 + rnd() * 0.52) * CELL_KM;
+          emitProceduralBuilding({
+            zone: z, hw: 0.015, hd: 0.011, dev, localGrow: dev, lvScale, maxH,
+            rType: rnd(), rH: rnd(), rSpike: rnd(), rCol: rnd(), rAcc: rnd(),
+            emitBox: (ox, oy, bhw, bhd, heightM, baseM, col) =>
+              pushBox(cx + ox - bhw, cy + oy - bhd, cx + ox + bhw, cy + oy + bhd, heightM, baseM, col),
+          });
         }
         continue;
       }
 
-      if (z === 'I_LIGHT' || z === 'I_HEAVY') {
-        const n = z === 'I_LIGHT' ? 3 : 2;
-        const step = CELL_KM / n;
-        for (let ix = 0; ix < n; ix++) {
-          for (let iy = 0; iy < n; iy++) {
-            const thresh = rnd() * 0.85;
-            const rw = rnd(), rh = rnd(), rhScale = rnd();
-            const col = palette[Math.floor(rnd() * palLen)];
-            const rStack = rnd(), rStackH = rnd();
-            if (dev < thresh) continue;
-            const m = z === 'I_LIGHT' ? 0.012 : 0.014;
-            const bx0 = x0 + ix * step + m;
-            const by0 = y0 + iy * step + m;
-            const bw = (step - m * 2) * (0.72 + rw * 0.25);
-            const bh = (step - m * 2) * (0.68 + rh * 0.28);
-            // 準工業は工場・倉庫と中層マンションが混在
-            const isApt = z === 'I_LIGHT' && rStack > 0.55;
-            const rawH = isApt
-              ? (12 + 34 * dev * lvScale * (0.75 + rhScale * 0.4))
-              : ((z === 'I_HEAVY' ? 12 : 9) + (z === 'I_HEAVY' ? 16 : 11) * dev * (0.75 + rhScale * 0.5));
-            const h = Math.min(maxH, rawH);
-            pushBox(bx0, by0, bx0 + bw, by0 + bh, h, 0, col);
-            if (z === 'I_HEAVY' && dev > 0.45 && rStack > 0.65) {
-              pushBox(bx0 + 0.008, by0 + 0.008, bx0 + 0.02, by0 + 0.02, h + 18 + rStackH * 24, h, '#cfd5de');
-            }
-          }
-        }
-        continue;
-      }
-
-      if (z === 'O_HIGH' || z === 'C_HIGH' || z === 'R_HIGH' || z === 'C_LOW') {
-        // 商業・近隣商業・中高層住居・住居地域：用途別の高さ制限付き市街地
-        const n = z === 'C_LOW' ? 4 : 3;
-        const step = CELL_KM / n;
-        for (let ix = 0; ix < n; ix++) {
-          for (let iy = 0; iy < n; iy++) {
-            const order = rnd() * 0.82;
-            const rw = rnd(), rlen = rnd(), rox = rnd(), roy = rnd();
-            const rSpike = rnd(), rSpikeVal = rnd();
-            const col = palette[Math.floor(rnd() * palLen)];
-            if (dev < order) continue;
-            const localGrow = Math.min(1, (dev - order * 0.5) / Math.max(0.2, 1 - order * 0.5));
-            const margin = z === 'C_LOW' ? 0.009 : 0.011;
-            const maxW = step - margin * 2;
-            const w = maxW * (0.66 + rw * 0.3);
-            const len = maxW * (0.66 + rlen * 0.3);
-            const ox = (maxW - w) * rox;
-            const oy = (maxW - len) * roy;
-            const bx0 = x0 + ix * step + margin + ox;
-            const by0 = y0 + iy * step + margin + oy;
-
-            let minH, spanH;
-            if (z === 'O_HIGH') { minH = 26; spanH = 195; }
-            else if (z === 'C_HIGH') { minH = 16; spanH = 68; }
-            else if (z === 'R_HIGH') { minH = 12; spanH = 34; }
-            else { minH = 9; spanH = 38; }
-
-            const spike = rSpike > 0.78 ? 1.32 : (0.64 + rSpikeVal * 0.5);
-            const totalH = Math.min(maxH, (minH + spanH * localGrow * lvScale) * spike);
-
-            if (totalH > 85 && w > 0.032 && len > 0.032) {
-              const podiumH = Math.min(28, totalH * 0.24);
-              pushBox(bx0, by0, bx0 + w, by0 + len, podiumH, 0, col);
-              const insetX = w * 0.16;
-              const insetY = len * 0.16;
-              pushBox(bx0 + insetX, by0 + insetY, bx0 + w - insetX, by0 + len - insetY, totalH, podiumH, '#f8f9fc');
-            } else {
-              pushBox(bx0, by0, bx0 + w, by0 + len, totalH, 0, col);
-            }
-          }
-        }
-        continue;
-      }
-
-      // 低層住居専用地域 (R_LOW)：高さ12m制限の戸建て住宅街（5×5）
-      const n = 5;
+      const n =
+        z === 'R_LOW' ? 5 :
+        z === 'C_LOW' ? 4 :
+        z === 'I_HEAVY' ? 2 : 3;
       const step = CELL_KM / n;
+      const margin =
+        z === 'R_LOW' ? 0.007 :
+        z === 'C_LOW' ? 0.009 :
+        (z === 'I_LIGHT' || z === 'I_HEAVY') ? 0.013 : 0.011;
+      const maxW = step - margin * 2;
+      const orderSpan = z === 'R_LOW' ? 0.88 : (z === 'I_LIGHT' || z === 'I_HEAVY') ? 0.85 : 0.82;
+
       for (let ix = 0; ix < n; ix++) {
         for (let iy = 0; iy < n; iy++) {
-          const order = rnd() * 0.88;
-          const rw = rnd(), rlen = rnd(), rox = rnd(), roy = rnd(), rH = rnd();
-          const col = palette[Math.floor(rnd() * palLen)];
+          const order = rnd() * orderSpan;
+          const rw = rnd(), rlen = rnd(), rox = rnd(), roy = rnd();
+          const rType = rnd(), rH = rnd(), rSpike = rnd(), rCol = rnd(), rAcc = rnd();
+          const rOpen = rnd();
           if (dev < order) continue;
-          const margin = 0.007;
-          const maxW = step - margin * 2;
-          const w = maxW * (0.62 + rw * 0.34);
-          const len = maxW * (0.58 + rlen * 0.36);
+          // わずかにポケット空き地・中庭を残して画一的な壁化を防ぐ
+          if (rOpen < 0.07) continue;
+
+          const localGrow = Math.min(1, (dev - order * 0.5) / Math.max(0.2, 1 - order * 0.5));
+          const w = maxW * (0.56 + rw * 0.40);
+          const len = maxW * (0.54 + rlen * 0.42);
           const ox = (maxW - w) * rox;
           const oy = (maxW - len) * roy;
-          const bx0 = x0 + ix * step + margin + ox;
-          const by0 = y0 + iy * step + margin + oy;
-          const h = Math.min(maxH, 5.5 + 5.5 * dev * (0.7 + rH * 0.5));
-          pushBox(bx0, by0, bx0 + w, by0 + len, h, 0, col);
+          const cx = x0 + ix * step + margin + ox + w * 0.5;
+          const cy = y0 + iy * step + margin + oy + len * 0.5;
+
+          emitProceduralBuilding({
+            zone: z,
+            hw: w * 0.5,
+            hd: len * 0.5,
+            dev,
+            localGrow,
+            lvScale,
+            maxH,
+            rType,
+            rH,
+            rSpike,
+            rCol,
+            rAcc,
+            emitBox: (bx, by, bhw, bhd, heightM, baseM, col) =>
+              pushBox(cx + bx - bhw, cy + by - bhd, cx + bx + bhw, cy + by + bhd, heightM, baseM, col),
+          });
         }
       }
     }
