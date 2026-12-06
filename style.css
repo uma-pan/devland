@@ -925,3 +925,24 @@ body.dock-drawer-compact #loading { bottom: 132px; }
 .chirp-meta { display: flex; justify-content: space-between; gap: 6px; font-size: 12px; }
 .chirp-meta small, .chirp-like { color: var(--sub); font-size: 11px; }
 .chirp-body p { margin: 3px 0; font-size: 13px; line-height: 1.45; }
+/* ---------- チュートリアル ---------- */
+.tutorial { position: fixed; left: calc(var(--side) + 12px); top: calc(var(--top) + 12px); z-index: 55; width: 340px; }
+.tutorial[hidden] { display: none; }
+.tut-card { background: var(--panel); border: 2px solid var(--accent); border-radius: 14px; box-shadow: 0 12px 32px rgba(35,32,46,.22); padding: 12px 14px; transition: border-color .2s, transform .2s; }
+.tut-card.tut-ok { border-color: #16a34a; transform: scale(1.02); }
+.tut-head { display: flex; align-items: center; gap: 10px; }
+.tut-ico { font-size: 26px; line-height: 1; }
+.tut-ttl { flex: 1; display: flex; flex-direction: column; }
+.tut-ttl small { color: var(--sub); font-size: 11px; }
+.tut-ttl b { font-size: 15px; }
+.tut-x { border: 0; background: none; font-size: 14px; color: var(--sub); }
+.tut-bar { height: 4px; background: var(--line); border-radius: 2px; margin: 8px 0; overflow: hidden; }
+.tut-bar i { display: block; height: 100%; background: var(--accent); transition: width .3s; }
+.tut-body { margin: 4px 0 10px; font-size: 13px; line-height: 1.6; }
+.tut-body kbd { background: var(--bg); border: 1px solid var(--line); border-radius: 4px; padding: 0 4px; margin: 0; color: var(--ink); }
+.tut-actions { display: flex; align-items: center; gap: 8px; justify-content: flex-end; }
+.tut-wait { margin-right: auto; color: var(--sub); font-size: 11px; }
+.tut-next { border: 0; border-radius: 8px; background: var(--accent); color: #fff; font-weight: 700; padding: 6px 14px; }
+.tut-pulse { animation: tutPulse 1.2s ease-in-out infinite; position: relative; z-index: 2; }
+@keyframes tutPulse { 0%, 100% { box-shadow: 0 0 0 0 rgba(255,92,57,.0); } 50% { box-shadow: 0 0 0 5px rgba(255,92,57,.55); } }
+@media (max-width: 760px) { .tutorial { left: 8px; right: 8px; width: auto; top: calc(var(--top) + 8px); } }

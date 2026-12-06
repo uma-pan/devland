@@ -37,6 +37,7 @@ import { createVehicleLayer } from './view/vehicles.js';
 import { createTransitLayer } from './view/transitLayer.js';
 import { createLineEditor } from './view/lineEditor.js';
 import { createChirper } from './view/chirper.js';
+import { createTutorial } from './view/tutorial.js';
 import { serveNewStation } from './model/lines.js';
 import { createTimelapseController } from './view/timelapse.js';
 import { createShareController } from './view/share.js';
@@ -1205,6 +1206,15 @@ $('vehicleBtn')?.addEventListener('click', () => {
   $('vehicleBtn').classList.toggle('on', vehicles.isEnabled());
 });
 
+const tutorial = createTutorial({
+  rootEl: $('tutorial'),
+  buttonEl: $('tutorialBtn'),
+  getGame: () => game,
+  getTool: () => tools.getTool(),
+  isGovOpen: () => govPanel.isOpen(),
+  isChirpOpen: () => chirper.isOpen(),
+});
+
 const timelapse = createTimelapseController({
   map,
   panelEl: $('timelapsePanel'),
@@ -1259,11 +1269,18 @@ map.on('load', async () => {
     setLoading(null);
     const diff = await chooseDifficulty();
     game = await createNewGame(ACTIVE_REGION, diff);
+    setLoading(null);
+    refreshAll();
+    map.resize();
+    // 初回は一時停止でチュートリアルを開始（完了済みなら通常どおり再生）
+    if (tutorial.start()) setSpeed(0); else setSpeed(1);
+    return;
   }
   setLoading(null);
   refreshAll();
   map.resize();
   setSpeed(1);
+  tutorial.resume();
 });
 
 let isWasdPanning = false;
@@ -1535,7 +1552,7 @@ $('newGameBtn').addEventListener('click', async () => {
   setLoading(null);
   map.easeTo({ ...ACTIVE_REGION.initialCamera, pitch: 36, bearing: 0 });
   refreshAll();
-  setSpeed(1);
+  if (tutorial.start()) setSpeed(0); else setSpeed(1);
 });
 
 window.addEventListener('beforeunload', saveNow);
