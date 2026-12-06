@@ -98,3 +98,45 @@ test('an intersection that already has an overpass is not offered again', () => 
   assert.equal(again.ok, false);
   assert.match(again.reason, /すでに/);
 });
+
+test('level crossing: pick the road to bridge over the railway, or the railway to lift over the road', () => {
+  for (const pickRail of [false, true]) {
+    const g = new InfraGraph();
+    const rd = g.addEdgePath([off(-3, 0), off(3, 0)], 'arterial');
+    const rl = g.addEdgePath([off(0.2, -3), off(0.2, 3)], 'rail');
+    g.recomputeRoadRailInteractions();
+    assert.equal(rd.edge.crossingCount, 1);
+    const plan = planOverpass(g, pickRail ? off(0.2, 0.3) : off(0.5, 0));
+    assert.ok(plan.ok, plan.reason);
+    assert.equal(plan.mode, pickRail ? 'railup' : 'bridge');
+    assert.equal(plan.kind, pickRail ? 'rail' : 'arterial');
+    const r = buildOverpass(g, plan);
+    assert.ok(r?.edge);
+    assert.equal(r.edge.grade, 'elevated');
+    assert.equal(g.recomputeRoadRailInteractions().length, 0, 'the level crossing is gone');
+    // 道路も鉄道も端から端までつながったまま
+    const ends = pickRail ? [rl.fromNode.id, rl.toNode.id] : [rd.fromNode.id, rd.toNode.id];
+    const mode = pickRail ? 'rail' : 'road';
+    assert.ok(Number.isFinite(runDijkstra(buildAdjacency(g, mode), ends[0], 999).dist.get(ends[1])));
+  }
+});
+
+test('highways: lift the highway over a general road, or bridge the general road over the highway', () => {
+  for (const pickHw of [true, false]) {
+    const g = new InfraGraph();
+    const hw = g.addEdgePath([off(-4, 0), off(4, 0)], 'highway');
+    const rd = g.addEdgePath([off(0.3, -3), off(0.3, 3)], 'arterial');
+    const plan = planOverpass(g, pickHw ? off(0, 0) : off(0.3, 0.4));
+    assert.ok(plan.ok, plan.reason);
+    assert.equal(plan.mode, 'bridge');
+    assert.equal(plan.kind, pickHw ? 'highway' : 'arterial');
+    assert.equal(plan.crossKind, pickHw ? 'arterial' : 'highway');
+    const r = buildOverpass(g, plan);
+    assert.equal(r.edge.grade, 'elevated');
+    assert.equal(r.edge.kind, pickHw ? 'highway' : 'arterial');
+    // つながらないまま（側道・交差点はつくらない）
+    assert.equal(Number.isFinite(runDijkstra(buildAdjacency(g, 'road'), rd.fromNode.id, 999).dist.get(hw.fromNode.id) ?? Infinity), false);
+    const e = pickHw ? hw : rd;
+    assert.ok(Number.isFinite(runDijkstra(buildAdjacency(g, 'road'), e.fromNode.id, 999).dist.get(e.toNode.id)));
+  }
+});

@@ -103,8 +103,10 @@ const ZONING_FILL_OPACITY = ['interpolate', ['linear'], ['get', 'dev'], 0, 0.36,
 
 const NORMAL_EDGE_COLOR = ['get', 'color'];
 const NORMAL_EDGE_WIDTH = ['interpolate', ['linear'], ['zoom'], 7, ['*', ['get', 'w'], 0.45], 14, ['*', ['get', 'w'], 2.2]];
-const OVP_EDGE_WIDTH = ['interpolate', ['linear'], ['zoom'], 7, ['*', ['get', 'w'], 0.3], 14, ['*', ['get', 'w'], 1.45]];
-const OVP_CASING_WIDTH = ['interpolate', ['linear'], ['zoom'], 7, ['+', ['*', ['get', 'w'], 0.3], 0.8], 14, ['+', ['*', ['get', 'w'], 1.45], 2.6]];
+// 高架の重ね描き（ovp 1：立体交差の本線は一回り細く、2：その他の高架道路は通常の太さ）
+const ovpK = (narrow, normal) => ['case', ['==', ['get', 'ovp'], 1], narrow, normal];
+const OVP_EDGE_WIDTH = ['interpolate', ['linear'], ['zoom'], 7, ['*', ['get', 'w'], ovpK(0.3, 0.45)], 14, ['*', ['get', 'w'], ovpK(1.45, 2.2)]];
+const OVP_CASING_WIDTH = ['interpolate', ['linear'], ['zoom'], 7, ['+', ['*', ['get', 'w'], ovpK(0.3, 0.45)], 0.8], 14, ['+', ['*', ['get', 'w'], ovpK(1.45, 2.2)], ovpK(2.6, 3)]];
 const NORMAL_CASING_WIDTH = ['interpolate', ['linear'], ['zoom'], 7, ['+', ['*', ['get', 'w'], 0.45], 0.8], 14, ['+', ['*', ['get', 'w'], 2.2], 3]];
 
 const POP_EXPR = [
@@ -495,7 +497,7 @@ export function initWorldLayers(map) {
     type: 'line',
     source: 'infra-edges',
     filter: ['!=', ['get', 'grade'], 'underground'],
-    layout: { 'line-cap': 'round', 'line-join': 'round' },
+    layout: { 'line-cap': 'round', 'line-join': 'round', 'line-sort-key': ['get', 'z'] },
     paint: {
       'line-color': '#ffffff',
       'line-width': NORMAL_CASING_WIDTH,
@@ -507,7 +509,7 @@ export function initWorldLayers(map) {
     type: 'line',
     source: 'infra-edges',
     filter: ['!=', ['get', 'grade'], 'underground'],
-    layout: { 'line-cap': 'round', 'line-join': 'round' },
+    layout: { 'line-cap': 'round', 'line-join': 'round', 'line-sort-key': ['get', 'z'] },
     paint: {
       'line-color': NORMAL_EDGE_COLOR,
       'line-width': NORMAL_EDGE_WIDTH,
@@ -531,12 +533,12 @@ export function initWorldLayers(map) {
     },
   });
 
-  // 一般道の立体交差：高架の本線を側道の上に一回り細く重ね、両脇に地上の側道が見えるようにする
+  // 高架道路は交差する地上の道路の上に重ねる。一般道の立体交差の本線は側道の上に一回り細く重ね、両脇に側道が見えるようにする
   map.addLayer({
     id: 'infra-overpass-casing',
     type: 'line',
     source: 'infra-edges',
-    filter: ['==', ['get', 'ovp'], true],
+    filter: ['>', ['get', 'ovp'], 0],
     layout: { 'line-cap': 'butt', 'line-join': 'round' },
     paint: { 'line-color': '#ffffff', 'line-width': OVP_CASING_WIDTH },
   });
@@ -544,9 +546,21 @@ export function initWorldLayers(map) {
     id: 'infra-overpass',
     type: 'line',
     source: 'infra-edges',
-    filter: ['==', ['get', 'ovp'], true],
+    filter: ['>', ['get', 'ovp'], 0],
     layout: { 'line-cap': 'butt', 'line-join': 'round' },
     paint: { 'line-color': NORMAL_EDGE_COLOR, 'line-width': OVP_EDGE_WIDTH },
+  });
+  map.addLayer({
+    id: 'infra-overpass-divider',
+    type: 'line',
+    source: 'infra-edges',
+    minzoom: 9.5,
+    filter: ['all', ['==', ['get', 'ovp'], 2], ['==', ['get', 'hasDivider'], true]],
+    layout: { 'line-cap': 'butt', 'line-join': 'round' },
+    paint: {
+      'line-color': 'rgba(255,255,255,0.74)',
+      'line-width': ['interpolate', ['linear'], ['zoom'], 9.5, ['case', ['>=', ['get', 'tracks'], 6], 1.15, 0.72], 14, ['case', ['>=', ['get', 'tracks'], 6], 2.3, 1.45]],
+    },
   });
 
   // 一方通行（ランプなど）の向きの矢印
@@ -1080,7 +1094,7 @@ function ensureJunctionLayers(map) {
     },
   }, before);
   // 立体交差の高架は、下の側道の交差点マーカーより上に描く
-  for (const id of ['infra-overpass-casing', 'infra-overpass']) if (map.getLayer(id)) map.moveLayer(id, before);
+  for (const id of ['infra-overpass-casing', 'infra-overpass', 'infra-overpass-divider', 'infra-oneway']) if (map.getLayer(id)) map.moveLayer(id, before);
   map.addLayer({
     id: 'junction-badges',
     type: 'symbol',

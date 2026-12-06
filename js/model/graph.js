@@ -813,7 +813,11 @@ export class InfraGraph {
           tracks: e.tracks,
           hasDivider,
           // 一般道の立体交差の高架（側道の上に一回り細く描く）
-          ovp: (e.grade === 'elevated') && !!def.directAccess && this.nodes.get(e.from)?.control === 'merge' && this.nodes.get(e.to)?.control === 'merge',
+          // 2：その他の高架道路（交差する地上の道路の上に重ねて描く）
+          ovp: e.grade !== 'elevated' || e.mode !== 'road' ? 0
+            : (def.directAccess && this.nodes.get(e.from)?.control === 'merge' && this.nodes.get(e.to)?.control === 'merge') ? 1 : 2,
+          // 線の重なり順（高架を手前に）
+          z: e.grade === 'elevated' ? 2 : e.grade === 'underground' ? 0 : 1,
           oneway: !!e.oneway,
           tramShared: !!e.tramShared,
           crossingCount: e.crossingCount || 0,

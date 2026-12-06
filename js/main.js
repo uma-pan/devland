@@ -749,13 +749,13 @@ function renderDockCardsHTML(tool, opt) {
         <div class="bc-cost">${yen(def.cost)}</div>
         <div class="bc-tag">${def.tag || `容量 ${fmtCap(def.capacity)}`}</div>
       </button>`;
-    }).join('') + (tool === 'facility' ? `<button type="button" class="bdock-card" data-dock-opt="facility" data-dock-val="overpass" style="--card-accent:#2563eb" title="一般道の立体交差：交差点の近くで高架にしたい道路をクリックすると、交差点の前後を高架でまたぐ本線と、地上の側道・交差点を組みます">
+    }).join('') + (tool === 'facility' ? `<button type="button" class="bdock-card" data-dock-opt="facility" data-dock-val="overpass" style="--card-accent:#2563eb" title="立体交差：交わる地点の近くで高架にしたい道路・鉄道をクリック。一般道どうしは高架の本線＋側道の交差点、高速との交差や踏切は選んだ側の交差区間を高架にします">
         <div class="bc-top">
           <span class="bc-icon">🌉</span>
           <span class="bc-name">立体交差</span>
         </div>
         <div class="bc-cost">高架ぶんの建設費</div>
-        <div class="bc-tag">一般道・高架＋側道</div>
+        <div class="bc-tag">一般道・高速・踏切</div>
       </button>` : '');
   }
 
@@ -810,7 +810,7 @@ function dockSummaryHTML(tool, opt) {
     return `<b>${def.icon || ''} ${def.name}（${trackLabel(def.mode, tracks)}・${speed}km/h・${gradeName}）</b>${def.desc || ''}`;
   }
   if (tool === 'facility' && opt.facility === 'overpass') {
-    return '<b>🌉 立体交差（一般道）</b>交差点の近くで、高架にしたい道路をクリック。交差点の前後約0.3kmを高架の本線でまたぎ（通過交通は信号なし）、元の道路は側道として交差点に残ります。つながっていない交差でも側道と交差点でつなぎます。';
+    return '<b>🌉 立体交差</b>交わる地点の近くで、高架にしたい道路・鉄道をクリック。<br>・一般道どうし：交差点の前後約0.3kmを高架の本線でまたぎ、元の道路は側道として信号交差点に残ります。<br>・高速・バイパスと一般道、高速どうし：選んだ側の交差区間を高架にして上を通します（つながりません）。<br>・踏切：道路を選ぶと跨線橋、鉄道を選ぶと鉄道の高架化で、踏切がなくなります。';
   }
   if (tool === 'facility' || tool === 'hub') {
     const def = INFRA_NODES[opt[tool]];

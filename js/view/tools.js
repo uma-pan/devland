@@ -906,6 +906,22 @@ export function createToolController({
   }
 
   // ---------- 一般道の立体交差（交差点付近の道路を選ぶと、前後を高架でまたぐ本線＋側道の交差点を生成） ----------
+  // 立体交差の種類ごとの説明文
+  function overpassWords(plan) {
+    const nm = (k) => (k ? INFRA_EDGES[k].short || INFRA_EDGES[k].name : '');
+    const kn = nm(plan.kind), cn = nm(plan.crossKind);
+    const rail = plan.crossKind && INFRA_EDGES[plan.crossKind].mode === 'rail';
+    if (plan.mode === 'railup') {
+      return { title: '鉄道の高架化', what: `${kn}を高架にして${cn}をまたぐ`, done: `${kn}を高架にして踏切をなくしました`, note: '踏切待ちがなくなり、道路も鉄道も速くなります' };
+    }
+    if (plan.mode === 'bridge' && rail) {
+      return { title: '跨線橋', what: `${kn}を高架にして${cn}をまたぐ`, done: `${kn}の跨線橋を建設しました`, note: '踏切がなくなり、道路の渋滞と遅れが減ります' };
+    }
+    if (plan.mode === 'bridge') {
+      return { title: '立体交差', what: `${kn}を高架にして${cn}の上を通す`, done: `${kn}を高架にして${cn}と立体交差させました`, note: '交わる道路とはつながらず、上下ですれ違います' };
+    }
+    return { title: '立体交差', what: `${kn}を高架にして交差点をまたぐ・${plan.tracks}車線`, done: `${kn}の立体交差を建設しました`, note: '通過交通は信号なしで高架を、出入りする車は地上の側道と交差点を通ります' };
+  }
   const overpassSnap = (lngLat) => snapKmAt(lngLat, 15, { minKm: 0.008, maxKm: 1.2 });
   function overpassHover(e) {
     const game = getGame();
@@ -916,10 +932,10 @@ export function createToolController({
     if (plan.ok) {
       setIcPlanData(plan.preview);
       const short = plan.cost > game.money;
-      const kn = INFRA_EDGES[plan.kind].short || INFRA_EDGES[plan.kind].name;
+      const d = overpassWords(plan);
       if (tip) {
-        tip.innerHTML = `🌉 <b>立体交差</b>：${kn}を高架にして交差点をまたぐ（${plan.lengthKm.toFixed(2)}km・${plan.tracks}車線）<br>`
-          + `<b class="${short ? 'neg' : ''}">${formatYen(plan.cost)}</b>${short ? ' <span class="warn">資金不足</span>' : ''}<small>　地上は側道として交差点に残ります・クリックで建設</small>`;
+        tip.innerHTML = `🌉 <b>${d.title}</b>：${d.what}（${plan.lengthKm.toFixed(2)}km）<br>`
+          + `<b class="${short ? 'neg' : ''}">${formatYen(plan.cost)}</b>${short ? ' <span class="warn">資金不足</span>' : ''}<small>　${d.note}・クリックで建設</small>`;
         placeTip(tip, e.point);
       }
     } else {
@@ -933,8 +949,8 @@ export function createToolController({
     if (plan.cost > game.money) { log(`資金が足りません（${formatYen(plan.cost)}）`); return { ok: false }; }
     const res = commitGraphAction((gr) => buildOverpass(gr, plan), plan.cost);
     if (!res?.edge) { log('立体交差の建設に失敗しました'); return { ok: false }; }
-    const kn = INFRA_EDGES[plan.kind].short || INFRA_EDGES[plan.kind].name;
-    log(`🌉 ${kn}の立体交差を建設しました（高架${plan.lengthKm.toFixed(2)}km・${formatYen(plan.cost)}）。通過交通は信号なしで高架を、出入りする車は側道の交差点を通ります`);
+    const d = overpassWords(plan);
+    log(`🌉 ${d.done}（高架${plan.lengthKm.toFixed(2)}km・${formatYen(plan.cost)}）。${d.note}`);
     setIcPlanData(null);
     onChanged({ graph: true, top: true, info: true });
     return { ok: true, node: res.node };

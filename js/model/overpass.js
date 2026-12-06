@@ -1,17 +1,27 @@
-// 一般道の立体交差（オーバーパス）の自動設計。
+// 立体交差（オーバーパス）の自動設計。
+//  - 一般道どうし：下の説明のとおり（高架の本線＋側道の信号交差点）
+//  - 道路×鉄道の踏切：道路を跨線橋にする（道路側を選んだとき）か、鉄道を高架にする（鉄道側を選んだとき）。踏切がなくなる
+//  - 高速・バイパス×一般道、高速どうし（平面ではつながない組み合わせ）：選んだ側の交差区間だけを高架にしてまたがせる
 //  高架にしたい道路の交差点付近を選ぶと、交差点の前後を高架の本線（通過交通・信号なし）でまたぎ、
 //  元の地上部分は側道として残して交差道路と信号交差点でつなぐ。
 //  高架の取り付け部（地上→高架の分かれ目）は信号のない分流・合流部になる。
 // DOM 非依存。planOverpass で計画（プレビュー・費用）を作り、buildOverpass でグラフに反映する
 import { INFRA_EDGES } from '../config/constants.js';
 import { toXY, toLL } from '../geo.js';
-import { evaluateInfraEdge } from './cost.js';
+import { evaluateInfraEdge, resolveEdgeGrade } from './cost.js';
 import { junctionType } from './junctions.js';
 
 const MAX_HALF_KM = 0.3; // 交差点から高架の取り付け部までの最大距離
 const MIN_HALF_KM = 0.12;
 const STRUCTURE_PER_LANE = 2.5e8; // 交差道路をまたぐ橋桁・擁壁・側道の付け替え（1車線あたり）
 
+const RAIL_HALF_KM = 0.45; // 鉄道は勾配がゆるいので取り付けが長い
+const RAIL_MIN_HALF_KM = 0.2;
+const RAIL_STRUCTURE_PER_TRACK = 4e8;
+const surface = (e) => (e.grade || 'surface') === 'surface';
+const isSurfaceRoad = (e) => e.mode === 'road' && !INFRA_EDGES[e.kind]?.ramp && surface(e);
+// 踏切ができる鉄道（路面電車・モノレールは除く）
+const isCrossRail = (e) => e.mode === 'rail' && surface(e) && e.kind !== 'tram' && e.kind !== 'monorail';
 const isSurfaceLocal = (e) => !!INFRA_EDGES[e.kind]?.directAccess && (e.grade || 'surface') === 'surface';
 const sub = (a, b) => [a[0] - b[0], a[1] - b[1]];
 const dot = (a, b) => a[0] * b[0] + a[1] * b[1];
@@ -91,7 +101,7 @@ const isPlainIntersection = (graph, n) => n && junctionType(graph, n) === 'inter
  * @param {{ nodeId?: string, snapKm?: number, searchKm?: number }} opts nodeId を渡すとその交差点の主道路を高架にする
  */
 export function planOverpass(graph, ll, { nodeId = null, snapKm = 0.2, searchKm = 0.45 } = {}) {
-  let E, E2, node = null, X, crossEdge = null, seqA, seqB;
+  let E, E2, node = null, X, crossEdge = null, seqA, seqB, mode = 'junction';
   if (nodeId) {
     node = graph.getNode(nodeId);
     if (!isPlainIntersection(graph, node)) return { ok: false, reason: '一般道の交差点を選んでください' };
@@ -99,33 +109,55 @@ export function planOverpass(graph, ll, { nodeId = null, snapKm = 0.2, searchKm 
     if (!p) return { ok: false, reason: 'まっすぐ抜ける道路がない交差点は高架にできません' };
     E = p.a; E2 = p.b;
   } else {
-    const hit = graph.findNearestEdgePoint(ll, snapKm, isSurfaceLocal);
-    if (!hit) return { ok: false, reason: '高架にしたい一般道（地上の市道・国道）の上を選んでください' };
+    const hR = graph.findNearestEdgePoint(ll, snapKm, isSurfaceRoad);
+    const hT = graph.findNearestEdgePoint(ll, snapKm, isCrossRail);
+    const llXY = toXY(ll);
+    const hit = hR && hT ? (dist(hR.xy, llXY) <= dist(hT.xy, llXY) ? hR : hT) : (hR || hT);
+    if (!hit) return { ok: false, reason: '立体交差にしたい道路・鉄道（地上）の上を選んでください' };
     E = hit.edge;
+    const onRail = E.mode === 'rail';
     const P = hit.xy;
-    // 候補1：E の端の交差点
     let best = null;
-    for (const nid of [E.from, E.to]) {
-      const n = graph.getNode(nid);
-      if (!isPlainIntersection(graph, n)) continue;
-      const d = dist(n.xy, P);
-      if (d <= searchKm && (!best || d < best.d)) best = { d, node: n };
-    }
-    // 候補2：つながっていない平面の交差（道路どうしが線の途中で交わっている）
-    for (const o of graph.edges.values()) {
-      if (o.id === E.id || !isSurfaceLocal(o)) continue;
-      const [ax0, ay0, ax1, ay1] = E.bboxXY, [bx0, by0, bx1, by1] = o.bboxXY;
-      if (bx1 < ax0 || bx0 > ax1 || by1 < ay0 || by0 > ay1) continue;
-      for (let i = 0; i < E.xy.length - 1; i++) {
-        for (let j = 0; j < o.xy.length - 1; j++) {
-          const x = segIntersect(E.xy[i], E.xy[i + 1], o.xy[j], o.xy[j + 1]);
-          if (!x) continue;
-          const d = dist(x.pt, P);
-          if (d <= searchKm && (!best || d < best.d)) best = { d, X: x.pt, seg: i, cross: o };
+    // 線の途中で交わっている相手（道路どうし・踏切）
+    const scan = (filter, type) => {
+      for (const o of graph.edges.values()) {
+        if (o.id === E.id || !filter(o)) continue;
+        const [ax0, ay0, ax1, ay1] = E.bboxXY, [bx0, by0, bx1, by1] = o.bboxXY;
+        if (bx1 < ax0 || bx0 > ax1 || by1 < ay0 || by0 > ay1) continue;
+        for (let i = 0; i < E.xy.length - 1; i++) {
+          for (let j = 0; j < o.xy.length - 1; j++) {
+            const x = segIntersect(E.xy[i], E.xy[i + 1], o.xy[j], o.xy[j + 1]);
+            if (!x) continue;
+            const d = dist(x.pt, P);
+            if (d <= searchKm && (!best || d < best.d)) best = { d, X: x.pt, seg: i, cross: o, type };
+          }
         }
       }
+    };
+    if (onRail) {
+      scan(isSurfaceRoad, 'railup');
+    } else {
+      if (INFRA_EDGES[E.kind].directAccess) {
+        // 候補1：E の端の交差点
+        for (const nid of [E.from, E.to]) {
+          const n = graph.getNode(nid);
+          if (!isPlainIntersection(graph, n)) continue;
+          const d = dist(n.xy, P);
+          if (d <= searchKm && (!best || d < best.d)) best = { d, node: n, type: 'junction' };
+        }
+        // 候補2：つながっていない平面の交差（道路どうしが線の途中で交わっている）
+        scan(isSurfaceLocal, 'junction');
+      }
+      // 候補3：つながらない道路どうしの交差（高速・バイパス×一般道、高速どうし）→ 選んだ側を高架でまたがせる
+      const eDirect = !!INFRA_EDGES[E.kind].directAccess;
+      scan((o) => isSurfaceRoad(o) && !(eDirect && INFRA_EDGES[o.kind]?.directAccess), 'bridge');
+      // 候補4：踏切
+      scan(isCrossRail, 'bridge');
     }
-    if (!best) return { ok: false, reason: '近くに交差点がありません（交差する一般道の0.45km以内を選んでください）' };
+    if (!best) {
+      return { ok: false, reason: onRail ? '近くに踏切がありません（道路と交わる地点の0.45km以内を選んでください）' : '近くに交差する道路・鉄道がありません（交わる地点の0.45km以内を選んでください）' };
+    }
+    mode = best.type;
     if (best.node) {
       node = best.node;
       E2 = continuation(graph, node, E);
@@ -146,8 +178,14 @@ export function planOverpass(graph, ll, { nodeId = null, snapKm = 0.2, searchKm 
     seqA = outward(E, node.id);
     seqB = outward(E2, node.id);
   }
-  const half = Math.min(MAX_HALF_KM, lenOf(seqA) - 0.03, lenOf(seqB) - 0.03);
-  if (half < MIN_HALF_KM) return { ok: false, reason: '交差点のすぐ近くに別の交差点・道路の端があり、高架の取り付け部が置けません（前後に0.15km以上必要）', X: toLL(X) };
+  const isRail = mode === 'railup';
+  if (resolveEdgeGrade(INFRA_EDGES[E.kind], 'elevated') !== 'elevated') return { ok: false, reason: `${INFRA_EDGES[E.kind].name}は高架にできません`, X: toLL(X) };
+  const half = Math.min(isRail ? RAIL_HALF_KM : MAX_HALF_KM, lenOf(seqA) - 0.03, lenOf(seqB) - 0.03);
+  if (half < (isRail ? RAIL_MIN_HALF_KM : MIN_HALF_KM)) {
+    const what = mode === 'junction' ? '交差点' : '交差地点';
+    const tail = isRail ? '駅・分岐・線路の端があり、高架の取り付け部が置けません（前後に0.2km以上必要）' : '別の交差点・道路の端があり、高架の取り付け部が置けません（前後に0.15km以上必要）';
+    return { ok: false, reason: `${what}のすぐ近くに${tail}`, X: toLL(X) };
+  }
   const a = walk(seqA, half), b = walk(seqB, half);
   const xy = [...a.pts.reverse(), ...b.pts.slice(1)];
   const path = xy.map(toLL);
@@ -165,8 +203,8 @@ export function planOverpass(graph, ll, { nodeId = null, snapKm = 0.2, searchKm 
     ],
   };
   return {
-    ok: true, kind, tracks, spd, path, cost: ev.cost + STRUCTURE_PER_LANE * tracks, lengthKm: ev.lengthKm,
-    nodeId: node?.id || null, X: toLL(X), crossEdgeId: crossEdge?.id || null,
+    ok: true, mode, kind, tracks, spd, path, cost: ev.cost + (isRail ? RAIL_STRUCTURE_PER_TRACK : STRUCTURE_PER_LANE) * tracks, lengthKm: ev.lengthKm,
+    nodeId: node?.id || null, X: toLL(X), crossEdgeId: crossEdge?.id || null, crossKind: crossEdge?.kind || null,
     mainEdgeIds: [E.id, E2?.id].filter(Boolean), preview,
   };
 }
@@ -174,6 +212,7 @@ export function planOverpass(graph, ll, { nodeId = null, snapKm = 0.2, searchKm 
 /** 計画をグラフに反映する。返り値 { node, edge, ends } */
 export function buildOverpass(graph, plan) {
   if (!plan?.ok) return null;
+  if (plan.mode === 'bridge' || plan.mode === 'railup') return buildCrossingLift(graph, plan);
   let node = plan.nodeId ? graph.getNode(plan.nodeId) : null;
   if (!node) {
     // つながっていない交差：両方の道路を交差点で分割し、ひとつの交差点にまとめる
@@ -206,4 +245,22 @@ export function buildOverpass(graph, plan) {
     graph.setJunctionControl(n.id, 'merge');
   }
   return { node, edge: res.edge, ends };
+}
+
+// 踏切の解消：選んだ道路（または鉄道）の踏切の前後を切り出し、その区間だけ高架にする（側道はつくらない）
+function buildCrossingLift(graph, plan) {
+  const E = graph.edges.get(plan.mainEdgeIds[0]);
+  if (!E) return null;
+  const r1 = graph.splitEdgeAt(E.id, plan.path[0]);
+  if (!r1?.node) return null;
+  const pieces = new Set(r1.newEdges.map((e) => e.id));
+  const hitB = graph.findNearestEdgePoint(plan.path.at(-1), 0.03, (e) => pieces.has(e.id));
+  if (!hitB) return null;
+  const r2 = graph.splitEdgeAt(hitB.edge.id, hitB.ll);
+  if (!r2?.node) return null;
+  const mid = graph.edgesOf(r1.node.id).find((e) => (e.from === r2.node.id || e.to === r2.node.id) && e.kind === plan.kind);
+  if (!mid) return null;
+  const up = graph.upgradeEdge(mid.id, { grade: 'elevated' });
+  if (!up?.changed) return null;
+  return { node: null, edge: up.edge, ends: [r1.node, r2.node] };
 }
