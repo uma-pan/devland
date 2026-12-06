@@ -380,11 +380,48 @@ function formShapes(graph, node, formId, type) {
       break;
     }
     case 'turbine': {
-      // 中心のまわりを渦巻くランプ（4本）
-      const base = Math.atan2(mainA[1], mainA[0]);
-      for (let k = 0; k < 4; k++) {
-        const a0 = base + k * Math.PI / 2 + 0.25;
-        out.push(line('ramp', ring(c, 0.1 * sc, 22, a0, a0 + Math.PI * 1.15, 0.24 * sc)));
+      // 右折ランプ：手前で左へ分かれ、交差点の中心のまわりを時計回りに大きく回り込み（2本の本線を高架でまたぐ）、
+      // 右隣の方向の道路へ合流する。4本が同じ向きに渦を巻く。左折は四隅の短い直結ランプ
+      const ds = (arms.length >= 4 ? arms.map((a) => a.dir) : [mainA, branch, mainB, [-branch[0], -branch[1]]])
+        .map((d) => ({ d, a: Math.atan2(d[1], d[0]) }))
+        .sort((p, q) => p.a - q.a);
+      const D = 0.5 * sc, r = 0.15 * sc, r2 = 0.3 * sc, off = 0.025 * sc, sw = (35 * Math.PI) / 180, sw0 = (70 * Math.PI) / 180;
+      const at = (th, rr = r) => [c[0] + Math.cos(th) * rr, c[1] + Math.sin(th) * rr];
+      const cw = (th) => [Math.sin(th), -Math.cos(th)]; // 時計回りの接線
+      const rotCW = (d) => [d[1], -d[0]];
+      const rotCCW = (d) => [-d[1], d[0]];
+      const cubic = (p0, p1, p2, p3, steps = 10) => {
+        const o = [];
+        for (let i = 0; i <= steps; i++) {
+          const u = i / steps, v = 1 - u;
+          o.push([v * v * v * p0[0] + 3 * v * v * u * p1[0] + 3 * v * u * u * p2[0] + u * u * u * p3[0],
+            v * v * v * p0[1] + 3 * v * v * u * p1[1] + 3 * v * u * u * p2[1] + u * u * u * p3[1]]);
+        }
+        return o;
+      };
+      for (let k = 0; k < ds.length; k++) {
+        const I = ds[k], J = ds[(k + 1) % ds.length]; // J は反時計回りの隣（右折先）
+        const ui = I.d, uj = J.d;
+        // 本線から分かれる点（進入側＝時計回り側）と合流点（反時計回り側）
+        const p0 = add(add(c, ui, D), rotCW(ui), off);
+        const p3 = add(add(c, uj, D), rotCCW(uj), off);
+        const th0 = I.a - sw0;
+        let th1 = J.a + sw;
+        while (th1 >= th0) th1 -= Math.PI * 2;
+        // 内側から外側へ半径を広げる渦巻き（隣のランプと重ならない）
+        const a0 = at(th0, r), a1 = at(th1, r2);
+        const h = (D - r) * 0.6, h2 = (D - r2) * 0.8;
+        const lead = cubic(p0, add(p0, ui, -h * 0.9), add(a0, cw(th0), -h * 0.45), a0, 14);
+        const arc = [];
+        const steps = 32;
+        for (let i = 1; i < steps; i++) { const t = i / steps; arc.push(at(th0 + (th1 - th0) * t, r + (r2 - r) * t)); }
+        const tail = cubic(a1, add(a1, cw(th1), h2), add(p3, uj, -h2), p3);
+        out.push(line('deck', [...lead, ...arc, ...tail].map(toLL)));
+        // 左折（時計回りの隣へ）は四隅の短い直結ランプ
+        const P = ds[(k - 1 + ds.length) % ds.length].d;
+        const q0 = add(add(c, ui, D * 0.85), rotCW(ui), off * 2);
+        const q3 = add(add(c, P, D * 0.85), rotCCW(P), off * 2);
+        out.push(line('ramp', cubic(q0, add(q0, ui, -D * 0.35), add(q3, P, -D * 0.35), q3).map(toLL)));
       }
       break;
     }
