@@ -1178,7 +1178,6 @@ const chirper = createChirper({
   panelEl: $('chirpPanel'),
   getGame: () => game,
   startYear: START_YEAR,
-  onToast: (msg) => log(msg),
 });
 const lineEditor = createLineEditor({
   getGame: () => game,

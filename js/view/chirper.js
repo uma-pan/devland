@@ -7,11 +7,48 @@ function esc(s) {
   return String(s ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
 }
 
-export function createChirper({ buttonEl, panelEl, getGame, startYear, onToast = () => {} }) {
+export function createChirper({ buttonEl, panelEl, getGame, startYear }) {
   let items = [];
   let unread = 0;
   let open = false;
-  let lastToastMonth = -99;
+  // 💬 ボタンから出る吹き出し（最新のつぶやきを順番に数秒ずつ表示）
+  const bubble = document.createElement('div');
+  bubble.className = 'chirp-bubble';
+  bubble.hidden = true;
+  document.body.appendChild(bubble);
+  let queue = [];
+  let bubbleTimer = 0;
+
+  function placeBubble() {
+    if (!buttonEl) return;
+    const r = buttonEl.getBoundingClientRect();
+    const w = Math.min(320, window.innerWidth - 16);
+    const left = Math.max(8, Math.min(window.innerWidth - w - 8, r.left + r.width / 2 - 28));
+    bubble.style.width = `${w}px`;
+    bubble.style.left = `${left}px`;
+    bubble.style.top = `${r.bottom + 10}px`;
+    bubble.style.setProperty('--tail-x', `${Math.max(14, r.left + r.width / 2 - left - 7)}px`);
+  }
+
+  function showNext() {
+    bubbleTimer = 0;
+    if (open || !queue.length) { bubble.classList.remove('show'); setTimeout(() => { if (!bubble.classList.contains('show')) bubble.hidden = true; }, 250); return; }
+    const c = queue.shift();
+    bubble.innerHTML = `<span class="chirp-av">${c.avatar}</span><div><b>@${esc(c.handle)}</b><p>${esc(c.text)}</p></div>`;
+    placeBubble();
+    bubble.hidden = false;
+    requestAnimationFrame(() => bubble.classList.add('show'));
+    bubbleTimer = setTimeout(showNext, 5200);
+  }
+
+  function enqueue(list) {
+    queue.push(...list);
+    if (queue.length > 3) queue = queue.slice(-3);
+    if (!bubbleTimer) showNext();
+  }
+
+  bubble.addEventListener('click', () => { queue = []; setOpen(true); });
+  window.addEventListener('resize', () => { if (!bubble.hidden) placeBubble(); });
 
   function dateLabel(m) {
     return `${startYear + Math.floor(m / 12)}年${(m % 12) + 1}月`;
@@ -36,7 +73,12 @@ export function createChirper({ buttonEl, panelEl, getGame, startYear, onToast =
   function setOpen(next) {
     open = !!next;
     if (panelEl) panelEl.hidden = !open;
-    if (open) unread = 0;
+    if (open) {
+      unread = 0;
+      queue = [];
+      if (bubbleTimer) clearTimeout(bubbleTimer);
+      showNext();
+    }
     syncButton();
     render();
   }
@@ -46,17 +88,11 @@ export function createChirper({ buttonEl, panelEl, getGame, startYear, onToast =
 
   function add(list) {
     if (!list.length) return;
-    items = [...list.reverse(), ...items].slice(0, MAX_ITEMS);
+    items = [...[...list].reverse(), ...items].slice(0, MAX_ITEMS);
     if (!open) unread += list.length;
     syncButton();
     render();
-    // ログへの通知は控えめに（話題性の高いものか、半年に1回まで）
-    const top = list.find((c) => /^(ms:|new:|ach:)/.test(c.topic)) || list[0];
-    const hot = /^(ms:|new:|ach:)/.test(top.topic);
-    if (top && !open && (hot || top.month - lastToastMonth >= 6)) {
-      lastToastMonth = top.month;
-      onToast(`${top.avatar} @${top.handle}「${top.text}」`);
-    }
+    if (!open) enqueue(list);
   }
 
   function onMonth(events) {
@@ -72,12 +108,20 @@ export function createChirper({ buttonEl, panelEl, getGame, startYear, onToast =
     if (kind === 'line' && line) {
       if (!game._chirpState) game._chirpState = { cooldown: {}, seenLines: {} };
       game._chirpState.seenLines[line.id] = game.monthIndex || 0;
-      add([{ month: game.monthIndex || 0, topic: `new:${line.id}`, handle: '時刻表マニア', avatar: '📷', text: `【速報】${line.name}が${line.tph}本/時で運行開始！ラインカラーいいね`, likes: 12 + Math.round(Math.random() * 300) }]);
+      const r = (a) => a[Math.floor(Math.random() * a.length)];
+      const text = r([
+        `【速報】${line.name}が${line.tph}本/時で運行開始！`,
+        `${line.name}できたって！さっそく乗りに行く🚃`,
+        `${line.name}、${line.tph}本/時か…${line.tph >= 10 ? '多くて便利そう' : 'もうちょい増やしてほしい'}`,
+        `うちの最寄りに${line.name}が来る！通勤が楽になる`,
+      ]);
+      add([{ month: game.monthIndex || 0, topic: `new:${line.id}`, handle: r(['時刻表マニア', '駅前の撮り鉄', '線路沿いの会社員', '乗り鉄🚃', '北口の大学生']), avatar: r(['📷', '🚃', '🧑‍💼', '🧑‍🎓']), text, likes: 12 + Math.round(Math.random() * 300) }]);
     }
   }
 
   function reset() {
     items = [];
+    queue = [];
     unread = 0;
     syncButton();
     render();
