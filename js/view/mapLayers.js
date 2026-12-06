@@ -956,6 +956,20 @@ function ensureJunctionLayers(map) {
   map.addSource('junctions', { type: 'geojson', data: EMPTY });
   map.addSource('junction-shapes', { type: 'geojson', data: EMPTY });
   const before = map.getLayer('infra-nodes') ? 'infra-nodes' : undefined;
+  // 高架部（片側高架・ダイレクト型の内側ランプ）は白抜きの太線
+  map.addLayer({
+    id: 'junction-deck-casing',
+    type: 'line',
+    source: 'junction-shapes',
+    minzoom: 11,
+    filter: ['==', ['get', 's'], 'deck'],
+    layout: { 'line-cap': 'butt', 'line-join': 'round' },
+    paint: {
+      'line-color': '#475569',
+      'line-width': ['interpolate', ['linear'], ['zoom'], 11, 3, 15, 10],
+      'line-opacity': 0.9,
+    },
+  }, before);
   map.addLayer({
     id: 'junction-shapes',
     type: 'line',
@@ -963,8 +977,8 @@ function ensureJunctionLayers(map) {
     minzoom: 11,
     layout: { 'line-cap': 'round', 'line-join': 'round' },
     paint: {
-      'line-color': ['match', ['get', 's'], 'ring', '#64748b', 'loop', '#94a3b8', '#94a3b8'],
-      'line-width': ['interpolate', ['linear'], ['zoom'], 11, 1.5, 15, 5],
+      'line-color': ['match', ['get', 's'], 'ring', '#64748b', 'deck', '#f8fafc', 'ramp', '#a8a29e', 'loop', '#94a3b8', '#94a3b8'],
+      'line-width': ['interpolate', ['linear'], ['zoom'], 11, ['match', ['get', 's'], 'deck', 1.8, 1.5], 15, ['match', ['get', 's'], 'deck', 6.5, 5]],
       'line-opacity': 0.9,
     },
   }, before);
@@ -977,7 +991,7 @@ function ensureJunctionLayers(map) {
       'circle-radius': ['interpolate', ['linear'], ['zoom'],
         10, ['match', ['get', 'ctl'], 'signal', 1.5, 3],
         14, ['match', ['get', 'ctl'], 'signal', 4, 7]],
-      'circle-color': ['match', ['get', 'ctl'], 'roundabout', '#22c55e', 'interchange', '#f97316', 'jct', '#ea580c', '#475569'],
+      'circle-color': ['case', ['==', ['get', 'jt'], 'jct'], '#ea580c', ['match', ['get', 'ctl'], 'roundabout', '#22c55e', 'signal', '#475569', 'flyover', '#0ea5e9', 'diamond', '#0284c7', '#f97316']],
       'circle-stroke-color': '#ffffff',
       'circle-stroke-width': ['interpolate', ['linear'], ['zoom'], 10, 0.8, 14, 2],
       'circle-opacity': ['interpolate', ['linear'], ['zoom'], 10, 0.6, 12, 1],

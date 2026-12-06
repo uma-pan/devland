@@ -1,27 +1,93 @@
-// 道路の交差点・ジャンクションの種類と性能：信号交差点／ラウンドアバウト／立体交差、高速同士の JCT、IC。
-// 交差点を通過するときの遅れ（分）は交差点の交通量（混雑率）で増える。DOM 非依存
-import { INFRA_EDGES } from '../config/constants.js';
+// 道路の交差点・ジャンクションの形式と性能。
+//  - 一般道の交差点：信号／ラウンドアバウト／片側高架（オーバーパス）／ダイヤモンド型／トランペット型／クローバー型
+//  - 高速どうしの JCT：トランペット型・Y型（直結）（3方向）、クローバー型・タービン型・ダイレクト型（4方向）
+//  - IC：トランペット型（料金所）・ダイヤモンド型・スマートIC
+// 交差点に集まる道路を「主道路（まっすぐ抜ける軸）」「従道路（2本目の軸）」「分岐」に分け、
+// 形式ごとに「本線をそのまま抜ける遅れ」と「ランプ・平面部を通る遅れ」を区別して道路ごとの遅れを決める。DOM 非依存
+import { INFRA_EDGES, INFRA_NODES } from '../config/constants.js';
 import { toXY, toLL } from '../geo.js';
 
-// 一般道の交差点の制御方式
-export const JUNCTION_CONTROLS = {
+const T_INT = 'intersection';
+const T_JCT = 'jct';
+const T_IC = 'ic';
+
+// pick(v, type)：値が {intersection, jct, ic} 形式なら種別ごとの値、そうでなければそのまま
+const pick = (v, t) => (v && typeof v === 'object' && !Array.isArray(v) ? (v[t] ?? 0) : v);
+
+/**
+ * 形式の定義
+ *  types: 使える場所、legs: 3＝3方向のみ / 4＝4方向以上のみ / 0＝制限なし
+ *  atGrade: 平面交差（全方向が平面部を通る）
+ *  fullGrade: 2本目の軸も立体で抜ける（クローバー・タービン等）。false なら主道路だけ立体（片側高架・ダイヤモンド）
+ *  through: 本線をそのまま抜けるときの遅れ [基本, 混雑係数]、ramp: ランプ・平面部の遅れ [基本, 混雑係数]
+ *  capMult: 平面部・ランプの処理容量（交差点の基本容量 6万台/日 に対する倍率）
+ */
+export const JUNCTION_FORMS = {
   signal: {
-    id: 'signal', name: '信号交差点', icon: '🚦', cost: 0, upkeep: 0, capMult: 1.0,
-    base: 0.3, slope: 0.9,
+    id: 'signal', name: '信号交差点', icon: '🚦', types: [T_INT], legs: 0, atGrade: true,
+    ramp: [0.3, 0.9], through: [0, 0], capMult: 1.0, cost: 0, upkeep: 0,
     desc: '標準的な平面交差。交通量が増えると信号待ちが長くなります。',
   },
   roundabout: {
-    id: 'roundabout', name: 'ラウンドアバウト', icon: '⭕', cost: 3.0e8, upkeep: 2.0e6, capMult: 0.7,
-    base: 0.1, slope: 1.6,
+    id: 'roundabout', name: 'ラウンドアバウト', icon: '⭕', types: [T_INT], legs: 0, atGrade: true,
+    ramp: [0.1, 1.6], through: [0, 0], capMult: 0.7, cost: 3.0e8, upkeep: 2.0e6,
     desc: '信号なしで止まらず流れる環状交差点。交通量が少ないうちは最速ですが、多いと詰まりやすい。',
   },
-  interchange: {
-    id: 'interchange', name: '立体交差', icon: '🌀', cost: 5.0e9, upkeep: 5.0e7, capMult: 3.0,
-    base: 0.03, slope: 0.15,
-    desc: '幹線同士を上下に分けて交差させ、信号をなくします。高価ですが大交通量でもほぼ遅れません。',
+  flyover: {
+    id: 'flyover', name: '片側高架（オーバーパス）', icon: '🌉', types: [T_INT], legs: 0, fullGrade: false,
+    ramp: [0.3, 0.9], through: [0.02, 0], capMult: 1.0, cost: 1.5e9, upkeep: 1.2e7,
+    desc: '主道路だけを高架でまたがせ、交差道路と右左折は側道の信号交差点で処理。主道路の流れが一気に速くなります。',
+  },
+  diamond: {
+    id: 'diamond', name: 'ダイヤモンド型', icon: '🔷', types: [T_INT, T_IC], legs: 4, fullGrade: false,
+    ramp: { intersection: [0.2, 0.7], ic: [0.15, 1.2] }, through: [0.02, 0],
+    capMult: { intersection: 1.6, ic: 0.9 }, cost: { intersection: 3.0e9, ic: 3.0e8 }, upkeep: { intersection: 3.0e7, ic: 0 },
+    desc: '主道路を立体にし、ひし形のランプと両端2か所の信号で交差道路とつなぐ。料金所がなく少量なら速いが、多いと信号で詰まる。',
+  },
+  trumpet: {
+    id: 'trumpet', name: 'トランペット型', icon: '🎺', types: [T_INT, T_JCT, T_IC], legs: 3, fullGrade: true,
+    ramp: [0.35, 0.7], through: [0, 0],
+    capMult: { intersection: 2.0, jct: 1.0, ic: 1.0 }, cost: { intersection: 3.5e9, jct: 0, ic: 0 }, upkeep: { intersection: 3.0e7, jct: 0, ic: 0 },
+    desc: 'T字の分岐を1つのループと1本の直結ランプで立体化。信号はなくなるが、ループ部は速度が落ちます。',
+  },
+  y_direct: {
+    id: 'y_direct', name: 'Y型（直結）', icon: '🔱', types: [T_JCT], legs: 3, fullGrade: true,
+    ramp: [0.08, 0.2], through: [0, 0], capMult: 2.2, cost: 6.0e9, upkeep: 4.0e7,
+    desc: '分岐する全方向を高速のまま曲がれる直結ランプでつなぐ。ループがなく、乗り換え交通も速い。',
+  },
+  cloverleaf: {
+    id: 'cloverleaf', name: 'クローバー型', icon: '🍀', types: [T_INT, T_JCT], legs: 4, fullGrade: true,
+    ramp: [0.35, 0.7], through: [0.03, 0.35],
+    capMult: { intersection: 2.2, jct: 1.0 }, cost: { intersection: 4.5e9, jct: 0 }, upkeep: { intersection: 4.0e7, jct: 0 },
+    desc: '4つのループで全方向を立体化。安価な完全立体だが、ループの出入りが本線上で交錯（織り込み）し、混むと本線まで遅れます。',
+  },
+  turbine: {
+    id: 'turbine', name: 'タービン型', icon: '🌀', types: [T_JCT], legs: 4, fullGrade: true,
+    ramp: [0.12, 0.25], through: [0, 0], capMult: 2.5, cost: 9.0e9, upkeep: 6.0e7,
+    desc: '右折ランプを中心のまわりに渦巻き状に回して織り込みをなくす。ループより速く、大交通量に強い。',
+  },
+  stack: {
+    id: 'stack', name: 'ダイレクト型（多層）', icon: '🏗️', types: [T_JCT], legs: 4, fullGrade: true,
+    ramp: [0.05, 0.1], through: [0, 0], capMult: 3.5, cost: 1.6e10, upkeep: 1.0e8,
+    desc: '全方向を多層の高架ランプで直結する最上位の形式。非常に高価だが、乗り換え交通もほぼ減速しません。',
+  },
+  smart: {
+    id: 'smart', name: 'スマートIC', icon: '📶', types: [T_IC], legs: 0, fullGrade: true,
+    ramp: [0.15, 1.4], through: [0, 0], capMult: 0.4, cost: 0, upkeep: -2.0e7,
+    desc: 'ETC専用の簡易IC。料金所がなく維持費も安いが、ランプが狭く容量は小さい。交通量の少ないICに。',
   },
 };
-export const JUNCTION_CONTROL_IDS = Object.keys(JUNCTION_CONTROLS);
+// 旧セーブの「立体交差」はクローバー型として扱う
+const ALIASES = { interchange: 'cloverleaf' };
+export const JUNCTION_FORM_IDS = Object.keys(JUNCTION_FORMS);
+// 互換用の別名
+export const JUNCTION_CONTROLS = JUNCTION_FORMS;
+export const JUNCTION_CONTROL_IDS = JUNCTION_FORM_IDS;
+
+export const formCost = (form, type) => pick(form.cost, type) || 0;
+export const formUpkeep = (form, type) => pick(form.upkeep, type) || 0;
+export const formCapMult = (form, type) => pick(form.capMult, type) || 1;
+export const formRamp = (form, type) => pick(form.ramp, type);
 
 function roadEdges(graph, nodeId) {
   return graph.edgesOf(nodeId).filter((e) => INFRA_EDGES[e.kind]?.mode === 'road');
@@ -30,48 +96,315 @@ function roadEdges(graph, nodeId) {
 // ノードの道路上の役割：'intersection'（一般道が3方向以上）/ 'jct'（高速・バイパス同士の分岐）/ 'ic' / 'none'
 export function junctionType(graph, node) {
   if (!node) return 'none';
-  if (node.kind === 'ic') return 'ic';
+  if (node.kind === 'ic') return T_IC;
   if (node.kind !== 'junction') return 'none';
   const es = roadEdges(graph, node.id);
   if (es.length < 3) return 'none';
   const direct = es.some((e) => INFRA_EDGES[e.kind]?.directAccess);
-  return direct ? 'intersection' : 'jct';
+  return direct ? T_INT : T_JCT;
 }
 
-export function controlOf(node) {
-  return JUNCTION_CONTROLS[node?.control] ? node.control : 'signal';
-}
-
-// 交差点を1回通過するときの遅れ（分）
-export function junctionDelayMin(graph, node) {
-  const t = junctionType(graph, node);
-  const c = Math.min(2.5, Math.max(0, node?.congestion || 0));
-  if (t === 'intersection') {
-    const ctl = JUNCTION_CONTROLS[controlOf(node)];
-    return ctl.base + ctl.slope * c * c;
+// 交差点に集まる道路の方向（単位ベクトル）
+function armsOf(graph, node) {
+  const arms = [];
+  for (const e of roadEdges(graph, node.id)) {
+    const p = e.path || [];
+    if (p.length < 2) continue;
+    const atStart = e.from === node.id;
+    // ノードから 0.15km 程度離れた点の方向を使う（細かい折れを無視）
+    const seq = atStart ? p : [...p].reverse();
+    const o = node.xy;
+    let q = toXY(seq[1]);
+    for (let i = 1; i < seq.length; i++) {
+      q = toXY(seq[i]);
+      if (Math.hypot(q[0] - o[0], q[1] - o[1]) >= 0.15) break;
+    }
+    const dx = q[0] - o[0], dy = q[1] - o[1];
+    const L = Math.hypot(dx, dy) || 1;
+    arms.push({ edge: e, dir: [dx / L, dy / L], cap: e.capacity || INFRA_EDGES[e.kind]?.capacity || 1, direct: !!INFRA_EDGES[e.kind]?.directAccess });
   }
-  if (t === 'ic') return 0.3 + 0.6 * c * c; // ランプ・料金所
-  return 0; // JCT は本線どうしを直結（速度低下なし）
+  return arms;
 }
 
-// 一般道の交差点の交通量（流入する道路の断面交通量の合計の半分）と混雑率を更新
+// 一番まっすぐ・太く抜ける2本の組（主道路の軸）を選ぶ
+function bestPair(arms, idxs, prefer = null) {
+  let best = null;
+  for (let a = 0; a < idxs.length; a++) {
+    for (let b = a + 1; b < idxs.length; b++) {
+      const A = arms[idxs[a]], B = arms[idxs[b]];
+      const straight = Math.max(0, -(A.dir[0] * B.dir[0] + A.dir[1] * B.dir[1]));
+      let score = Math.min(A.cap, B.cap) * (0.4 + straight) * (A.edge.kind === B.edge.kind ? 1.25 : 1);
+      if (prefer && prefer(A) && prefer(B)) score *= 10;
+      if (!best || score > best.score) best = { score, i: idxs[a], j: idxs[b] };
+    }
+  }
+  return best;
+}
+
+// 各道路の役割（main：主道路の軸、second：2本目の軸、branch：分岐）
+const geoCache = new WeakMap();
+export function junctionGeometry(graph, node) {
+  let byGraph = geoCache.get(graph);
+  if (!byGraph || byGraph.ver !== graph._version) { byGraph = { ver: graph._version, map: new Map() }; geoCache.set(graph, byGraph); }
+  const hit = byGraph.map.get(node.id);
+  if (hit) return hit;
+  const arms = armsOf(graph, node);
+  const roles = new Map();
+  let main = null, second = null;
+  if (arms.length >= 2) {
+    const all = arms.map((_, i) => i);
+    // IC は高速・バイパス側を主道路にする
+    const p = bestPair(arms, all, node.kind === 'ic' ? (a) => !a.direct : null);
+    if (p) {
+      main = [p.i, p.j];
+      const rest = all.filter((i) => i !== p.i && i !== p.j);
+      if (rest.length >= 2) {
+        const q = bestPair(arms, rest);
+        if (q) second = [q.i, q.j];
+      }
+    }
+  }
+  arms.forEach((a, i) => roles.set(a.edge.id, main?.includes(i) ? 'main' : second?.includes(i) ? 'second' : 'branch'));
+  const out = { arms, roles, main, second, legs: arms.length };
+  byGraph.map.set(node.id, out);
+  return out;
+}
+
+function legsOk(form, legs) {
+  if (form.legs === 3) return legs <= 3;
+  if (form.legs === 4) return legs >= 4;
+  return true;
+}
+
+// その地点で選べる形式
+export function formsFor(graph, node) {
+  const t = junctionType(graph, node);
+  if (t !== T_INT && t !== T_JCT && t !== T_IC) return [];
+  const legs = t === T_IC ? 0 : junctionGeometry(graph, node).legs;
+  return JUNCTION_FORM_IDS.filter((id) => {
+    const f = JUNCTION_FORMS[id];
+    return f.types.includes(t) && (t === T_IC || legsOk(f, legs));
+  });
+}
+
+export function defaultForm(graph, node) {
+  const t = junctionType(graph, node);
+  if (t === T_IC) return 'trumpet';
+  if (t === T_JCT) return junctionGeometry(graph, node).legs >= 4 ? 'cloverleaf' : 'trumpet';
+  return 'signal';
+}
+
+// 現在の形式（無効な組み合わせ＝道路が増えて3方向→4方向になった等は既定の形式）
+export function formOf(graph, node) {
+  if (!node) return 'signal';
+  const id = ALIASES[node.control] || node.control;
+  if (id && JUNCTION_FORMS[id] && formsFor(graph, node).includes(id)) return id;
+  return defaultForm(graph, node);
+}
+
+// 互換：グラフなしで呼ばれた場合は保存値のみで判定
+export function controlOf(node, graph = null) {
+  if (graph) return formOf(graph, node);
+  const id = ALIASES[node?.control] || node?.control;
+  return JUNCTION_FORMS[id] ? id : 'signal';
+}
+
+// 道路ごとの「ランプ・平面部を通る割合」：平面交差は全車、立体なら主道路を抜ける車の一部（右左折）だけ
+function rampShare(form, role) {
+  if (form.atGrade) return 1;
+  if (role === 'main') return 0.25;
+  if (role === 'second') return form.fullGrade ? 0.25 : 1;
+  return 1;
+}
+
+const curve = ([b, s], c) => b + s * c * c;
+
+// 道路 edge からこの交差点に出入りするときの遅れ（分）
+export function junctionEdgeDelayMin(graph, node, edge) {
+  const t = junctionType(graph, node);
+  if (t === 'none') return 0;
+  const form = JUNCTION_FORMS[formOf(graph, node)];
+  const c = Math.min(2.5, Math.max(0, node.congestion || 0));
+  const role = edge ? (junctionGeometry(graph, node).roles.get(edge.id) || 'branch') : 'branch';
+  const share = rampShare(form, role);
+  const toll = t === T_IC && form.id === 'trumpet' ? 0.25 : 0; // 料金所
+  return curve(form.through, c) * (1 - share) + (curve(formRamp(form, t), c) + toll) * share;
+}
+
+// IC のランプ（一般道側）から出入りするときの遅れ
+export function rampDelayMin(graph, node) {
+  return junctionEdgeDelayMin(graph, node, null);
+}
+
+// 交差点を1回通過するときの平均的な遅れ（分）：交通量で重み付け
+export function junctionDelayMin(graph, node) {
+  if (junctionType(graph, node) === 'none') return 0;
+  const geo = junctionGeometry(graph, node);
+  let w = 0, s = 0;
+  for (const a of geo.arms) {
+    const f = Math.max(1, (a.edge.flowPassenger || 0) + (a.edge.flowFreight || 0));
+    w += f;
+    s += f * junctionEdgeDelayMin(graph, node, a.edge);
+  }
+  return w > 0 ? s / w : rampDelayMin(graph, node);
+}
+
+// 主道路をそのまま抜ける遅れと、平面部・ランプを通る遅れ（表示用）
+export function junctionDelayBreakdown(graph, node) {
+  const geo = junctionGeometry(graph, node);
+  const mainArm = geo.main ? geo.arms[geo.main[0]] : null;
+  return {
+    main: mainArm ? junctionEdgeDelayMin(graph, node, mainArm.edge) : null,
+    side: rampDelayMin(graph, node),
+    mainKind: mainArm ? mainArm.edge.kind : null,
+  };
+}
+
+const flowOf = (e) => (e.flowPassenger || 0) + (e.flowFreight || 0) * 1.5;
+
+// 交差点・JCT・IC の交通量（平面部・ランプを通る量）・処理容量・混雑率・維持費を更新
 export function updateJunctionLoads(graph) {
   for (const n of graph.nodes.values()) {
     const t = junctionType(graph, n);
-    if (t !== 'intersection' && t !== 'jct') continue;
-    let sum = 0;
-    for (const e of roadEdges(graph, n.id)) sum += (e.flowPassenger || 0) + (e.flowFreight || 0) * 1.5;
-    n.ridership = Math.round(sum / 2);
-    n.congestion = t === 'intersection' && n.capacity > 0 ? Math.min(3, n.ridership / n.capacity) : 0;
+    if (t === 'none') continue;
+    const form = JUNCTION_FORMS[formOf(graph, n)];
+    const def = INFRA_NODES[n.kind];
+    const geo = junctionGeometry(graph, n);
+    n.capacity = def.capacity * (n.level || 1) * formCapMult(form, t);
+    n.upkeep = Math.max(0, (n.fixed ? 0 : def.upkeep * (n.level || 1)) + formUpkeep(form, t));
+    let total = 0, load = 0;
+    for (const a of geo.arms) {
+      const f = flowOf(a.edge);
+      total += f;
+      load += f * rampShare(form, geo.roles.get(a.edge.id));
+    }
+    if (t === T_IC) {
+      // IC：一般道側（直結・ランプ）の乗り降り。本線の前後の交通量の差でも推定
+      let branch = 0;
+      const mains = [];
+      for (const a of geo.arms) (geo.roles.get(a.edge.id) === 'main' ? mains.push(flowOf(a.edge)) : (branch += flowOf(a.edge)));
+      const diff = mains.length === 2 ? Math.abs(mains[0] - mains[1]) : 0;
+      n.rampLoad = Math.round(Math.max(branch, diff));
+      // 周辺から直接 IC を使う交通（ridership）と一般道からの乗り降りは重なるので大きい方
+      n.congestion = n.capacity > 0 ? Math.min(3, Math.max(n.ridership || 0, n.rampLoad) / n.capacity) : 0;
+      continue;
+    }
+    n.ridership = Math.round(total / 2);
+    n.rampLoad = Math.round(load / 2);
+    n.congestion = n.capacity > 0 ? Math.min(3, n.rampLoad / n.capacity) : 0;
   }
 }
 
-// 地図表示用：ラウンドアバウトの環・立体交差のループ・JCT の印
-function ring(cxy, rKm, steps = 20) {
+// ---------------- 地図表示 ----------------
+const add = (a, b, k = 1) => [a[0] + b[0] * k, a[1] + b[1] * k];
+const perp = (d) => [-d[1], d[0]];
+const norm = (d) => { const L = Math.hypot(d[0], d[1]) || 1; return [d[0] / L, d[1] / L]; };
+
+function ring(cxy, rKm, steps = 20, a0 = 0, a1 = Math.PI * 2, r1 = rKm) {
   const out = [];
   for (let i = 0; i <= steps; i++) {
-    const a = (i / steps) * Math.PI * 2;
-    out.push(toLL([cxy[0] + Math.cos(a) * rKm, cxy[1] + Math.sin(a) * rKm]));
+    const u = i / steps;
+    const a = a0 + (a1 - a0) * u;
+    const r = rKm + (r1 - rKm) * u;
+    out.push(toLL([cxy[0] + Math.cos(a) * r, cxy[1] + Math.sin(a) * r]));
+  }
+  return out;
+}
+function bezier(p0, p1, p2, steps = 12) {
+  const out = [];
+  for (let i = 0; i <= steps; i++) {
+    const u = i / steps, v = 1 - u;
+    out.push(toLL([v * v * p0[0] + 2 * u * v * p1[0] + u * u * p2[0], v * v * p0[1] + 2 * u * v * p1[1] + u * u * p2[1]]));
+  }
+  return out;
+}
+const line = (s, coords) => ({ type: 'Feature', properties: { s }, geometry: { type: 'LineString', coordinates: coords } });
+
+// 形式ごとの模式的な形（ランプ・ループ・高架）
+function formShapes(graph, node, formId, type) {
+  const c = node.xy;
+  const geo = junctionGeometry(graph, node);
+  const arms = geo.arms;
+  const mainA = geo.main ? arms[geo.main[0]].dir : [1, 0];
+  const mainB = geo.main ? arms[geo.main[1]].dir : [-1, 0];
+  const others = arms.filter((a) => geo.roles.get(a.edge.id) !== 'main');
+  // 分岐の方向：一般道（IC）／残りの道路。なければ主道路に直角
+  let branch = others[0]?.dir || null;
+  if (!branch && type === T_IC) {
+    const r = rampLinks(graph).find((x) => x.from === node.id);
+    const to = r && graph.getNode(r.to);
+    if (to) branch = norm([to.xy[0] - c[0], to.xy[1] - c[1]]);
+  }
+  if (!branch) branch = perp(mainA);
+  const sc = type === T_JCT ? 1.3 : 1;
+  const out = [];
+  const deck = (d1, d2, k = 0.16 * sc) => out.push(line('deck', [toLL(add(c, d1, k)), toLL(add(c, d2, k))]));
+  switch (formId) {
+    case 'roundabout':
+      out.push(line('ring', ring(c, 0.06)));
+      break;
+    case 'flyover':
+      deck(mainA, mainB, 0.2);
+      break;
+    case 'diamond': {
+      deck(mainA, mainB, 0.22);
+      const side = others[0]?.dir || branch;
+      const sideB = others[1]?.dir || [-side[0], -side[1]];
+      // ひし形のランプ：主道路の前後の点と交差道路の左右の点を結ぶ
+      for (const m of [mainA, mainB]) {
+        for (const s of [side, sideB]) {
+          out.push(line('ramp', [toLL(add(c, m, 0.22 * sc)), toLL(add(c, s, 0.09 * sc))]));
+        }
+      }
+      break;
+    }
+    case 'trumpet': {
+      // 分岐とどちらかの主道路の間にループ、反対側に直結ランプ
+      const r = 0.075 * sc;
+      const lc = add(c, norm(add(branch, mainA)), r * 1.35);
+      out.push(line('loop', ring(lc, r, 18)));
+      out.push(line('ramp', bezier(add(c, branch, 0.26 * sc), add(c, norm(add(branch, mainB)), 0.1 * sc), add(c, mainB, 0.26 * sc))));
+      deck(mainA, mainB, 0.12 * sc);
+      break;
+    }
+    case 'y_direct':
+      for (const m of [mainA, mainB]) {
+        out.push(line('ramp', bezier(add(c, branch, 0.3 * sc), add(c, norm(add(branch, m)), 0.08 * sc), add(c, m, 0.3 * sc))));
+      }
+      break;
+    case 'cloverleaf': {
+      const r = (type === T_JCT ? 0.12 : 0.09);
+      for (const [sx, sy] of [[1, 1], [-1, 1], [-1, -1], [1, -1]]) {
+        out.push(line(type === T_JCT ? 'jct' : 'loop', ring([c[0] + sx * r * 1.05, c[1] + sy * r * 1.05], r, 16)));
+      }
+      break;
+    }
+    case 'turbine': {
+      // 中心のまわりを渦巻くランプ（4本）
+      const base = Math.atan2(mainA[1], mainA[0]);
+      for (let k = 0; k < 4; k++) {
+        const a0 = base + k * Math.PI / 2 + 0.25;
+        out.push(line('ramp', ring(c, 0.1 * sc, 22, a0, a0 + Math.PI * 1.15, 0.24 * sc)));
+      }
+      break;
+    }
+    case 'stack': {
+      // 隣り合う方向を結ぶ直結ランプ（外側）と、中心を横切る高架ランプ（内側）
+      const ds = arms.length >= 4 ? arms.map((a) => a.dir) : [mainA, branch, mainB, [-branch[0], -branch[1]]];
+      const ang = ds.map((d) => Math.atan2(d[1], d[0]));
+      const order = ds.map((_, i) => i).sort((i, j) => ang[i] - ang[j]);
+      for (let k = 0; k < order.length; k++) {
+        const d1 = ds[order[k]], d2 = ds[order[(k + 1) % order.length]];
+        out.push(line('ramp', bezier(add(c, d1, 0.28 * sc), add(c, norm(add(d1, d2)), 0.16 * sc), add(c, d2, 0.28 * sc))));
+        out.push(line('deck', bezier(add(add(c, d1, 0.24 * sc), perp(d1), 0.03), add(c, norm(add(d1, d2)), -0.03), add(add(c, d2, 0.24 * sc), perp(d2), -0.03), 10)));
+      }
+      break;
+    }
+    case 'smart':
+      out.push(line('ramp', [toLL(add(c, mainA, 0.1)), toLL(add(c, branch, 0.12)), toLL(add(c, mainB, 0.1))]));
+      break;
+    default:
+      break;
   }
   return out;
 }
@@ -81,19 +414,12 @@ export function junctionFeatures(graph) {
   const shapes = [];
   for (const n of graph.nodes.values()) {
     const t = junctionType(graph, n);
-    if (t !== 'intersection' && t !== 'jct') continue;
-    const ctl = t === 'intersection' ? controlOf(n) : 'jct';
-    points.push({ type: 'Feature', properties: { id: n.id, jt: t, ctl, name: n.name || '' }, geometry: { type: 'Point', coordinates: n.ll } });
-    const c = toXY(n.ll);
-    if (ctl === 'roundabout') {
-      shapes.push({ type: 'Feature', properties: { s: 'ring' }, geometry: { type: 'LineString', coordinates: ring(c, 0.06) } });
-    } else if (ctl === 'interchange' || ctl === 'jct') {
-      // クローバー型のループ（4象限）
-      const r = ctl === 'jct' ? 0.12 : 0.09;
-      for (const [sx, sy] of [[1, 1], [-1, 1], [-1, -1], [1, -1]]) {
-        shapes.push({ type: 'Feature', properties: { s: ctl === 'jct' ? 'jct' : 'loop' }, geometry: { type: 'LineString', coordinates: ring([c[0] + sx * r * 1.05, c[1] + sy * r * 1.05], r, 16) } });
-      }
+    if (t === 'none') continue;
+    const ctl = formOf(graph, n);
+    if (t !== T_IC) {
+      points.push({ type: 'Feature', properties: { id: n.id, jt: t, ctl, name: n.name || '' }, geometry: { type: 'Point', coordinates: n.ll } });
     }
+    for (const f of formShapes(graph, n, ctl, t)) shapes.push(f);
   }
   return {
     points: { type: 'FeatureCollection', features: points },

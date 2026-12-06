@@ -1,6 +1,6 @@
 // インフラグラフの BPR 混雑実効所要時間計算と、拠点 Node 単位のモード別 Dijkstra 最短経路探索
 import { INFRA_EDGES, INFRA_NODES } from '../config/constants.js';
-import { junctionDelayMin, rampLinks } from '../model/junctions.js';
+import { junctionEdgeDelayMin, rampDelayMin, rampLinks } from '../model/junctions.js';
 
 // 軽量バイナリ最小ヒープ（Dijkstra 用・並列配列でペア配列アロケーションを回避）
 class MinHeap {
@@ -89,10 +89,10 @@ export function buildAdjacency(graph, mode = 'multimodal') {
   /** @type {Map<string, Array<{ to: string, timeMin: number, edgeId: string|null, kind: string, transfer: boolean }>>} */
   const adj = new Map();
   for (const id of graph.nodes.keys()) adj.set(id, []);
-  const delayCache = new Map();
-  const jDelay = (id) => {
-    if (!delayCache.has(id)) delayCache.set(id, junctionDelayMin(graph, graph.getNode(id)));
-    return delayCache.get(id);
+  // 交差点の遅れは道路ごと（主道路は高架で素通り、従道路は平面部の信号…など形式で変わる）
+  const jDelay = (id, edge) => {
+    const n = graph.getNode(id);
+    return n && (n.kind === 'junction' || n.kind === 'ic') ? junctionEdgeDelayMin(graph, n, edge) : 0;
   };
 
   for (const edge of graph.edges.values()) {
@@ -106,7 +106,7 @@ export function buildAdjacency(graph, mode = 'multimodal') {
     // 鉄道：両端の駅での停車時間（停車する列車の割合で按分。快速が多い区間ほど速い）
     if (edge.mode === 'rail') t += 0.3 * (stopShare(graph.getNode(edge.from)) + stopShare(graph.getNode(edge.to)));
     // 道路：両端の交差点での遅れ（信号・ラウンドアバウト・立体交差、IC のランプ）
-    else if (edge.mode === 'road') t += 0.5 * (jDelay(edge.from) + jDelay(edge.to));
+    else if (edge.mode === 'road') t += 0.5 * (jDelay(edge.from, edge) + jDelay(edge.to, edge));
     adj.get(edge.from)?.push({ to: edge.to, timeMin: t, edgeId: edge.id, kind: edge.kind, transfer: false });
     adj.get(edge.to)?.push({ to: edge.from, timeMin: t, edgeId: edge.id, kind: edge.kind, transfer: false });
   }
@@ -114,8 +114,9 @@ export function buildAdjacency(graph, mode = 'multimodal') {
   // IC と近くの一般道を結ぶランプ
   if (mode !== 'rail') {
     for (const r of rampLinks(graph)) {
-      adj.get(r.from)?.push({ to: r.to, timeMin: r.timeMin, edgeId: null, kind: 'ramp', transfer: false });
-      adj.get(r.to)?.push({ to: r.from, timeMin: r.timeMin, edgeId: null, kind: 'ramp', transfer: false });
+      const tm = r.timeMin + 0.5 * rampDelayMin(graph, graph.getNode(r.from));
+      adj.get(r.from)?.push({ to: r.to, timeMin: tm, edgeId: null, kind: 'ramp', transfer: false });
+      adj.get(r.to)?.push({ to: r.from, timeMin: tm, edgeId: null, kind: 'ramp', transfer: false });
     }
   }
 

@@ -11,7 +11,7 @@ import { buildRefGraph, snapToRefGraph, traceRefPath } from '../model/refTrace.j
 import { REF_ROAD_LAYERS, REF_RAIL_LAYERS } from './mapLayers.js';
 import { stationSiteInfo, nearestStationFromNode, STATION_LEVELS } from '../sim/stationInfo.js';
 import { analyzeProfile, profileSVG } from '../model/profile.js';
-import { JUNCTION_CONTROLS, controlOf } from '../model/junctions.js';
+import { JUNCTION_FORMS, formOf, formsFor, formCost, junctionType } from '../model/junctions.js';
 
 const EMPTY = { type: 'FeatureCollection', features: [] };
 const fc = (features) => ({ type: 'FeatureCollection', features });
@@ -1153,16 +1153,17 @@ export function createToolController({
     const game = getGame();
     const g = game?.world?.graph;
     const n = g?.getNode(nodeId);
-    const next = JUNCTION_CONTROLS[control];
-    if (!n || n.kind !== 'junction' || !next || controlOf(n) === control) return { ok: false };
-    const cost = next.cost;
+    const next = JUNCTION_FORMS[control];
+    if (!n || !next || formOf(g, n) === control || !formsFor(g, n).includes(control)) return { ok: false };
+    const jt = junctionType(g, n);
+    const cost = formCost(next, jt);
     if (cost > game.money) {
       log(`資金が足りません（${next.name} ${formatYen(cost)}）`);
       return { ok: false };
     }
     const r = commitGraphAction((gr) => gr.setJunctionControl(nodeId, control), cost);
     if (!r) return { ok: false };
-    log(`${next.icon} 交差点を${next.name}にしました${cost ? `（${formatYen(cost)}）` : ''}`);
+    log(`${next.icon} ${jt === 'jct' ? 'JCT' : jt === 'ic' ? (n.name || 'IC') : '交差点'}を${next.name}にしました${cost ? `（${formatYen(cost)}）` : ''}`);
     onChanged({ graph: true, top: true, info: true });
     return { ok: true };
   }

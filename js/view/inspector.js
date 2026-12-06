@@ -10,46 +10,68 @@ import { isRevenueEdgeKind, findLineOfEdge } from '../sim/finance.js';
 import { maxTphForTracks } from '../config/transit.js';
 import { analyzeProfile, profileSVG } from '../model/profile.js';
 import { STATION_LEVELS } from '../sim/stationInfo.js';
-import { JUNCTION_CONTROLS, JUNCTION_CONTROL_IDS, junctionType, controlOf, junctionDelayMin, rampLinks } from '../model/junctions.js';
+import { JUNCTION_FORMS, junctionType, formOf, formsFor, formCost, formUpkeep, formCapMult, junctionDelayMin, junctionDelayBreakdown, rampLinks } from '../model/junctions.js';
 
-// 交差点・JCT の詳細と、制御方式（信号／ラウンドアバウト／立体交差）の変更
+// 交差点・JCT・IC の形式の選択ボタン
+function renderJunctionForms(g, n, formatYen) {
+  const t = junctionType(g, n);
+  const cur = formOf(g, n);
+  const ids = formsFor(g, n);
+  if (ids.length < 2) return '';
+  const base = INFRA_NODES[n.kind].capacity * (n.level || 1);
+  const btns = ids.map((id) => {
+    const f = JUNCTION_FORMS[id];
+    const on = id === cur;
+    const cap = Math.round((base * formCapMult(f, t)) / 1000) / 10;
+    const cost = formCost(f, t);
+    const up = formUpkeep(f, t);
+    return `<button type="button" class="st-lv jf-btn${on ? ' on' : ''}" data-junction-control="${id}" data-node-id="${esc(n.id)}"${on ? ' disabled' : ''}>
+      <b>${f.icon} ${f.name}</b><small>${f.atGrade ? '' : 'ランプ'}容量${cap}万台/日・${on ? '現在' : (cost ? formatYen(cost) : '無料')}${up > 0 ? `・維持${formatYen(up)}/年` : up < 0 ? `・維持費${formatYen(-up)}/年減` : ''}</small>
+      <small class="muted">${f.desc}</small></button>`;
+  }).join('');
+  const title = t === 'jct' ? '🛣️ JCTの形式を変更' : t === 'ic' ? '🔁 ICの形式を変更' : '🚦 交差点の形式を変更';
+  return `<div class="st-levels"><div class="upgrade-title"><span>${title}</span></div>${btns}</div>`;
+}
+
+// 主道路の素通り／平面部・ランプの遅れ（表示）
+function delayRows(g, n) {
+  const f = JUNCTION_FORMS[formOf(g, n)];
+  const d = junctionDelayBreakdown(g, n);
+  const avg = junctionDelayMin(g, n);
+  const cls = (x) => (x >= 1 ? 'minus' : '');
+  if (f.atGrade || d.main == null) return `<dt>通過の遅れ</dt><dd class="${cls(avg)}">平均 ${avg.toFixed(1)}分/台</dd>`;
+  const mk = d.mainKind ? (INFRA_EDGES[d.mainKind].short || INFRA_EDGES[d.mainKind].name) : '主道路';
+  return `<dt>${esc(mk)}（本線）</dt><dd class="${cls(d.main)}">${d.main.toFixed(2)}分/台</dd>
+    <dt>ランプ・${f.fullGrade ? '乗換' : '平面部'}</dt><dd class="${cls(d.side)}">${d.side.toFixed(1)}分/台</dd>`;
+}
+
+// 交差点・JCT の詳細と、形式（信号／ラウンドアバウト／片側高架／トランペット型／タービン型…）の変更
 function renderJunction(g, n, formatYen, formatPeople, backBtn) {
   const t = junctionType(g, n);
   const roads = g.edgesOf(n.id).filter((e) => INFRA_EDGES[e.kind]?.mode === 'road');
   const kinds = [...new Set(roads.map((e) => INFRA_EDGES[e.kind].short || INFRA_EDGES[e.kind].name))].join('・');
   const cong = Math.round((n.congestion || 0) * 100);
   const cars = (v) => `${formatPeople(v).replace(/人$/, '')}台`;
-  if (t === 'jct') {
-    const muni = resolveAdminAt(n.ll[0], n.ll[1])?.muni || '';
-    return `<h3>${esc(n.name || `${muni.replace(/(市|町|村|区)$/, '')}JCT`)}</h3><dl>
-      <dt>種別</dt><dd>高速・バイパスのJCT</dd>
-      <dt>接続</dt><dd>${roads.length}方向（${esc(kinds)}）</dd>
-      <dt>通過交通量</dt><dd>${cars(n.ridership || 0)}/日</dd>
-      <dt>通過の遅れ</dt><dd>なし</dd></dl>
-      <p class="muted small">高速道路・都市高速どうしは、つないだ地点が自動でJCTになり、本線どうしを立体的に直結します（信号・遅れなし）。一般道とは直接つながらないため、高速にICを置いて一般道をICにつなぐ（またはIC から0.8km以内の一般道と自動でランプ接続）と乗り降りできます。</p>${backBtn}`;
+  if (t !== 'intersection' && t !== 'jct') {
+    return `<h3>${esc(n.name || '道路の接続点')}</h3><p class="muted small">道路の折れ点・端点です（3方向以上の道路が集まると交差点・JCTになります）。</p>${backBtn}`;
   }
-  if (t !== 'intersection') {
-    return `<h3>${esc(n.name || '道路の接続点')}</h3><p class="muted small">道路の折れ点・端点です（3方向以上の一般道が集まると交差点になります）。</p>${backBtn}`;
-  }
-  const cur = controlOf(n);
-  const delay = junctionDelayMin(g, n);
-  const btns = JUNCTION_CONTROL_IDS.map((id) => {
-    const c = JUNCTION_CONTROLS[id];
-    const on = id === cur;
-    const cap = Math.round((60000 * c.capMult) / 10000);
-    return `<button type="button" class="st-lv${on ? ' on' : ''}" data-junction-control="${id}" data-node-id="${esc(n.id)}"${on ? ' disabled' : ''}>
-      <b>${c.icon} ${c.name}</b><small>容量${cap}万台/日・${on ? '現在' : (c.cost ? formatYen(c.cost) : '無料')}${c.upkeep ? `・維持${formatYen(c.upkeep)}/年` : ''}</small>
-      <small class="muted">${c.desc}</small></button>`;
-  }).join('');
-  return `<h3>${esc(n.name || JUNCTION_CONTROLS[cur].name)}</h3><dl>
-    <dt>種別</dt><dd>${JUNCTION_CONTROLS[cur].icon} ${JUNCTION_CONTROLS[cur].name}</dd>
+  const cur = formOf(g, n);
+  const f = JUNCTION_FORMS[cur];
+  const muni = resolveAdminAt(n.ll[0], n.ll[1])?.muni || '';
+  const title = n.name || (t === 'jct' ? `${muni.replace(/(市|町|村|区)$/, '')}JCT` : f.name);
+  const warn = cong >= 90
+    ? `<p class="warn-box">${t === 'jct' ? 'JCTのランプが渋滞しています。タービン型やダイレクト型にすると乗り換え交通が速くなります。' : f.atGrade ? '交差点が渋滞しています。主道路だけ高架にする片側高架や、完全立体のクローバー型で信号待ちを減らせます。' : '平面部・ランプが渋滞しています。より上位の形式を検討しましょう。'}</p>`
+    : '';
+  return `<h3>${esc(title)}</h3><dl>
+    <dt>種別</dt><dd>${t === 'jct' ? '高速・バイパスのJCT' : '一般道の交差点'}／${f.icon} ${f.name}</dd>
     <dt>接続</dt><dd>${roads.length}方向（${esc(kinds)}）</dd>
-    <dt>交通量</dt><dd>${cars(n.ridership || 0)}/日</dd>
-    <dt>処理容量</dt><dd>${cars(n.capacity || 0)}/日</dd>
+    <dt>通過交通量</dt><dd>${cars(n.ridership || 0)}/日</dd>
+    <dt>${f.atGrade ? '交差点' : 'ランプ・平面部'}の交通量</dt><dd>${cars(n.rampLoad || 0)}/日（容量 ${cars(n.capacity || 0)}）</dd>
     <dt>混雑率</dt><dd class="${cong >= 90 ? 'minus' : ''}">${cong}%</dd>
-    <dt>通過の遅れ</dt><dd class="${delay >= 1 ? 'minus' : ''}">平均 ${delay.toFixed(1)}分/台</dd></dl>
-    <div class="st-levels"><div class="upgrade-title"><span>🚦 交差点の形式を変更</span></div>${btns}</div>
-    ${cong >= 90 ? '<p class="warn-box">交差点が渋滞しています。立体交差にすると信号待ちがなくなります。</p>' : ''}${backBtn}`;
+    ${delayRows(g, n)}
+    ${n.upkeep ? `<dt>年間維持費</dt><dd>${formatYen(n.upkeep)}</dd>` : ''}</dl>
+    ${renderJunctionForms(g, n, formatYen)}${warn}
+    ${t === 'jct' ? '<p class="muted small">高速・都市高速どうしをつなぐと自動でJCTになります。一般道とは直接つながらないので、ICを置いて一般道をつなぐ（IC から0.8km以内の一般道とは自動でランプ接続）と乗り降りできます。</p>' : ''}${backBtn}`;
 }
 
 // 区間の縦断図（標高・最急勾配・橋梁/トンネル）
@@ -333,14 +355,15 @@ export function renderInspector({ el, game, selected, formatYen, formatPeople, o
     el.innerHTML = `${renderEditableHeader(n.name || def.name, 'node', n.id)}<dl>
       ${svc.rows}
       <dt>所在地</dt><dd>${esc(admin.fullLabel)}</dd>
-      <dt>種別</dt><dd>${n.fixed ? '初期ゲートウェイ' : esc(def.name)}</dd>
-      <dt>1日利用・取扱量</dt><dd>${formatPeople(n.ridership || 0)}/日</dd>
+      <dt>種別</dt><dd>${n.fixed ? '初期ゲートウェイ' : esc(def.name)}${n.kind === 'ic' ? `（${JUNCTION_FORMS[formOf(g, n)].name}）` : ''}</dd>
+      <dt>1日利用・取扱量</dt><dd>${formatPeople(n.ridership || 0)}/日${n.kind === 'ic' && n.rampLoad > (n.ridership || 0) * 1.05 ? `（ランプ ${formatPeople(n.rampLoad).replace(/人$/, '台')}）` : ''}</dd>
       <dt>処理容量</dt><dd>${formatPeople(n.capacity)}/日</dd>
       <dt>混雑率</dt><dd class="${congPct >= 90 ? 'minus' : ''}">${congPct}%</dd>
       <dt>接続路線</dt><dd>${deg} 本（乗換 ${transfers}）</dd>
       <dt>年間維持費</dt><dd>${formatYen(n.upkeep)}</dd>
       ${n.revenue ? `<dt>施設使用料収入</dt><dd class="plus">${formatYen(n.revenue)}/年</dd>` : ''}
-      </dl>${svc.warn}${renderStationLevels(n, formatYen)}${n.kind === 'ic' ? `<p class="muted small">${g.edgesOf(n.id).some((e) => INFRA_EDGES[e.kind]?.directAccess) ? '一般道が直結しています。' : rampLinks(g).some((r) => r.from === n.id) ? '近くの一般道とランプで接続しています。' : '<span class="minus">一般道とつながっていません。</span>道路ツールで一般道をこのICまで引くと高速に乗り降りできます。'}</p>` : ''}${congPct >= 95 ? '<p class="warn-box">拠点の処理容量に近づいています。周辺にバイパス路線や別拠点を分散配置すると混雑が緩和します。</p>' : ''}${n.description ? `<p class="muted small">${esc(n.description)}</p>` : ''}${backBtn}`;
+      ${n.kind === 'ic' ? delayRows(g, n) : ''}
+      </dl>${svc.warn}${renderStationLevels(n, formatYen)}${n.kind === 'ic' ? renderJunctionForms(g, n, formatYen) : ''}${n.kind === 'ic' ? `<p class="muted small">${g.edgesOf(n.id).some((e) => INFRA_EDGES[e.kind]?.directAccess) ? '一般道が直結しています。' : rampLinks(g).some((r) => r.from === n.id) ? '近くの一般道とランプで接続しています。' : '<span class="minus">一般道とつながっていません。</span>道路ツールで一般道をこのICまで引くと高速に乗り降りできます。'}</p>` : ''}${congPct >= 95 ? '<p class="warn-box">拠点の処理容量に近づいています。周辺にバイパス路線や別拠点を分散配置すると混雑が緩和します。</p>' : ''}${n.description ? `<p class="muted small">${esc(n.description)}</p>` : ''}${backBtn}`;
     return;
   }
 

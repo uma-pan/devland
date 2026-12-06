@@ -2,7 +2,7 @@
 import { toXY, toLL, distKm, pathLengthKm } from '../geo.js';
 import { INFRA_EDGES, INFRA_NODES, TRANSFER_RULES } from '../config/constants.js';
 import { evaluateInfraEdge, evaluateUpgradeCost } from './cost.js';
-import { JUNCTION_CONTROLS } from './junctions.js';
+import { JUNCTION_FORMS, junctionType, formsFor, formCost, formUpkeep, formCapMult } from './junctions.js';
 
 function segProject(p, a, b) {
   const dx = b[0] - a[0];
@@ -145,9 +145,10 @@ export class InfraGraph {
       xy: toXY(ll),
       name,
       level,
-      capacity: def.capacity * level * (JUNCTION_CONTROLS[control]?.capMult || 1),
-      cost: fixed ? 0 : def.cost + (JUNCTION_CONTROLS[control]?.cost || 0),
-      upkeep: fixed ? 0 : def.upkeep * level + (JUNCTION_CONTROLS[control]?.upkeep || 0),
+      // 交差点の形式による容量・維持費は道路がつながった後に updateJunctionLoads で反映
+      capacity: def.capacity * level,
+      cost: fixed ? 0 : def.cost,
+      upkeep: fixed ? 0 : def.upkeep * level,
       fixed: !!fixed,
       description,
       control: control || undefined,
@@ -655,15 +656,17 @@ export class InfraGraph {
     return n;
   }
 
-  // 交差点の制御方式（信号／ラウンドアバウト／立体交差）を変更
+  // 交差点・JCT・IC の形式（信号／ラウンドアバウト／片側高架／トランペット型／タービン型 など）を変更
   setJunctionControl(nodeId, control) {
     const n = this.nodes.get(nodeId);
-    const ctl = JUNCTION_CONTROLS[control];
-    if (!n || n.kind !== 'junction' || !ctl) return null;
-    n.control = control === 'signal' ? undefined : control;
-    n.capacity = INFRA_NODES.junction.capacity * ctl.capMult;
-    n.cost = ctl.cost;
-    n.upkeep = ctl.upkeep;
+    const form = JUNCTION_FORMS[control];
+    if (!n || !form || !formsFor(this, n).includes(control)) return null;
+    const t = junctionType(this, n);
+    const def = INFRA_NODES[n.kind];
+    n.control = control;
+    n.capacity = def.capacity * (n.level || 1) * formCapMult(form, t);
+    n.cost = (n.fixed ? 0 : def.cost) + formCost(form, t);
+    n.upkeep = Math.max(0, (n.fixed ? 0 : def.upkeep * (n.level || 1)) + formUpkeep(form, t));
     this._version++;
     return n;
   }
@@ -801,7 +804,7 @@ export class InfraGraph {
         level: n.level,
         fixed: n.fixed,
         description: n.description || undefined,
-        control: n.control && n.control !== 'signal' ? n.control : undefined,
+        control: n.control || undefined,
       })),
       edges: [...this.edges.values()].map((e) => {
         const def = INFRA_EDGES[e.kind];
@@ -846,6 +849,13 @@ export class InfraGraph {
         grade: e.grd ?? null,
         costOverride: e.cost,
       });
+    }
+    // 交差点の形式（道路がそろってから容量・維持費を反映）
+    for (const n of this.nodes.values()) {
+      if (n.control && JUNCTION_FORMS[n.control === 'interchange' ? 'cloverleaf' : n.control]) {
+        const c = n.control === 'interchange' ? 'cloverleaf' : n.control;
+        if (!this.setJunctionControl(n.id, c)) n.control = undefined;
+      }
     }
     this.recomputeRoadRailInteractions();
   }
