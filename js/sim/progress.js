@@ -31,6 +31,12 @@ export function computeSatisfaction(game) {
   const taxR = game.policy?.tax?.R ?? 10;
   fiscal = clamp(fiscal - (taxR - 10) * 0.03, 0, 1);
   parts.fiscal = fiscal;
+  // 都市政策による満足度の上乗せ
+  const pf = game.policy?.flags || {};
+  if (pf.pass) parts.commute = clamp(parts.commute + 0.04, 0, 1);
+  if (pf.parkride) parts.transit = clamp(parts.transit + 0.05, 0, 1);
+  if (pf.nocar) parts.traffic = clamp(parts.traffic + 0.06, 0, 1);
+  if (pf.green) parts.environment = clamp(parts.environment + 0.06, 0, 1);
 
   const overall = clamp(
     parts.commute * 0.28 +

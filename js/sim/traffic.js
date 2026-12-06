@@ -75,7 +75,11 @@ function buildModeAccessors(graph, accessNodes) {
   return { railGateway, roadGateway };
 }
 
-export function stepTraffic(world, network, accessInfo) {
+export function stepTraffic(world, network, accessInfo, { policy = null } = {}) {
+  const flags = policy?.flags || {};
+  const accessMult = flags.parkride ? 0.4 : 1;
+  const roadPenalty = flags.nocar ? 0.6 : 0;
+  const railBonus = flags.pass ? 0.3 : 0;
   const { graph, mesh } = world;
   const { accessNodes } = network;
   const { nodeStats } = accessInfo;
@@ -177,11 +181,11 @@ export function stepTraffic(world, network, accessInfo) {
           railPath = network.reconstructPath('rail', rgO.nodeId, rgD.nodeId);
           const originSt = graph.getNode(rgO.nodeId);
           const wait = stationWaitMin(originSt); // 運転間隔の半分を待つ
-          const tRail = tRailCore + rgO.extraMin + rgD.extraMin + wait;
+          const tRail = tRailCore + (rgO.extraMin + rgD.extraMin) * accessMult + wait;
           const transferPen = (railPath?.transfers || 0) * 0.35;
           // 運賃倍率が高いほど敬遠される（2倍で約7分相当の不効用）
           const farePen = Math.log(Math.max(0.3, originSt?.fareMult || 1)) * 1.0;
-          if (Number.isFinite(tRail)) utilities.rail = -0.092 * tRail - transferPen - farePen + 0.45;
+          if (Number.isFinite(tRail)) utilities.rail = -0.092 * tRail - transferPen - farePen + 0.45 + railBonus;
         }
       }
 
@@ -201,7 +205,7 @@ export function stepTraffic(world, network, accessInfo) {
       const tLocalFallback = straightKm <= 15 ? (straightKm / 24) * 60 + 6 : Infinity;
       const effectiveRoadTime = Math.min(tRoad, tLocalFallback);
       if (Number.isFinite(effectiveRoadTime)) {
-        utilities.road = -0.105 * effectiveRoadTime + 0.1;
+        utilities.road = -0.105 * effectiveRoadTime + 0.1 - roadPenalty;
       }
 
       const probs = softmax(utilities);

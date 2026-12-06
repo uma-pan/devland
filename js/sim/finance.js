@@ -125,7 +125,9 @@ export function lineTrainCost(line) {
   if (!line.valid) return 0;
   const spec = TRAIN_SPECS[line.trainKind] || TRAIN_SPECS.rail;
   const trainKmPerYear = line.tph * SERVICE_HOURS_PER_DAY * 2 * line.route.lengthKm * DAYS_PER_YEAR;
-  return Math.round(trainKmPerYear * spec.costPerTrainKm);
+  // 長編成ほど車両費は増えるが、運転士・保守の固定分があるため比例よりは緩やか
+  const consistMult = 0.35 + 0.65 * (line.consist || 1);
+  return Math.round(trainKmPerYear * spec.costPerTrainKm * consistMult);
 }
 
 function computeTransitLineFinance(graph, transit) {
@@ -165,6 +167,7 @@ function computeTransitLineFinance(graph, transit) {
       color: line.color,
       tph: line.tph,
       fare: line.fare,
+      consist: line.consist || 1,
       valid: line.valid,
       edgeIds: line.valid ? [...line.route.edgeIds] : [],
       stations: line.valid ? line.route.stations.length : 0,

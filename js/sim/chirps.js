@@ -230,6 +230,18 @@ export function generateChirps(game, events = [], { rnd = Math.random, state = n
   if (budget >= 125) add('budget_hi', 'elder', pick(['公共サービスが充実してて安心して暮らせる', '除雪車がすぐ来てくれる。税金の使い道として満足'], rnd), 1, 18);
   else if (budget <= 75) add('budget_lo', 'family', pick(['役所の窓口が減ってずっと待たされた…予算削りすぎでは', '図書館の開館時間が短くなった。悲しい', '除雪が全然来ない！予算どうなってるの'], rnd), 2, 12);
 
+  // 都市政策への反応
+  const pf = game.policy?.flags || {};
+  if (pf.pass) add('pol_pass', pick(['commuter', 'student'], rnd), pick(['通勤定期が安くなった！電車通勤に切り替えます', '定期割引ありがたい。浮いたお金でランチ豪華にする'], rnd), 1, 18);
+  if (pf.tod) add('pol_tod', pick(['biz', 'elder'], rnd), pick(['駅前にタワマンが建ち始めた。景色が変わっていく', '駅から徒歩1分のマンション、即完売らしい'], rnd), 1, 18);
+  if (pf.parkride) add('pol_pr', 'family', pick(['駅前の駐車場に停めて電車で都心へ。これ楽ちん', '駐輪場が広くなって駅まで自転車で行けるようになった'], rnd), 1, 18);
+  if (pf.nocar) add('pol_nocar', pick(['commuter', 'shop'], rnd), pick(['車通勤やめて電車にした。意外と快適', 'ノーマイカーって言われても、車じゃないと買い物できないよ…', 'お客さんの車が減って売上がちょっと落ちた'], rnd), 1, 14);
+  if (pf.green) add('pol_green', pick(['factory', 'family'], rnd), pick(['工場の周りに緑が増えて、昼休みの散歩が気持ちいい', '緑化のおかげで空気がきれいになった気がする'], rnd), 1, 18);
+  for (const l of lines) {
+    if ((l.consist || 1) <= 0.5 && l.maxCong > 1.0) add(`short:${l.lineId}`, 'commuter', `${l.name}、編成が短すぎてホームの端まで走らされる`, 2, 12);
+    if ((l.consist || 1) >= 2 && l.maxCong < 0.3 && l.riders > 0) add(`long:${l.lineId}`, 'fan', `${l.name}の長編成、昼間はガラガラで貸切状態`, 1, 18);
+  }
+
   // 需要・財政・満足度・成長
   const d = s.demand || {};
   if ((d.R ?? 0) > 0.6) add('demandR', 'family', pick(['家を探してるけど空きがない！住宅地をもっと増やして', '内見10件行って全部埋まってた', '家賃がどんどん上がってる…'], rnd), 1, 12);

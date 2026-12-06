@@ -157,6 +157,10 @@ export function stepLandUse(world, accessInfo, { freezeDev = false, satisfaction
     }
   }
   const budgetBoost = policy ? ((policy.budget ?? 100) - 100) / 100 : 0;
+  const flags = policy?.flags || {};
+  if (flags.green) demand.I = clamp(demand.I - 0.08, -1, 1);
+  if (flags.nocar) demand.C = clamp(demand.C - 0.03, -1, 1);
+  const pollMult = flags.green ? 0.6 : 1;
 
   const BASE_LAND_VALUE = 15000; // 円/m²
 
@@ -174,7 +178,9 @@ export function stepLandUse(world, accessInfo, { freezeDev = false, satisfaction
 
     // 特別建物・ランドマークの周辺効果（公園の公害緩和・病院の住宅成長・庁舎/タワーの地価向上）
     const bFx = world.buildings ? world.buildings.evaluateAt(cell.xy) : null;
-    const effPollution = clamp((ctx.pollution || 0) + (bFx ? bFx.pollutionDelta : 0), 0, 0.8);
+    const effPollution = clamp((ctx.pollution || 0) * pollMult + (bFx ? bFx.pollutionDelta : 0), 0, 0.8);
+    // 駅前高度利用：駅勢圏の住宅・商業・オフィスを高密度化
+    const todMult = flags.tod && cell.access.nearestRailNode && (zDef.group === 'R' || zDef.group === 'C' || zDef.group === 'O') ? 1.12 : 1;
 
     // 1. 地価計算（円/m²）
     const accMult = 1 + 14 * cell.access.job + 12 * cell.access.market + 4 * cell.access.freight;
@@ -185,7 +191,7 @@ export function stepLandUse(world, accessInfo, { freezeDev = false, satisfaction
     const isPollSensitive = zDef.group === 'R' || zDef.group === 'C' || zDef.group === 'O';
     const pen = clamp(0.22 * (cell.congestion || 0) + (isPollSensitive ? effPollution : 0), 0, 0.5);
 
-    const rawLV = BASE_LAND_VALUE * accMult * aggMult * terrainMult * railPrem * bldLvMult * (1 - pen);
+    const rawLV = BASE_LAND_VALUE * accMult * aggMult * terrainMult * railPrem * bldLvMult * (1 - pen) * (todMult > 1 ? 1.08 : 1);
     cell.landValue = clamp(Math.round(Number.isFinite(rawLV) ? rawLV : BASE_LAND_VALUE), 5000, 15000000);
 
     // 1.5 住民満足度（通勤・渋滞・環境・公共サービス・鉄道利便）
@@ -228,9 +234,9 @@ export function stepLandUse(world, accessInfo, { freezeDev = false, satisfaction
     }
 
     // 3. 人口・従業者・自動生活道路密度を更新
-    cell.pop = Math.round(zDef.maxPop * cell.dev);
-    cell.jobs.commercial = Math.round(zDef.maxJobs.commercial * cell.dev);
-    cell.jobs.office = Math.round(zDef.maxJobs.office * cell.dev);
+    cell.pop = Math.round(zDef.maxPop * cell.dev * todMult);
+    cell.jobs.commercial = Math.round(zDef.maxJobs.commercial * cell.dev * todMult);
+    cell.jobs.office = Math.round(zDef.maxJobs.office * cell.dev * todMult);
     cell.jobs.industry = Math.round(zDef.maxJobs.industry * cell.dev);
     cell.jobs.agriculture = Math.round(zDef.maxJobs.agriculture * cell.dev);
 

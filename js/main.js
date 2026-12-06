@@ -39,6 +39,8 @@ import { createLineEditor } from './view/lineEditor.js';
 import { createChirper } from './view/chirper.js';
 import { createTutorial } from './view/tutorial.js';
 import { createDemandLayer } from './view/demandLayer.js';
+import { createYearReport } from './view/yearReport.js';
+import { createFarePops } from './view/farePops.js';
 import { serveNewStation } from './model/lines.js';
 import { createTimelapseController } from './view/timelapse.js';
 import { createShareController } from './view/share.js';
@@ -1175,6 +1177,9 @@ $('moneyBox')?.addEventListener('click', () => govPanel.setOpen(true, 'finance')
 const ceremony = createCeremonyController({ rootEl: $('ceremonyRoot') });
 const vehicles = createVehicleLayer(map);
 const transitLayer = createTransitLayer(map);
+const yearReport = createYearReport({ rootEl: $('yearReport'), getGame: () => game, startYear: START_YEAR, formatYen: yen, formatPeople: people });
+const farePops = createFarePops({ map, maplibregl, getGame: () => game, isActive: () => speed > 0 && vehicles.isEnabled() });
+farePops.start();
 const demandLayer = createDemandLayer(map, { legendEl: $('demandLegend'), formatPeople: people });
 $('demandBtn')?.addEventListener('click', () => {
   demandLayer.setEnabled(!demandLayer.isEnabled(), game?.world);
@@ -1459,6 +1464,7 @@ let lastT = performance.now();
 
 function handleSimEvents(events) {
   chirper.onMonth(events);
+  yearReport.onMonth();
   if (demandLayer.isEnabled() && game && game.monthIndex % 2 === 0) demandLayer.refresh(game.world);
   let milestoneHit = false;
   for (const ev of events || []) {

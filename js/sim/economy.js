@@ -1,3 +1,4 @@
+import { POLICIES, policyCost } from '../config/policies.js';
 // Stage 5: 地域GDP・産業構造・昼夜間人口・財政収支・月次履歴の集計
 import { CELL_KM, TAZ_STRIDE } from '../config/constants.js';
 import { tazCoords } from '../model/grid.js';
@@ -170,8 +171,12 @@ export function stepEconomy(game, { demand, traffic = null, tazCtx = null } = {}
   s.debtService = Math.round(annualDebtService(game));
   s.debt = Math.round(totalDebt(game));
   s.serviceCost = Math.round((s.pop * SERVICE_COST_PER_POP + s.jobs * SERVICE_COST_PER_JOB) * budgetMult);
+  // 都市政策の年間費用
+  const flags = game.policy?.flags || {};
+  s.policyCost = 0;
+  for (const p of POLICIES) if (flags[p.id]) s.policyCost += policyCost(p, s.pop);
   s.taxBy = { R: Math.round(taxBy.R), C: Math.round(taxBy.C), O: Math.round(taxBy.O), I: Math.round(taxBy.I) };
-  s.operatingIncome = s.tax + s.transitRevenue - s.transitOpCost - s.upkeep - s.serviceCost;
+  s.operatingIncome = s.tax + s.transitRevenue - s.transitOpCost - s.upkeep - s.serviceCost - s.policyCost;
   s.netIncome = s.operatingIncome - s.debtService;
   game.lines = fin.lines;
 

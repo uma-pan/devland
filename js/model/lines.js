@@ -24,9 +24,9 @@ export class TransitLines {
     return LINE_COLORS.find((c) => !used.has(c)) || LINE_COLORS[this.lines.length % LINE_COLORS.length];
   }
 
-  add({ name = '', color = null, stops = [], tph = DEFAULT_TPH, fare = 1.0 } = {}) {
+  add({ name = '', color = null, stops = [], tph = DEFAULT_TPH, fare = 1.0, consist = 1 } = {}) {
     const id = `L${this.nextNum++}`;
-    const line = { id, name: name || `${id.slice(1)}号線`, color: color || this.nextColor(), stops: [...stops], tph, fare };
+    const line = { id, name: name || `${id.slice(1)}号線`, color: color || this.nextColor(), stops: [...stops], tph, fare, consist };
     this.lines.push(line);
     this.version++;
     return line;
@@ -35,7 +35,7 @@ export class TransitLines {
   update(id, patch) {
     const l = this.get(id);
     if (!l) return null;
-    for (const k of ['name', 'color', 'stops', 'tph', 'fare']) {
+    for (const k of ['name', 'color', 'stops', 'tph', 'fare', 'consist']) {
       if (patch[k] !== undefined) l[k] = k === 'stops' ? [...patch[k]] : patch[k];
     }
     this.version++;
@@ -53,7 +53,7 @@ export class TransitLines {
   serialize() {
     return {
       nextNum: this.nextNum,
-      lines: this.lines.map(({ id, name, color, stops, tph, fare }) => ({ id, name, color, stops: [...stops], tph, fare })),
+      lines: this.lines.map(({ id, name, color, stops, tph, fare, consist }) => ({ id, name, color, stops: [...stops], tph, fare, consist })),
     };
   }
 
@@ -69,6 +69,7 @@ export class TransitLines {
         stops: l.stops.filter((s) => typeof s === 'string'),
         tph: Number(l.tph) > 0 ? Number(l.tph) : DEFAULT_TPH,
         fare: Number(l.fare) > 0 ? Number(l.fare) : 1.0,
+        consist: Number(l.consist) > 0 ? Number(l.consist) : 1,
       });
     }
     this.version++;
@@ -148,13 +149,14 @@ export function lineTrainKind(graph, route) {
   return best;
 }
 
-export function serviceCapacityFor(kind, tph) {
+export function serviceCapacityFor(kind, tph, consist = 1) {
   const spec = TRAIN_SPECS[kind] || TRAIN_SPECS.rail;
-  return Math.round(tph * spec.capacity * SERVICE_HOURS_PER_DAY * 2 * PEAK_FACTOR);
+  return Math.round(tph * spec.capacity * consist * SERVICE_HOURS_PER_DAY * 2 * PEAK_FACTOR);
 }
 
 // 全系統の経路を求め、鉄道エッジ・駅ノードに運転本数・輸送力・運賃倍率を書き込む
-export function applyTransitService(world) {
+// fareScale: 政策（通勤定期割引）などによる実質運賃の倍率
+export function applyTransitService(world, { fareScale = 1 } = {}) {
   const { graph } = world;
   const transit = world.transit;
   for (const e of graph.edges.values()) {
@@ -184,8 +186,8 @@ export function applyTransitService(world) {
       const e = graph.getEdge(id);
       if (!e) continue;
       e.serviceTph += line.tph;
-      e.serviceCapacity += serviceCapacityFor(e.kind, line.tph);
-      e._fareW += line.fare * line.tph;
+      e.serviceCapacity += serviceCapacityFor(e.kind, line.tph, line.consist || 1);
+      e._fareW += line.fare * fareScale * line.tph;
       if (!e.lineIds.includes(line.id)) e.lineIds.push(line.id);
       if (e.serviceTph > maxTphForTracks(e.tracks || 2)) overTph = true;
     }
@@ -194,7 +196,7 @@ export function applyTransitService(world) {
       const n = graph.getNode(nid);
       if (!n) continue;
       n.serviceTph += line.tph;
-      n._fareW += line.fare * line.tph;
+      n._fareW += line.fare * fareScale * line.tph;
       if (!n.lineIds.includes(line.id)) n.lineIds.push(line.id);
     }
   }

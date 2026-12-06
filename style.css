@@ -958,3 +958,39 @@ body.dock-drawer-compact #loading { bottom: 132px; }
 .demand-legend[hidden] { display: none; }
 .demand-legend i { display: inline-block; width: 14px; height: 4px; border-radius: 2px; margin-right: 6px; vertical-align: middle; }
 .demand-legend small { color: var(--sub); }
+.policy-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(180px, 1fr)); gap: 8px; }
+.policy-card { text-align: left; border: 1.5px solid var(--line); border-radius: 10px; background: #fff; padding: 9px 10px; display: flex; flex-direction: column; gap: 3px; }
+.policy-card:hover { border-color: var(--ink); }
+.policy-card.on { border-color: #16a34a; background: #f0fdf4; }
+.policy-card .pc-ico { font-size: 20px; }
+.policy-card small { color: var(--sub); font-size: 11px; line-height: 1.4; }
+.policy-card em { font-style: normal; font-size: 11px; color: #0f766e; font-weight: 600; }
+.policy-card .pc-cost { font-size: 11px; color: var(--sub); }
+.policy-card.on .pc-cost b { color: #16a34a; }
+/* ---------- 年度末レポート ---------- */
+.year-report { position: fixed; right: 12px; top: 50%; transform: translate(16px, -50%); opacity: 0; transition: opacity .25s, transform .25s; z-index: 57; width: 340px; }
+.year-report.show { opacity: 1; transform: translate(0, -50%); }
+.year-report[hidden] { display: none; }
+.yr-card { background: var(--panel); border: 1px solid var(--line); border-radius: 14px; box-shadow: 0 14px 34px rgba(35,32,46,.22); padding: 12px 14px; }
+.yr-head { display: flex; align-items: center; gap: 10px; }
+.yr-head > div:first-child { flex: 1; display: flex; flex-direction: column; }
+.yr-head small { color: var(--sub); font-size: 11px; }
+.yr-head b { font-size: 17px; }
+.yr-grade { display: flex; flex-direction: column; align-items: center; border-radius: 10px; padding: 2px 10px; color: #fff; }
+.yr-grade span { font-size: 24px; font-weight: 900; line-height: 1.1; }
+.yr-grade small { color: rgba(255,255,255,.9) !important; font-size: 10px; }
+.g-S { background: linear-gradient(135deg, #f59e0b, #ec4899); } .g-A { background: #16a34a; } .g-B { background: #0ea5e9; } .g-C { background: #a3a3a3; } .g-D { background: #ef4444; }
+.yr-x { border: 0; background: none; color: var(--sub); align-self: flex-start; }
+.yr-kpis { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; margin: 10px 0 8px; }
+.yr-kpis > div { background: var(--bg); border-radius: 8px; padding: 6px 8px; display: flex; flex-direction: column; }
+.yr-kpis span { font-size: 10px; color: var(--sub); }
+.yr-kpis b { font-size: 14px; }
+.yr-kpis small { font-size: 10px; color: var(--sub); }
+.yr-kpis small.plus { color: #16a34a; } .yr-kpis small.minus { color: #dc2626; }
+.yr-line { font-size: 12px; margin-bottom: 6px; }
+.yr-line i { display: inline-block; width: 10px; height: 10px; border-radius: 3px; margin: 0 4px; vertical-align: -1px; }
+.yr-hints small { color: var(--sub); font-size: 11px; }
+.yr-hints p { margin: 3px 0; font-size: 12px; line-height: 1.5; }
+.fare-pop { pointer-events: none; font-weight: 800; font-size: 12px; color: #b45309; text-shadow: 0 0 3px #fff, 0 0 3px #fff, 0 0 6px #fff; animation: farePop 1.7s ease-out forwards; white-space: nowrap; }
+.fare-pop.big { font-size: 14px; color: #d97706; }
+@keyframes farePop { 0% { opacity: 0; transform: translateY(6px) scale(.8); } 15% { opacity: 1; transform: translateY(0) scale(1.08); } 70% { opacity: 1; } 100% { opacity: 0; transform: translateY(-26px) scale(1); } }

@@ -7,6 +7,7 @@ import { MeshGrid } from './grid.js';
 import { InfraGraph } from './graph.js';
 import { StreetNetwork } from './streets.js';
 import { BuildingRegistry } from './buildings.js';
+import { POLICY_IDS } from '../config/policies.js';
 import { TransitLines, autoGenerateLines } from './lines.js';
 
 export const SAVE_VERSION = 3;
@@ -61,7 +62,7 @@ export function createWorld(region = getRegion(DEFAULT_REGION_ID)) {
 
 // CS2 風の税率（%・標準10%）と行政サービス予算（%・標準100%）
 export function createDefaultPolicy() {
-  return { tax: { R: 10, C: 10, O: 10, I: 10 }, budget: 100 };
+  return { tax: { R: 10, C: 10, O: 10, I: 10 }, budget: 100, flags: {} };
 }
 
 export function sanitizePolicy(p) {
@@ -70,6 +71,7 @@ export function sanitizePolicy(p) {
   const clampN = (v, a, b, def) => (Number.isFinite(Number(v)) ? Math.max(a, Math.min(b, Number(v))) : def);
   for (const k of ['R', 'C', 'O', 'I']) d.tax[k] = clampN(p.tax?.[k], 0, 30, 10);
   d.budget = clampN(p.budget, 50, 150, 100);
+  for (const id of POLICY_IDS) if (p.flags?.[id]) d.flags[id] = true;
   return d;
 }
 

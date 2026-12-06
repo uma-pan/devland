@@ -146,6 +146,39 @@ export const ACHIEVEMENTS = [
     },
   },
   {
+    id: 'lines_5', icon: '🗺️', title: '路線網の誕生', reward: 1e10,
+    desc: '運行中の系統を5本にする',
+    check: ({ game }) => (game.world.transit?.all() || []).filter((l) => l.valid).length >= 5,
+  },
+  {
+    id: 'all_served', hold: 3, icon: '🚉', title: 'すべての駅に列車を', reward: 8e9,
+    desc: '駅が5つ以上あり、すべての駅に系統の列車が停まる状態を保つ',
+    check: ({ game }) => {
+      let n = 0;
+      for (const nd of game.world.graph.nodes.values()) {
+        if (nd.kind !== 'station' && nd.kind !== 'shinkansen_station') continue;
+        n++;
+        if (!(nd.serviceTph > 0)) return false;
+      }
+      return n >= 5;
+    },
+  },
+  {
+    id: 'busy_line', hold: 3, icon: '🚆', title: '大動脈', reward: 2e10,
+    desc: '1日10万人が利用する系統を生み出す',
+    check: ({ lines }) => lines.some((l) => l.lineId && l.riders >= 100000),
+  },
+  {
+    id: 'frequent_profit', hold: 6, icon: '⏱️', title: '待たずに乗れる', reward: 1.5e10,
+    desc: '毎時20本以上の高頻度運転で黒字の系統をつくる',
+    check: ({ lines }) => lines.some((l) => l.lineId && l.tph >= 20 && l.profit > 0),
+  },
+  {
+    id: 'policy_maker', hold: 6, icon: '📜', title: '政策通', reward: 5e9,
+    desc: '人口5万人以上で、都市政策を3つ以上同時に実施する',
+    check: ({ game, stats }) => stats.pop >= 50000 && Object.values(game.policy?.flags || {}).filter(Boolean).length >= 3,
+  },
+  {
     id: 'debt_free', hold: 12, icon: '🧾', title: '無借金経営', reward: 1e10,
     desc: '人口20万人以上で地方債残高ゼロ・黒字財政を達成',
     check: ({ game, stats }) => stats.pop >= 200000 && !(game.bonds || []).length && (stats.netIncome || 0) > 0,

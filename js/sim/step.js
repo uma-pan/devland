@@ -13,7 +13,8 @@ export function stepSimulation(game) {
   const { world } = game;
 
   // Stage 0: 運行系統の経路・本数・輸送力を線路網へ反映
-  if (world.transit) applyTransitService(world);
+  const fareScale = game.policy?.flags?.pass ? 0.8 : 1;
+  if (world.transit) applyTransitService(world, { fareScale });
 
   // Stage 1: Node単位の最短所要時間行列（BPR混雑込み）
   const network = computeNetworkState(world.graph);
@@ -28,7 +29,7 @@ export function stepSimulation(game) {
   const { demand, tazCtx } = stepLandUse(world, accessInfo, { satisfaction: game.satisfaction?.overall, policy: game.policy });
 
   // Stage 4: Node単位OD推計・多項ロジット分担・交通配分・混雑率還元
-  const traffic = stepTraffic(world, network, accessInfo);
+  const traffic = stepTraffic(world, network, accessInfo, { policy: game.policy });
 
   // Stage 5: 財政収支・統計集計
   stepEconomy(game, { demand, traffic, tazCtx });
@@ -58,7 +59,7 @@ export function recomputeDerivedState(game) {
     game.world.streets.applyStreetReachToMesh(game.world.mesh, game.world.graph);
   }
 
-  if (game.world.transit) applyTransitService(game.world);
+  if (game.world.transit) applyTransitService(game.world, { fareScale: game.policy?.flags?.pass ? 0.8 : 1 });
   const network = computeNetworkState(game.world.graph);
   // 1パス目で保存済み dev から pop / jobs を復元し、2パス目でそれを踏まえたアクセシビリティ・地価・交通を算出
   let accessInfo = computeAccessibility(game.world, network);
@@ -66,7 +67,7 @@ export function recomputeDerivedState(game) {
   stepLandUse(game.world, accessInfo, { freezeDev: true, satisfaction: sat, policy: game.policy });
   accessInfo = computeAccessibility(game.world, network);
   const { demand, tazCtx } = stepLandUse(game.world, accessInfo, { freezeDev: true, satisfaction: sat, policy: game.policy });
-  const traffic = stepTraffic(game.world, network, accessInfo);
+  const traffic = stepTraffic(game.world, network, accessInfo, { policy: game.policy });
   const stats = stepEconomy(game, { demand, traffic, tazCtx });
   computeSatisfaction(game);
 

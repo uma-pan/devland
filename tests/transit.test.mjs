@@ -199,3 +199,32 @@ test('demand map: desire lines are marked served only when both ends reach a ser
   assert.ok(res.pairs.some((p) => p.status === 'partial'), 'east office has no station');
   assert.ok(g);
 });
+
+test('consist scales capacity and cost; policies have effects and costs', async () => {
+  const { buildYearReport } = await import('../js/sim/yearReport.js');
+  const { game, g, s, n } = railTown();
+  const line = game.world.transit.add({ stops: [s.id, n.id], tph: 6, consist: 1 });
+  applyTransitService(game.world);
+  const cost1 = lineTrainCost(line);
+  const cap1 = [...g.edges.values()].find((e) => e.mode === 'rail').serviceCapacity;
+  game.world.transit.update(line.id, { consist: 2 });
+  applyTransitService(game.world);
+  assert.equal([...g.edges.values()].find((e) => e.mode === 'rail').serviceCapacity, cap1 * 2);
+  const cost2 = lineTrainCost(line);
+  assert.ok(cost2 > cost1 && cost2 < cost1 * 2, `${cost1} → ${cost2}`);
+  // 通勤定期割引で実質運賃が下がる
+  applyTransitService(game.world, { fareScale: 0.8 });
+  assert.ok(Math.abs(g.getNode(s.id).fareMult - 0.8) < 1e-9);
+  // 政策費用と保存
+  for (const [gx, gy] of game.world.mesh.gridCoordsInRadius(off(0.5, 0.6), 1.0)) game.world.mesh.setZone(gx, gy, 'R_HIGH');
+  for (const [gx, gy] of game.world.mesh.gridCoordsInRadius(off(0.5, 12.4), 0.9)) game.world.mesh.setZone(gx, gy, 'O_HIGH');
+  for (let i = 0; i < 13; i++) stepSimulation(game);
+  game.policy = { tax: { R: 10, C: 10, O: 10, I: 10 }, budget: 100, flags: { tod: true, parkride: true } };
+  recomputeDerivedState(game);
+  assert.ok(game.stats.policyCost > 0);
+  const restored = deserializeGame(JSON.parse(JSON.stringify(serializeGame(game))), { sampleTerrain: false });
+  assert.deepEqual(restored.policy.flags, { tod: true, parkride: true });
+  assert.equal(restored.world.transit.all()[0].consist, 2);
+  const rep = buildYearReport(game);
+  assert.ok(rep && rep.grade && rep.hints.length >= 1);
+});

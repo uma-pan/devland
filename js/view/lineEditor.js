@@ -2,6 +2,7 @@
 import { computeLineRoute, lineTrainKind, railRoute, serviceCapacityFor } from '../model/lines.js';
 import { lineTrainCost } from '../sim/finance.js';
 import { TPH_OPTIONS, FARE_OPTIONS, LINE_COLORS, DEFAULT_TPH, TRAIN_SPECS } from '../config/transit.js';
+import { CONSIST_OPTIONS } from '../config/policies.js';
 
 function esc(s) {
   return String(s ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
@@ -14,7 +15,7 @@ export function createLineEditor({ getGame, transitLayer, log, formatYen, format
   const graph = () => getGame()?.world?.graph;
 
   function fresh() {
-    return { editId: null, name: '', color: transit()?.nextColor() || LINE_COLORS[0], stops: [], tph: DEFAULT_TPH, fare: 1.0 };
+    return { editId: null, name: '', color: transit()?.nextColor() || LINE_COLORS[0], stops: [], tph: DEFAULT_TPH, fare: 1.0, consist: 1 };
   }
   function ensure() {
     if (!draft) draft = fresh();
@@ -52,10 +53,10 @@ export function createLineEditor({ getGame, transitLayer, log, formatYen, format
     const route = computeLineRoute(g, { stops: draft.stops });
     if (!route.valid) return { route };
     const trainKind = lineTrainKind(g, route);
-    const cost = lineTrainCost({ valid: true, trainKind, tph: draft.tph, route });
+    const cost = lineTrainCost({ valid: true, trainKind, tph: draft.tph, route, consist: draft.consist || 1 });
     const roundTrip = route.timeMin * 2 + 10;
     const trains = Math.max(1, Math.ceil((roundTrip * draft.tph) / 60));
-    return { route, trainKind, cost, trains, capacity: serviceCapacityFor(trainKind, draft.tph) };
+    return { route, trainKind, cost, trains, capacity: serviceCapacityFor(trainKind, draft.tph, draft.consist || 1) };
   }
 
   function commit() {
@@ -64,7 +65,7 @@ export function createLineEditor({ getGame, transitLayer, log, formatYen, format
     if (draft.stops.length < 2) { log('停車駅を2つ以上選んでください'); return; }
     const p = preview();
     if (!p?.route?.valid) { log('停車駅の間で線路がつながっていません'); return; }
-    const spec = { name: draft.name.trim(), color: draft.color, stops: draft.stops, tph: draft.tph, fare: draft.fare };
+    const spec = { name: draft.name.trim(), color: draft.color, stops: draft.stops, tph: draft.tph, fare: draft.fare, consist: draft.consist || 1 };
     let line;
     if (draft.editId && t.get(draft.editId)) {
       if (!spec.name) delete spec.name;
@@ -87,7 +88,7 @@ export function createLineEditor({ getGame, transitLayer, log, formatYen, format
   function edit(id) {
     const l = transit()?.get(id);
     if (!l) return;
-    draft = { editId: l.id, name: l.name, color: l.color, stops: [...l.stops], tph: l.tph, fare: l.fare };
+    draft = { editId: l.id, name: l.name, color: l.color, stops: [...l.stops], tph: l.tph, fare: l.fare, consist: l.consist || 1 };
     redraw();
   }
 
@@ -117,6 +118,7 @@ export function createLineEditor({ getGame, transitLayer, log, formatYen, format
     if (act === 'color') d.color = b.dataset.v;
     else if (act === 'tph') d.tph = Number(b.dataset.v);
     else if (act === 'fare') d.fare = Number(b.dataset.v);
+    else if (act === 'consist') d.consist = Number(b.dataset.v);
     else if (act === 'undo') d.stops.pop();
     else if (act === 'reverse') d.stops.reverse();
     else if (act === 'clear') draft = null;
@@ -158,18 +160,20 @@ export function createLineEditor({ getGame, transitLayer, log, formatYen, format
     if (p?.route?.valid) {
       const spec = TRAIN_SPECS[p.trainKind] || TRAIN_SPECS.rail;
       info = `<div class="ln-info">${p.route.lengthKm.toFixed(1)}km・所要${Math.round(p.route.timeMin)}分・${p.route.stations.length}駅停車・待ち平均${(30 / d.tph).toFixed(1)}分<br>
-        車両 ${p.trains}編成（定員${spec.capacity}人）・輸送力 ${formatPeople(p.capacity)}/日・車両運行費 <b>${formatYen(p.cost)}/年</b></div>`;
+        車両 ${p.trains}編成（定員${Math.round(spec.capacity * (d.consist || 1))}人）・輸送力 ${formatPeople(p.capacity)}/日・車両運行費 <b>${formatYen(p.cost)}/年</b></div>`;
     } else if (p?.route) {
       info = '<div class="ln-info neg">停車駅の間で線路がつながっていません</div>';
     }
     const colors = LINE_COLORS.map((c) => `<button type="button" class="ln-color${c === d.color ? ' on' : ''}" data-line-act="color" data-v="${c}" style="background:${c}" title="${c}"></button>`).join('');
     const tphBtns = TPH_OPTIONS.map((v) => `<button type="button" data-line-act="tph" data-v="${v}" class="${v === d.tph ? 'on' : ''}">${v}</button>`).join('');
+    const consistBtns = CONSIST_OPTIONS.map((o) => `<button type="button" data-line-act="consist" data-v="${o.v}" class="${o.v === (d.consist || 1) ? 'on' : ''}" title="定員×${o.v}・車両費×${(0.35 + 0.65 * o.v).toFixed(2)}">${o.label}</button>`).join('');
     const fareBtns = FARE_OPTIONS.map((v) => `<button type="button" data-line-act="fare" data-v="${v}" class="${v === d.fare ? 'on' : ''}">×${v}</button>`).join('');
     const editor = `<div class="ln-editor">
       <div class="ln-row"><input data-line-input="1" class="ln-name" maxlength="24" placeholder="系統名（空欄で自動）" value="${esc(d.name)}"><div class="ln-colors">${colors}</div></div>
       <div class="ln-stops">${stopChips}</div>
       <div class="ln-row"><span class="dd-lbl">本数/時</span><div class="seg">${tphBtns}</div></div>
       <div class="ln-row"><span class="dd-lbl">運賃</span><div class="seg">${fareBtns}</div></div>
+      <div class="ln-row"><span class="dd-lbl">編成</span><div class="seg">${consistBtns}</div></div>
       ${info}
       <div class="ln-row ln-actions">
         <button type="button" class="mini-btn" data-line-act="undo"${d.stops.length ? '' : ' disabled'}>↶ 1駅戻す</button>

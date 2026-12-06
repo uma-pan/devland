@@ -5,6 +5,7 @@ import { creditInfo, quoteBondRate, issueBond, repayBond, difficultyOf, annualDe
 import { currentMilestone, nextMilestone } from '../sim/progress.js';
 import { resolveAdminAt } from '../config/places.js';
 import { TPH_OPTIONS, FARE_OPTIONS } from '../config/transit.js';
+import { POLICIES, policyCost, CONSIST_OPTIONS, consistLabel } from '../config/policies.js';
 import { autoGenerateLines } from '../model/lines.js';
 import { sanitizePolicy } from '../model/world.js';
 
@@ -104,6 +105,18 @@ export function createGovPanelController({ containerEl, toggleBtnEl, getGame, fo
       render();
       return;
     }
+    const pol = e.target.closest('[data-toggle-policy]');
+    if (pol) {
+      const p = sanitizePolicy(game.policy);
+      const id = pol.dataset.togglePolicy;
+      if (p.flags[id]) delete p.flags[id]; else p.flags[id] = true;
+      game.policy = sanitizePolicy(p);
+      const def = POLICIES.find((x) => x.id === id);
+      log(`${def.icon} 政策「${def.name}」を${game.policy.flags[id] ? '実施' : '廃止'}しました`);
+      onPolicyChanged();
+      render();
+      return;
+    }
     if (e.target.closest('[data-reset-policy]')) {
       game.policy = sanitizePolicy(null);
       onPolicyChanged();
@@ -198,6 +211,26 @@ export function createGovPanelController({ containerEl, toggleBtnEl, getGame, fo
       </section>`;
   }
 
+  function renderPolicyCards(game) {
+    const flags = sanitizePolicy(game.policy).flags;
+    const pop = game.stats?.pop || 0;
+    return `<section class="dash-box">
+      <h3>📜 都市政策</h3>
+      <p class="muted small">クリックで実施／廃止。実施中は毎年の費用がかかります（費用は人口に応じて変わります）。</p>
+      <div class="policy-grid">${POLICIES.map((p) => {
+        const on = !!flags[p.id];
+        const cost = policyCost(p, pop);
+        return `<button type="button" class="policy-card${on ? ' on' : ''}" data-toggle-policy="${p.id}">
+          <span class="pc-ico">${p.icon}</span>
+          <b>${esc(p.name)}</b>
+          <small>${esc(p.desc)}</small>
+          <em>${esc(p.effect)}</em>
+          <span class="pc-cost">${cost > 0 ? `年 ${formatYen(cost)}` : '費用なし'}・${on ? '<b>実施中</b>' : '未実施'}</span>
+        </button>`;
+      }).join('')}</div>
+    </section>`;
+  }
+
   function renderFinance(game) {
     const s = game.stats;
     const credit = creditInfo(game);
@@ -212,6 +245,7 @@ export function createGovPanelController({ containerEl, toggleBtnEl, getGame, fo
       ['支出', null],
       ['行政サービス費（教育・福祉・消防など）', -s.serviceCost],
       ['インフラ・特別建物 維持費', -s.upkeep],
+      ['都市政策の実施費', -(s.policyCost || 0)],
       ['鉄道・有料道路 運行費', -s.transitOpCost],
       ['地方債 元利償還', -ds],
     ];
@@ -259,7 +293,8 @@ export function createGovPanelController({ containerEl, toggleBtnEl, getGame, fo
         <div class="bond-row">${bondBtns}</div>
         ${bondList}
       </section>
-      ${renderPolicy(game)}`;
+      ${renderPolicy(game)}
+      ${renderPolicyCards(game)}`;
   }
 
   function renderTransitLines(game) {
@@ -277,7 +312,7 @@ export function createGovPanelController({ containerEl, toggleBtnEl, getGame, fo
     return `${head}
       <p class="muted small" style="margin:0 0 8px">系統の営業損益 合計 <b class="${total < 0 ? 'minus' : 'plus'}">${total >= 0 ? '+' : ''}${formatYen(total)}</b>／年（運賃 − 駅・車両運行費 − 線路維持費の按分）</p>
       <div class="admin-table-wrap"><table class="admin-table line-table">
-        <thead><tr><th>系統</th><th>延長・駅</th><th>本数</th><th>運賃</th><th>利用者</th><th>混雑</th><th>営業損益</th><th></th></tr></thead>
+        <thead><tr><th>系統</th><th>延長・駅</th><th>本数</th><th>運賃</th><th>編成</th><th>利用者</th><th>混雑</th><th>営業損益</th><th></th></tr></thead>
         <tbody>${sorted.map((l) => {
           const w = Math.round((Math.abs(l.profit) / maxAbs) * 100);
           const warn = !l.valid ? '<span class="warn-badge" title="停車駅の間の線路が途切れています">⚠不通</span>'
@@ -288,6 +323,7 @@ export function createGovPanelController({ containerEl, toggleBtnEl, getGame, fo
             <td>${l.lengthKm.toFixed(1)}km・${l.stations}駅</td>
             <td>${sel(l, 'tph', TPH_OPTIONS, (v) => `${v}本/時`)}</td>
             <td>${sel(l, 'fare', FARE_OPTIONS, (v) => `×${v}`)}</td>
+            <td>${sel(l, 'consist', CONSIST_OPTIONS.map((o) => o.v), consistLabel)}</td>
             <td>${formatPeople(l.riders)}/日</td>
             <td>${pct(l.maxCong)}</td>
             <td class="pl-cell"><i class="${l.profit < 0 ? 'neg' : 'pos'}" style="width:${w}%"></i><span class="${l.profit < 0 ? 'minus' : 'plus'}">${l.profit >= 0 ? '+' : ''}${formatYen(l.profit)}</span></td>
