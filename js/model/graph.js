@@ -95,11 +95,11 @@ export function defaultNodeKindForEdge(edgeKind) {
   return INFRA_EDGES[edgeKind]?.mode === 'rail' ? 'rail_junction' : 'junction';
 }
 
-// 角度を (-90, 90] 度に正規化（滑走路は180°回すと同じ向き）
+// 角度を (-180, 180] 度に正規化（ターミナルの側も区別するので 360° で扱う）
 export function normAngle(a) {
   let v = Number(a) || 0;
-  v = ((v % 180) + 180) % 180;
-  if (v > 90) v -= 180;
+  v = ((v % 360) + 360) % 360;
+  if (v > 180) v -= 360;
   return Math.round(v * 10) / 10;
 }
 

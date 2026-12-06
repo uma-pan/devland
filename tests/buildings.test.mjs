@@ -244,8 +244,9 @@ test('airport footprint and models follow the node angle; angle survives save', 
   back.deserialize(JSON.parse(JSON.stringify(g.serialize())));
   assert.equal([...back.nodes.values()][0].angle, 90);
   assert.ok(buildHubBuildingsGeoJSON(back).features.length > 5);
-  assert.equal(normAngle(195), 15);
-  assert.equal(normAngle(-100), 80);
+  assert.equal(normAngle(195), -165);
+  assert.equal(normAngle(370), 10);
+  assert.equal(normAngle(-100), -100);
 });
 
 test('special buildings snap to the nearest road facing it, and unconnected ones get half effect', async () => {

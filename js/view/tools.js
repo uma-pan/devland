@@ -1000,6 +1000,52 @@ export function createToolController({
   }
 
   // ---------- 港湾・空港 配置 ----------
+  // ---------- 右ドラッグで配置物を回転（Cities: Skylines 風）----------
+  // 空港・特別建物の配置中は、右ボタンを押しながら左右に動かすと向きが変わる（カメラは回らない）
+  let rotDrag = null; // { x, start, anchor }
+  let rotHold = null; // ドラッグ後、カーソルを大きく動かすまで位置を固定 { anchor, x, y }
+  let lastBuildingHover = null;
+  const ROT_DEG_PER_PX = 0.6;
+  const rotatable = () => (tool === 'hub' && opt.hub === 'airport') || tool === 'building';
+  function rotEvent(e) {
+    if (rotDrag) return rotDrag.anchor;
+    if (rotHold) {
+      const oe = e.originalEvent;
+      if (oe && oe.type === 'mousemove' && Math.hypot(oe.clientX - rotHold.x, oe.clientY - rotHold.y) > 14) rotHold = null;
+      else return rotHold.anchor;
+    }
+    return e;
+  }
+  const snapAnchor = (e) => ({ lngLat: e.lngLat, point: e.point, originalEvent: { altKey: !!e.originalEvent?.altKey, type: 'anchor' } });
+  function startRotateDrag(clientX) {
+    const last = tool === 'hub' ? lastHubHover : lastBuildingHover;
+    if (!last) return false;
+    // 建物は今見えている向き（道路スナップ中なら道路沿いの向き）から回し始める
+    let start = hubAngle;
+    if (tool === 'building') {
+      const p = buildingPlacement(last.lngLat, last.originalEvent?.altKey);
+      buildingAngle = p.angle;
+      start = p.angle;
+      last.lngLat = { lng: p.ll[0], lat: p.ll[1] };
+    }
+    rotDrag = { x: clientX, start, anchor: snapAnchor(last) };
+    rotHold = null;
+    map.dragRotate.disable();
+    return true;
+  }
+  function updateRotateDrag(clientX, shift) {
+    let a = rotDrag.start - (clientX - rotDrag.x) * ROT_DEG_PER_PX;
+    a = shift ? Math.round(a / 15) * 15 : Math.round(a);
+    if (tool === 'hub') { hubAngle = normAngle(a); hubHover(rotDrag.anchor); }
+    else { buildingAngle = normAngle(a); buildingHover(rotDrag.anchor); }
+  }
+  function endRotateDrag(clientX, clientY) {
+    if (!rotDrag) return;
+    rotHold = { anchor: rotDrag.anchor, x: clientX, y: clientY };
+    rotDrag = null;
+    map.dragRotate.enable();
+  }
+
   // ---------- 空港の向き（配置中は R で回転、建設後はインスペクタから） ----------
   let hubAngle = 0;
   let lastHubHover = null;
@@ -1012,6 +1058,7 @@ export function createToolController({
     return `${pad(Math.min(a, b))}/${pad(Math.max(a, b))}`;
   }
   function hubHover(e) {
+    e = rotEvent(e);
     lastHubHover = e;
     const tip = tipEl();
     if (opt.hub !== 'airport') { setBrushData(null); if (tip) tip.hidden = true; return; }
@@ -1019,7 +1066,7 @@ export function createToolController({
     const parts = hubFootprintPreview('airport', ll, hubAngle);
     setBrushData(fc(parts.map((p) => ({ type: 'Feature', properties: { part: p.part }, geometry: { type: 'Polygon', coordinates: [p.ring] } }))));
     if (tip) {
-      tip.innerHTML = `✈️ <b>空港</b>・滑走路 <b>${runwayLabel(hubAngle)}</b>（${hubAngle}°）<br><small><b>R</b> で15°回転・<b>Shift+R</b> で逆回転・<b>Alt+R</b> で5°刻み</small>`;
+      tip.innerHTML = `✈️ <b>空港</b>・滑走路 <b>${runwayLabel(hubAngle)}</b>（${hubAngle}°）<br><small><b>右ドラッグ</b>で回転（Shiftで15°刻み）・<b>R</b> で15°回転</small>`;
       placeTip(tip, e.point);
     }
   }
@@ -1103,13 +1150,18 @@ export function createToolController({
 
   // CS2 風：特別建物は近くの一般道・街路に正面を向けて吸着する（Alt を押している間は自由配置）
   let buildingFree = false;
+  let buildingAngle = 0;
   function buildingPlacement(lngLat, altKey = false) {
     const game = getGame();
     const ll = [lngLat.lng, lngLat.lat];
-    const snap = altKey ? null : snapBuildingToRoad(game.world, ll, opt.building);
-    return snap ? { ...snap, snapped: true } : { ll, angle: 0, snapped: false };
+    // 右ドラッグで向きを決めている間・決めた直後は道路スナップせず、その向きで置く
+    const free = altKey || !!rotDrag || !!rotHold;
+    const snap = free ? null : snapBuildingToRoad(game.world, ll, opt.building);
+    return snap ? { ...snap, snapped: true } : { ll, angle: buildingAngle, snapped: false };
   }
   function buildingHover(e) {
+    e = rotEvent(e);
+    lastBuildingHover = e;
     const game = getGame();
     const def = SPECIAL_BUILDINGS[opt.building];
     if (!def) { setBrushData(null); return; }
@@ -1122,8 +1174,10 @@ export function createToolController({
     if (tip) {
       const overlap = game.world.buildings?.hasOverlap(p.ll, opt.building);
       tip.innerHTML = p.snapped
-        ? `🔗 <b>${esc(p.road.name)}</b>に面して建てます（道路に接続）${overlap ? '<br><span class="neg">⚠ 近くに別の特別建物があります</span>' : ''}<br><small>道路沿いに自動で向きを合わせます・Alt で自由配置</small>`
-        : `<span class="neg">⚠ 近くに道路がありません</span>：道路に面していない建物は効果・来訪者が<b>半減</b>します<br><small>一般道の近くにカーソルを寄せると吸着します</small>`;
+        ? `🔗 <b>${esc(p.road.name)}</b>に面して建てます（道路に接続）${overlap ? '<br><span class="neg">⚠ 近くに別の特別建物があります</span>' : ''}<br><small>道路沿いに自動で向きを合わせます・<b>右ドラッグ</b>で自由に回転・Alt で自由配置</small>`
+        : (rotDrag || rotHold)
+          ? `🔄 向き <b>${Math.round(buildingAngle)}°</b>（右ドラッグで回転・Shiftで15°刻み）<br><small>そのままクリックでこの向きに建設・マウスを動かすと道路スナップに戻ります</small>${p.ll && !snapBuildingToRoad(game.world, p.ll, opt.building, { searchKm: 0.01 + (SPECIAL_BUILDINGS[opt.building]?.footprintKm || 0.15) * 0.75 }) ? '<br><span class="neg">⚠ 道路に面していません（効果半減）</span>' : ''}`
+          : `<span class="neg">⚠ 近くに道路がありません</span>：道路に面していない建物は効果・来訪者が<b>半減</b>します<br><small>一般道の近くにカーソルを寄せると吸着します・<b>右ドラッグ</b>で回転</small>`;
       placeTip(tip, e.point);
     }
   }
@@ -1480,6 +1534,8 @@ export function createToolController({
     tool = t;
     endChain();
     cancelIcPick();
+    rotHold = null;
+    if (rotDrag) { rotDrag = null; map.dragRotate.enable(); }
     setSnapPoint(null);
     setBrushData(null);
     hideTip();
@@ -1542,12 +1598,18 @@ export function createToolController({
       canvas.style.cursor = 'grabbing';
     } else if (e.button === 2) {
       rightDownPos = { x: e.clientX, y: e.clientY };
+      if (rotatable() && startRotateDrag(e.clientX)) {
+        e.stopPropagation();
+        e.preventDefault();
+      }
     }
-  });
+  }, true);
+  canvas.addEventListener('contextmenu', (e) => { if (rotatable()) e.preventDefault(); });
   canvas.addEventListener('auxclick', (e) => {
     if (e.button === 1) e.preventDefault();
   });
   window.addEventListener('mousemove', (e) => {
+    if (rotDrag) { updateRotateDrag(e.clientX, e.shiftKey); return; }
     if (!midPan) return;
     const dx = e.clientX - midPan.x;
     const dy = e.clientY - midPan.y;
@@ -1556,6 +1618,7 @@ export function createToolController({
     if (dx || dy) map.panBy([-dx, -dy], { animate: false });
   });
   window.addEventListener('mouseup', (e) => {
+    if (rotDrag && e.button === 2) endRotateDrag(e.clientX, e.clientY);
     if (midPan && e.button === 1) {
       midPan = null;
       canvas.style.cursor = '';
@@ -1563,6 +1626,7 @@ export function createToolController({
   });
   window.addEventListener('blur', () => {
     if (midPan) { midPan = null; canvas.style.cursor = ''; }
+    if (rotDrag) { rotDrag = null; map.dragRotate.enable(); }
   });
 
   // ---------- MapLibre & DOM イベント結線 ----------
@@ -1764,9 +1828,14 @@ export function createToolController({
     } else if (tool === 'facility') {
       placeFacility(e.lngLat);
     } else if (tool === 'hub') {
-      placeHub(e.lngLat);
+      const at = rotHold ? rotHold.anchor.lngLat : e.lngLat;
+      rotHold = null;
+      placeHub(at);
     } else if (tool === 'building') {
-      placeBuilding(e.lngLat, e.originalEvent.altKey);
+      if (rotHold) {
+        const at = rotHold.anchor.lngLat;
+        placeBuilding(at, true).finally(() => { rotHold = null; });
+      } else placeBuilding(e.lngLat, e.originalEvent.altKey);
     } else if (tool === 'remove') {
       removeAt(e.lngLat);
     } else if (tool === 'line') {

@@ -836,7 +836,7 @@ function dockSummaryHTML(tool, opt) {
         .map(([id, nm]) => `<button type="button" class="ic-form-btn${opt.icForm === id ? ' on' : ''}" data-ic-form="${id}">${nm}</button>`).join('');
       return `<b>🔁 IC（ランプを自動で組む）</b>①高速道路の上をクリック → ②つなぎたい一般道をクリック。一般道が高速と交差していれば、高架の都市高速・バイパスならコンパクト型（上下線のランプが本線脇を降りて高架の真横に交差点）、地上の高速ならダイヤモンド型、都市高速の真下・脇を並走していれば並行ランプ型（上下線の出入口4本）、離れていればトランペット型（料金所・取付道路つき）になります。<span class="ic-forms">${forms}</span>`;
     }
-    return `<b>${def.icon || ''} ${def.name}</b>建設 ${yen(def.cost)}・年維持 ${yen(def.upkeep)}・処理容量 ${fmtCap(def.capacity)} — ${def.desc || ''}${opt.hub === 'airport' && tool === 'hub' ? '<br><b>R</b> キーで滑走路の向きを15°ずつ回転（Shift+Rで逆・Alt+Rで5°）。建設後もインスペクタから向きを変えられます。' : ''}`;
+    return `<b>${def.icon || ''} ${def.name}</b>建設 ${yen(def.cost)}・年維持 ${yen(def.upkeep)}・処理容量 ${fmtCap(def.capacity)} — ${def.desc || ''}${opt.hub === 'airport' && tool === 'hub' ? '<br><b>右ドラッグ</b>で滑走路の向きを回転（Shiftで15°刻み・Rキーでも可）。回したらそのままクリックで建設。建設後もインスペクタから向きを変えられます。' : ''}`;
   }
   if (tool === 'zone') {
     if (opt.zone === 'X') return '<b>🧹 指定解除</b>ドラッグした250mセルの用途地域指定を解除します。';
