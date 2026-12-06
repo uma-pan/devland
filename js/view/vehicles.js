@@ -85,8 +85,8 @@ export function createVehicleLayer(map) {
     const t = (d - cum[lo]) / segLen;
     const a = xy[lo], b = xy[hi];
     const dx = (b[0] - a[0]) / segLen, dy = (b[1] - a[1]) / segLen;
-    // 進行方向の右側へ少しずらして上下線・対向車線を分ける
-    const ox = dy * side, oy = -dx * side;
+    // 進行方向の左側へ少しずらして上下線・対向車線を分ける（日本は道路も鉄道も左側通行）
+    const ox = -dy * side, oy = dx * side;
     return toLL([a[0] + (b[0] - a[0]) * t + ox, a[1] + (b[1] - a[1]) * t + oy]);
   }
 
@@ -123,7 +123,7 @@ export function createVehicleLayer(map) {
         next.push({
           eid: e.id,
           s: Math.random() * g.len,
-          dir: Math.random() < 0.5 ? 1 : -1,
+          dir: e.oneway ? 1 : (Math.random() < 0.5 ? 1 : -1),
           m: isTruck ? 't' : cls,
           jitter: 0.85 + Math.random() * 0.3,
         });
@@ -204,6 +204,8 @@ export function createVehicleLayer(map) {
       const d = INFRA_EDGES[x.kind];
       if (!d || d.mode !== curDef?.mode) return false;
       if (d.mode === 'rail') return (d.railGroup || 'conventional') === (curDef.railGroup || 'conventional');
+      // 一方通行（ランプなど）は描かれた向きにしか入れない
+      if (x.oneway && x.from !== nodeId) return false;
       return true;
     });
     if (!cands.length) return null;
@@ -262,6 +264,10 @@ export function createVehicleLayer(map) {
           v.s = startsAtFrom ? Math.min(ng.len, over) : Math.max(0, ng.len - over);
           e = nx;
           g = ng;
+        } else if (e.oneway) {
+          // 一方通行の行き止まりでは折り返さず、始点から出直す
+          v.dir = 1;
+          v.s = 0;
         } else {
           v.dir = -v.dir;
           v.s = Math.max(0, Math.min(g.len, v.s));
