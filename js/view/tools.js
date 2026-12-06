@@ -483,36 +483,21 @@ export function createToolController({
     const def = INFRA_EDGES[ev.kind];
     const gradeDef = INFRA_GRADES[ev.grade] || INFRA_GRADES.surface;
     const multiGrade = (def?.allowedGrades?.length || 0) > 1;
-    let modeLabel;
-    if (shiftHeld) modeLabel = '直線ロック (Shift)';
-    else if (preview.roadTraced) {
-      const roadEffect = ev.kind === 'tram' && ev.grade === 'surface'
-        ? '併用軌道：道路車容量減'
-        : '道路上高架：車容量維持';
-      modeLabel = `道路なぞり中（${preview.refLabel || '既存道路'}・${roadEffect}）`;
-    } else if (opt.trace && preview.traced) {
-      modeLabel = `現実なぞり中（${preview.refLabel || '現実路線'}）[RでOFF]`;
-    } else {
-      const curveText = opt.curve === 'straight' ? '直線' : 'なめらか';
-      const gradeHint = multiGrade ? '・Eで高架/地下' : '';
-      modeLabel = opt.trace
-        ? `${curveText}＋現実なぞりON [Q/C切替・RでOFF${gradeHint}]`
-        : `${curveText} [Q/C切替・Rで現実なぞり${gradeHint}・AltでスナップOFF]`;
-    }
-    if (altHeld) modeLabel += '・スナップOFF';
-    const capStr = ev.capacity >= 10000 ? `${(ev.capacity / 10000).toFixed(1)}万/日` : `${ev.capacity.toLocaleString()}/日`;
-    const trackStr = ev.mode === 'rail'
-      ? (ev.tracks === 1 ? '単線' : ev.tracks === 2 ? '複線' : ev.tracks === 4 ? '複々線' : `${ev.tracks}線`)
-      : `${ev.tracks}車線`;
+    // コンパクト表示：距離・費用・速度の1行＋必要なときだけ短いタグ/警告
+    const tags = [];
+    if (shiftHeld) tags.push('直線');
+    else if (preview.roadTraced) tags.push('道路なぞり');
+    else if (opt.trace && preview.traced) tags.push('なぞり');
+    if (altHeld) tags.push('スナップOFF');
+    if (multiGrade && ev.grade !== 'surface') tags.push(gradeDef.name);
     const pen = Math.round(ev.curvePenaltyKmh || 0);
-    const speedLine = pen >= 4
-      ? `実効 ${Math.round(ev.designSpeedKmh)} km/h <span class="warn">（カーブ減速 −${pen}）</span>`
-      : `最高 ${Math.round(ev.designSpeedKmh)} km/h`;
-    tip.innerHTML = `<b>${ev.lengthKm.toFixed(2)} km（${trackStr}・${gradeDef.name}）　${formatYen(ev.cost)}</b>　倍率 ${ev.mult.toFixed(2)}x<br>
-      ${speedLine}・容量 ${capStr}・所要 ${ev.freeFlowTimeMin.toFixed(1)}分<br>
-      ${modeLabel}<br>
-      <span class="adds"><span>起伏 +${ev.adds.hill.toFixed(2)}</span><span>海上 +${ev.adds.water.toFixed(2)}</span></span>
-      ${!ev.terrainKnown ? '<br><span class="warn">地形を読み込み中</span>' : ''}${ev.cost > game.money ? '<br><span class="warn">資金が足りません</span>' : ''}${checkLocked(ev.kind) ? `<br><span class="warn">${checkLocked(ev.kind)}</span>` : ''}`;
+    const warns = [];
+    if (pen >= 4) warns.push(`カーブ減速 −${pen}km/h`);
+    if (!ev.terrainKnown) warns.push('地形読込中');
+    if (ev.cost > game.money) warns.push('資金不足');
+    const lock = checkLocked(ev.kind);
+    if (lock) warns.push(lock);
+    tip.innerHTML = `<b>${ev.lengthKm.toFixed(2)}km</b> · ${formatYen(ev.cost)} · ${Math.round(ev.designSpeedKmh)}km/h${tags.map((t) => ` <span class="tag">${t}</span>`).join('')}${warns.length ? `<br><span class="warn">${warns.join('・')}</span>` : ''}`;
     const rect = mapEl().getBoundingClientRect();
     tip.hidden = false;
     const w = tip.offsetWidth, hgt = tip.offsetHeight;

@@ -70,9 +70,10 @@ button.ghost:disabled { opacity: .5; cursor: not-allowed; }
 
 #tip {
   position: fixed; pointer-events: none; z-index: 10; background: rgba(35, 32, 46, .92); color: #fff;
-  padding: 8px 10px; border-radius: 8px; font-size: 12px; line-height: 1.6; white-space: nowrap; font-variant-numeric: tabular-nums;
+  padding: 3px 7px; border-radius: 6px; font-size: 11px; line-height: 1.5; white-space: nowrap; font-variant-numeric: tabular-nums;
 }
-#tip b { font-size: 13px; }
+#tip b { font-size: 11px; }
+#tip .tag { display: inline-block; background: rgba(255,255,255,.16); border-radius: 3px; padding: 0 4px; font-size: 10px; }
 #tip .adds span { display: inline-block; margin-right: 8px; color: #d8d3ff; }
 #tip .warn { color: #ffb4a3; }
 
@@ -679,7 +680,7 @@ body.dock-drawer-compact #loading { bottom: 132px; }
     right: 10px; bottom: calc(var(--sheet-h, 100px) + 12px);
     font-size: 11px; padding: 5px 8px;
   }
-  #tip { font-size: 11px; padding: 6px 8px; }
+  #tip { font-size: 11px; padding: 3px 7px; }
 
   /* 統計ダッシュボードのスマホ最適化 */
   #dashboard {
