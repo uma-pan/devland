@@ -162,6 +162,21 @@ export function createLineEditor({ getGame, transitLayer, log, formatYen, format
     return true;
   }
 
+  // 系統一覧の名前欄で直接改名（確定時）
+  function handleChange(e) {
+    const el = e.target.closest('[data-line-rename]');
+    if (!el) return false;
+    const t = transit();
+    const l = t?.get(el.dataset.lineRename);
+    const v = el.value.trim().slice(0, 24);
+    if (!l || !v || v === l.name) { el.value = l?.name || ''; return false; }
+    t.update(l.id, { name: v });
+    if (draft?.editId === l.id) draft.name = v;
+    log(`系統名を「${v}」に変更しました`);
+    onTransitChanged({});
+    return true;
+  }
+
   function sig() {
     const t = transit();
     return `${t?.version || 0}:${diagOpen ? 'D' : ''}:${draft ? JSON.stringify({ ...draft, name: undefined }) : ''}`;
@@ -241,7 +256,7 @@ export function createLineEditor({ getGame, transitLayer, log, formatYen, format
       </div>
     </div>`;
     const list = t.all().map((l) => `<div class="ln-item${draft?.editId === l.id ? ' on' : ''}${l.valid === false ? ' bad' : ''}">
-        <i style="background:${l.color}"></i><b>${esc(l.name)}</b>
+        <i style="background:${l.color}"></i><input type="text" class="ln-item-name" data-line-rename="${esc(l.id)}" value="${esc(l.name)}" maxlength="24" title="系統名（クリックして変更・Enterで確定）">
         <small>${l.valid === false ? '⚠ 不通' : `${(l.route?.lengthKm || 0).toFixed(1)}km・${l.tph}本/時`}</small>
         <button type="button" class="mini-btn" data-line-act="edit" data-id="${esc(l.id)}">編集</button>
         <button type="button" class="mini-btn" data-line-act="delete" data-id="${esc(l.id)}" title="廃止">✕</button>
@@ -256,6 +271,7 @@ export function createLineEditor({ getGame, transitLayer, log, formatYen, format
     setLineParam,
     handleClick,
     handleInput,
+    handleChange,
     sig,
     summaryHTML,
     cardsHTML,

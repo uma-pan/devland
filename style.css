@@ -904,6 +904,11 @@ body.dock-drawer-compact #loading { bottom: 132px; }
 .ln-item.bad small { color: #dc2626; }
 .ln-item i { width: 12px; height: 12px; border-radius: 3px; flex: 0 0 12px; }
 .ln-item b { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* 系統名をその場で書き換えられる入力欄（ふだんは文字のように見せる） */
+.ln-item-name, .line-name-in { flex: 1 1 auto; min-width: 0; font: inherit; font-weight: 700; color: inherit; background: transparent; border: 1px solid transparent; border-radius: 4px; padding: 1px 4px; }
+.line-name-in { width: 9em; }
+.ln-item-name:hover, .line-name-in:hover { border-color: var(--line, #cbd5e1); }
+.ln-item-name:focus, .line-name-in:focus { outline: none; border-color: #2563eb; background: #fff; }
 .ln-item small { color: var(--sub); white-space: nowrap; }
 .line-chip { display: inline-flex; align-items: center; gap: 4px; border-radius: 10px; padding: 1px 8px; color: #fff; font-size: 11px; font-weight: 700; margin: 1px 2px; }
 .gov-line-row select { font: inherit; font-size: 11px; padding: 1px 2px; }

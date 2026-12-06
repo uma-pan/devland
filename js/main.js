@@ -41,7 +41,6 @@ import { createTutorial } from './view/tutorial.js';
 import { createDemandLayer } from './view/demandLayer.js';
 import { createYearReport } from './view/yearReport.js';
 import { createFarePops } from './view/farePops.js';
-import { serveNewStation } from './model/lines.js';
 import { createTimelapseController } from './view/timelapse.js';
 import { createShareController } from './view/share.js';
 import { DIFFICULTIES, DIFFICULTY_KEYS, DEFAULT_DIFFICULTY } from './config/progression.js';
@@ -634,12 +633,10 @@ const tools = createToolController({
   onLinePick: (id) => { lineEditor.pick(id); refreshToolUI(); },
   onBuilt: ({ node }) => {
     if (!node) return;
+    // 系統は自動では作らない（プレイヤーが系統ツールで引く）。通る系統がなければ案内だけ出す
     if ((node.kind === 'station' || node.kind === 'shinkansen_station') && game?.world?.transit) {
-      const res = serveNewStation(game.world, node.id);
-      if (res.action === 'extended') log(`🚃 ${res.line.name}を${node.name}まで延伸しました`);
-      else if (res.action === 'created') log(`🚃 新系統「${res.line.name}」を設定しました（系統ツール 8 で編集）`);
-      else if (res.action === 'stopAdded') log(`🚃 快速「${res.line.name}」が${node.name}に停車するようにしました`);
-      if (res.action === 'extended' || res.action === 'created' || res.action === 'stopAdded') onTransitChanged({});
+      const served = game.world.transit.all().some((l) => l.route?.nodeIds?.includes(node.id) || l.stops.includes(node.id));
+      if (!served) log(`🚉 ${node.name}には、まだ列車が止まりません。🚃 系統ツール（8）で駅を順にクリックして系統を作りましょう`);
     }
     const big = node.kind === 'shinkansen_station' || node.kind === 'airport' || node.kind === 'port';
     const kicker = node.kind === 'airport' ? '開港' : node.kind === 'port' ? '開港' : node.kind === 'ic' ? '供用開始' : '開業';
@@ -698,6 +695,8 @@ function initBottomDock() {
   });
 
   cardsEl.addEventListener('input', (e) => { lineEditor.handleInput(e); });
+  cardsEl.addEventListener('change', (e) => { if (lineEditor.handleChange(e)) refreshToolUI(); });
+  cardsEl.addEventListener('keydown', (e) => { if (e.key === 'Enter' && e.target.closest('[data-line-rename]')) e.target.blur(); });
   cardsEl.addEventListener('click', (e) => {
     if (lineEditor.handleClick(e)) { refreshToolUI(); return; }
     const card = e.target.closest('button[data-dock-opt]');
@@ -1237,7 +1236,8 @@ const govPanelBase = createGovPanelController({
 // パネル上でホバー・操作中は月次の再描画でボタンが消えないようにする
 let govHoverUntil = 0;
 $('govPanel')?.addEventListener('pointermove', () => { govHoverUntil = performance.now() + 1500; });
-const govPanel = { ...govPanelBase, isInteracting: () => performance.now() < govHoverUntil };
+// 系統名などの入力中も再描画しない
+const govPanel = { ...govPanelBase, isInteracting: () => performance.now() < govHoverUntil || !!document.activeElement?.closest?.('#govPanel input[type="text"]') };
 $('titleBadge')?.addEventListener('click', () => govPanel.setOpen(true, 'goals'));
 $('happyBadge')?.addEventListener('click', () => govPanel.setOpen(true, 'happy'));
 $('moneyBox')?.addEventListener('click', () => govPanel.setOpen(true, 'finance'));

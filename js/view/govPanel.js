@@ -160,6 +160,19 @@ export function createGovPanelController({ containerEl, toggleBtnEl, getGame, fo
   containerEl.addEventListener('change', (e) => {
     const game = getGame();
     if (!game) return;
+    const nm = e.target.closest('[data-line-name]');
+    if (nm) {
+      const id = nm.dataset.lineName;
+      const v = nm.value.trim().slice(0, 24);
+      const l = game.world.transit?.get(id);
+      if (l && v && v !== l.name) {
+        game.world.transit.update(id, { name: v });
+        log(`系統名を「${v}」に変更しました`);
+        onTransitChanged();
+      }
+      render();
+      return;
+    }
     const sel = e.target.closest('[data-line-param]');
     if (sel) {
       const id = sel.dataset.lineId;
@@ -319,7 +332,7 @@ export function createGovPanelController({ containerEl, toggleBtnEl, getGame, fo
             : l.overTph ? '<span class="warn-badge" title="線路容量を超える本数です（超えた分は運転できません）。単線なら途中に駅を置くか複線化を">⚠過密ダイヤ</span>'
             : l.maxCong > 1.2 ? '<span class="warn-badge" title="列車が満員です。本数を増やしましょう">⚠満員</span>' : '';
           return `<tr class="gov-line-row" data-jump-lon="${l.ll[0]}" data-jump-lat="${l.ll[1]}" data-jump-kind="edge" data-jump-id="${esc(l.edgeIds[0] || '')}">
-            <td><span class="line-swatch" style="background:${l.color}"></span><b>${esc(l.name)}</b> ${l.express ? '<span class="exp-badge">快速</span>' : ''}${warn}</td>
+            <td><span class="line-swatch" style="background:${l.color}"></span><input type="text" class="line-name-in" data-line-name="${esc(l.lineId)}" value="${esc(l.name)}" maxlength="24" title="系統名（クリックして変更・Enterで確定）"> ${l.express ? '<span class="exp-badge">快速</span>' : ''}${warn}</td>
             <td>${l.lengthKm.toFixed(1)}km・${l.stations}駅${l.passed ? `<small class="muted">（${l.passed}駅通過）</small>` : ''}</td>
             <td>${sel(l, 'tph', TPH_OPTIONS, (v) => `${v}本/時`)}</td>
             <td>${sel(l, 'fare', FARE_OPTIONS, (v) => `×${v}`)}</td>
