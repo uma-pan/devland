@@ -80,7 +80,7 @@ function zoneStreetSpec(zone) {
     case 'I_HEAVY':
       return { stepMin: 0.13, stepMax: 0.165, jitter: 0.04, branchProb: 0.56, minClear: 0.096, steps: 10, organic: false };
     case 'A':
-      return { stepMin: 0.36, stepMax: 0.48, jitter: 0.04, branchProb: 0.06, minClear: 0.38, steps: 2, organic: false };
+      return { stepMin: 0.21, stepMax: 0.27, jitter: 0.025, branchProb: 0.34, minClear: 0.17, steps: 6, organic: false };
     default:
       return { stepMin: 0.1, stepMax: 0.125, jitter: 0.08, branchProb: 0.55, minClear: 0.068, steps: 8, organic: false };
   }
@@ -437,18 +437,18 @@ export class StreetNetwork {
           const nearZoned = this._hasZonedNearby(mesh, px, py, 2);
           if (nearZoned) {
             const isAgri = nearZoned.zone === 'A';
-            // 市街化調整区域は農道がごく疎ら（約1kmおきに細い支線1本程度）に留める
+            // 市街化調整・農林区域は広めの約400m間隔で左右に農道を伸ばす
             const anchorKey = isAgri
-              ? `artA:${edge.id}:${Math.round(px * 1.1)},${Math.round(py * 1.1)}`
+              ? `artA:${edge.id}:${Math.round(px * 2.5)},${Math.round(py * 2.5)}`
               : `art:${edge.id}:${Math.round(px * 25)},${Math.round(py * 25)}`;
             if (!this.seededAnchors.has(anchorKey)) {
               this.seededAnchors.add(anchorKey);
               if (isAgri) {
-                if (hash01(Math.round(px * 10), Math.round(py * 10), 77) < 0.35) {
+                if (hash01(Math.round(px * 10), Math.round(py * 10), 77) < 0.78) {
                   addedSeeds = true;
                   const root = this._findNearestNode(px, py, 0.055) || this._addNode(px, py, 3);
-                  const side = hash01(Math.round(px * 10), Math.round(py * 10), 88) < 0.5 ? 1 : -1;
-                  this._pushFrontier(root.id, ang + side * (Math.PI / 2), 3, 2, 1);
+                  this._pushFrontier(root.id, ang + Math.PI / 2, 3, 5, 1);
+                  this._pushFrontier(root.id, ang - Math.PI / 2, 3, 5, 1);
                 }
               } else {
                 addedSeeds = true;
@@ -477,7 +477,7 @@ export class StreetNetwork {
       if (n.deg >= 3 || activeNodes.has(n.id)) continue;
       const c = this._cellAt(mesh, n.x, n.y);
       const near = c && c.zone ? c : this._hasZonedNearby(mesh, n.x, n.y, 1);
-      if (!near || !near.zone || near.zone === 'A') continue;
+      if (!near || !near.zone) continue;
 
       // このノードに接続している既存街路の向きを取得
       const sids = this._querySegIds(n.x, n.y, n.x, n.y, 0.02);
@@ -488,10 +488,17 @@ export class StreetNetwork {
         if (s.b === n.id) { baseAng = s.ang; break; }
       }
       if (baseAng === null) continue;
-      const tier = n.tier === 2 && hash01(n.id, this.stepCount, 7) < 0.35 ? 2 : 3;
-      this._pushFrontier(n.id, baseAng, tier, 7, 1);
-      this._pushFrontier(n.id, baseAng + Math.PI / 2, 3, 6, 0);
-      this._pushFrontier(n.id, baseAng - Math.PI / 2, 3, 6, 0);
+      if (near.zone === 'A') {
+        if (hash01(n.id, this.stepCount, 51) >= 0.45) continue;
+        this._pushFrontier(n.id, baseAng, 3, 4, 0);
+        const side = hash01(n.id, this.stepCount, 53) < 0.5 ? 1 : -1;
+        this._pushFrontier(n.id, baseAng + side * (Math.PI / 2), 3, 4, 0);
+      } else {
+        const tier = n.tier === 2 && hash01(n.id, this.stepCount, 7) < 0.35 ? 2 : 3;
+        this._pushFrontier(n.id, baseAng, tier, 7, 1);
+        this._pushFrontier(n.id, baseAng + Math.PI / 2, 3, 6, 0);
+        this._pushFrontier(n.id, baseAng - Math.PI / 2, 3, 6, 0);
+      }
       activeNodes.add(n.id);
       woken++;
     }
@@ -658,9 +665,9 @@ export class StreetNetwork {
         }
       }
 
-      // 3. 密集・鋭角重複チェック（市街化調整区域は農道間隔を大きく空けて過密を防ぐ）
+      // 3. 密集・鋭角重複チェック（市街化調整・農林区域は住宅街より広い農道間隔を維持）
       const isAgriEnd = chosen.endCell?.zone === 'A';
-      const baseClear = isAgriEnd ? Math.max(spec.minClear, 0.38) : spec.minClear;
+      const baseClear = isAgriEnd ? Math.max(spec.minClear, 0.17) : spec.minClear;
       const clearMin = tip.tier === 2 && !isAgriEnd ? baseClear * 0.92 : baseClear;
       if (this._isCrowded(from.x, from.y, tx, ty, clearMin, from.id, toNode ? toNode.id : -1)) {
         continue;

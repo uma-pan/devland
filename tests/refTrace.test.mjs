@@ -109,3 +109,24 @@ test('traceRefPath safely returns null for far clicks or disconnected routes and
   assert.equal(simp.length, 3);
   assert.deepEqual(simp[1], [1, 0]);
 });
+
+test('buildRefGraph splits X-intersections without shared vertices and traces across junctions despite nearby stubs', () => {
+  // 東西国道と南北国道が中央 (2, 0) で頂点を共有せず X 字交差 + 交差点至近に非連結の短い側道断片あり
+  const ewRoad = [pt(0, 0), pt(4, 0)];
+  const nsRoad = [pt(2, -2), pt(2, 2)];
+  const stub = [pt(0.05, 0.01), pt(0.18, 0.01)]; // 始点すぐ近くにある独立断片
+
+  const rg = buildRefGraph([
+    { type: 'Feature', properties: { vt_rdctg: '国道' }, geometry: { type: 'LineString', coordinates: ewRoad } },
+    { type: 'Feature', properties: { vt_rdctg: '国道' }, geometry: { type: 'LineString', coordinates: nsRoad } },
+    { type: 'Feature', properties: { vt_rdctg: '都道府県道' }, geometry: { type: 'LineString', coordinates: stub } },
+  ], { mergeKm: 0.01 });
+
+  // 始点が側道断片に近くても、複数候補A*により交差点で右折して南北国道まで途切れずトレースできること
+  const traced = traceRefPath(rg, pt(0.1, 0.012), pt(2.0, 1.5), { maxSnapKm: 0.2 });
+  assert.ok(traced, 'should turn across X-intersection without breaking');
+  const len = pathLengthKm(traced.path);
+  // 距離は 約1.9km（東）+ 1.5km（北）≈ 3.4km
+  assert.ok(len > 3.1 && len < 3.7, `unexpected X-intersection trace length: ${len}`);
+});
+

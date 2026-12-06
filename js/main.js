@@ -662,6 +662,14 @@ function refreshToolUI() {
     b.classList.toggle('on', String(opt[key]) === String(b.dataset.v));
   });
 
+  // 独立した「現実なぞり ON/OFF」トグルボタンの状態を同期
+  document.querySelectorAll('[data-toggle-trace]').forEach((b) => {
+    const on = !!opt.trace;
+    b.classList.toggle('on', on);
+    b.setAttribute('aria-pressed', String(on));
+    b.textContent = on ? '現実なぞり ON' : '現実なぞり OFF';
+  });
+
   document.querySelectorAll('#zoneOpts [data-opt="zone"] button').forEach((b) => {
     const zDef = MESH_ZONES[b.dataset.v];
     if (zDef) b.title = `${zDef.name}（容積率${zDef.far}%・高さ${zDef.maxHeightM}m）`;
@@ -678,9 +686,9 @@ function refreshToolUI() {
 
   setZoningHighlight(map, t === 'zone');
 
-  // 現実路線ガイドは「現実なぞり」選択中のみ、対象種別（道路→国道/高速、鉄道→鉄道）だけうっすら表示
+  // 現実路線ガイドは「現実なぞり ON」中のみ、対象種別（道路→国道/高速、鉄道→鉄道）だけゾーニング上に表示
   let guideMode = null;
-  if (opt.curve === 'trace') {
+  if (opt.trace) {
     if (t === 'road') guideMode = (opt.road === 'highway' || opt.road === 'highway_wide') ? 'highway' : 'road';
     else if (t === 'rail') guideMode = 'rail';
   }
@@ -703,8 +711,8 @@ function refreshToolUI() {
     const speed = t === 'rail' ? opt.railSpeed : opt.roadSpeed;
     const unitCost = def ? edgeUnitCost(def, tracks, speed) : 0;
     const cap = def ? edgeCap(def, tracks) : 0;
-    const modeNote = opt.curve === 'trace'
-      ? (t === 'rail' ? '【現実なぞり中】うっすら表示された現実の鉄道路線に沿って自動トレース。' : '【現実なぞり中】うっすら表示された現実の国道・高速に沿って自動トレース。')
+    const modeNote = opt.trace
+      ? (t === 'rail' ? '【現実なぞりON】現実の鉄道路線に沿って自動トレース（RでOFF）。' : '【現実なぞりON】現実の国道・高速に沿って自動トレース（RでOFF）。')
       : '';
     if (def) hintText = `${modeNote}${def.name}（${trackLabel(def.mode, tracks)}・${speed}km/h・${yen(unitCost)}/km・容量${fmtCap(cap)}）：${def.desc}`;
   }
@@ -730,6 +738,9 @@ document.querySelectorAll('.seg').forEach((g) => g.addEventListener('click', (e)
   const b = e.target.closest('button[data-v]');
   if (!b || b.disabled) return;
   tools.setOption(g.dataset.opt, b.dataset.v);
+}));
+document.querySelectorAll('[data-toggle-trace]').forEach((b) => b.addEventListener('click', () => {
+  tools.setOption('trace', !tools.getOpt().trace);
 }));
 $('undoBtn').addEventListener('click', () => tools.undo());
 $('redoBtn').addEventListener('click', () => tools.redo());

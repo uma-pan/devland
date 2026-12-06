@@ -199,8 +199,8 @@ export function buildRefGraph(features = [], { mergeKm = 0.04 } = {}) {
     }
   }
 
-  // 空間インデックス（エッジ検索用・バケット幅 0.25km）
-  const edgeCellKm = Math.max(0.2, mergeKm * 4);
+  // 空間インデックス（エッジ検索用）
+  const edgeCellKm = Math.max(0.18, mergeKm * 4);
   const invEdgeCell = 1 / edgeCellKm;
   const edgeBuckets = new Map();
   const indexEdge = (eid) => {
@@ -222,8 +222,88 @@ export function buildRefGraph(features = [], { mergeKm = 0.04 } = {}) {
   };
   for (let i = 0; i < edges.length; i++) indexEdge(i);
 
-  // T字合流・タイル境界のわずかな隙間を自動接続（次数1端点を近傍エッジへ接続）
-  const stitchR = Math.max(mergeKm * 1.8, 0.018);
+  // 1. 交差点（X字・T字で頂点を共有せずに交差している2線分）を自動分割してノード共有させる
+  const segCross = (ax, ay, bx, by, cx, cy, dx, dy) => {
+    const rX = bx - ax, rY = by - ay;
+    const sX = dx - cx, sY = dy - cy;
+    const denom = rX * sY - rY * sX;
+    if (Math.abs(denom) < 1e-10) return null;
+    const qpX = cx - ax, qpY = cy - ay;
+    const t = (qpX * sY - qpY * sX) / denom;
+    const u = (qpX * rY - qpY * rX) / denom;
+    if (t > 0.015 && t < 0.985 && u > 0.015 && u < 0.985) {
+      return { t, u, x: ax + t * rX, y: ay + t * rY };
+    }
+    return null;
+  };
+
+  const origEdgeCount = edges.length;
+  const edgeSplits = new Map(); // eid -> [{ t, nid }]
+  const checkedPairs = new Set();
+  for (let eid1 = 0; eid1 < origEdgeCount; eid1++) {
+    const e1 = edges[eid1];
+    if (!e1 || !e1.alive) continue;
+    const a1 = nodes[e1.a], b1 = nodes[e1.b];
+    const minX = Math.min(a1.x, b1.x), maxX = Math.max(a1.x, b1.x);
+    const minY = Math.min(a1.y, b1.y), maxY = Math.max(a1.y, b1.y);
+    const bx0 = Math.floor(minX * invEdgeCell);
+    const bx1 = Math.floor(maxX * invEdgeCell);
+    const by0 = Math.floor(minY * invEdgeCell);
+    const by1 = Math.floor(maxY * invEdgeCell);
+    for (let bx = bx0; bx <= bx1; bx++) {
+      for (let by = by0; by <= by1; by++) {
+        const arr = edgeBuckets.get(bucketKey(bx, by));
+        if (!arr) continue;
+        for (let i = 0; i < arr.length; i++) {
+          const eid2 = arr[i];
+          if (eid2 <= eid1 || eid2 >= origEdgeCount) continue;
+          const e2 = edges[eid2];
+          if (!e2 || !e2.alive) continue;
+          if (e1.a === e2.a || e1.a === e2.b || e1.b === e2.a || e1.b === e2.b) continue;
+          const pairKey = eid1 * 1048576 + eid2;
+          if (checkedPairs.has(pairKey)) continue;
+          checkedPairs.add(pairKey);
+          const a2 = nodes[e2.a], b2 = nodes[e2.b];
+          if (Math.max(a2.x, b2.x) < minX || Math.min(a2.x, b2.x) > maxX ||
+              Math.max(a2.y, b2.y) < minY || Math.min(a2.y, b2.y) > maxY) continue;
+          const hit = segCross(a1.x, a1.y, b1.x, b1.y, a2.x, a2.y, b2.x, b2.y);
+          if (!hit) continue;
+          const nid = getOrCreateNode(hit.x, hit.y);
+          let s1 = edgeSplits.get(eid1);
+          if (!s1) { s1 = []; edgeSplits.set(eid1, s1); }
+          s1.push({ t: hit.t, nid });
+          let s2 = edgeSplits.get(eid2);
+          if (!s2) { s2 = []; edgeSplits.set(eid2, s2); }
+          s2.push({ t: hit.u, nid });
+        }
+      }
+    }
+  }
+
+  for (const [eid, list] of edgeSplits) {
+    const e = edges[eid];
+    if (!e || !e.alive || !list.length) continue;
+    list.sort((p, q) => p.t - q.t);
+    e.alive = false;
+    adj[e.a] = adj[e.a].filter((it) => it.edgeId !== e.id);
+    adj[e.b] = adj[e.b].filter((it) => it.edgeId !== e.id);
+    let prev = e.a;
+    for (let i = 0; i < list.length; i++) {
+      const next = list[i].nid;
+      if (next !== prev) {
+        const idNew = addEdge(prev, next, e.label);
+        if (idNew !== -1) indexEdge(idNew);
+        prev = next;
+      }
+    }
+    if (prev !== e.b) {
+      const idNew = addEdge(prev, e.b, e.label);
+      if (idNew !== -1) indexEdge(idNew);
+    }
+  }
+
+  // 2. T字合流・交差点付近のわずかな隙間・タイル境界の途切れを自動接続（次数1端点を近傍エッジへ接続）
+  const stitchR = Math.max(mergeKm * 2.6, 0.055);
   const stitchR2 = stitchR * stitchR;
   const origNodeCount = nodes.length;
   for (let nid = 0; nid < origNodeCount; nid++) {
@@ -291,9 +371,9 @@ export function buildRefGraph(features = [], { mergeKm = 0.04 } = {}) {
   };
 }
 
-// 指定座標に最も近い現実路線上の点・方向・路線ラベルを返す
-export function snapToRefGraph(refGraph, ll, maxDistKm = 0.25) {
-  if (!refGraph || !refGraph.size) return null;
+// 指定座標に近い現実路線エッジ候補を距離順に最大 limit 件返す（交差点付近で複数路線を拾う用）
+function snapCandidatesToRefGraph(refGraph, ll, maxDistKm = 0.25, limit = 4) {
+  if (!refGraph || !refGraph.size) return [];
   const [px, py] = toXY(ll);
   const { nodes, edges, edgeBuckets, invEdgeCell } = refGraph;
   const bx0 = Math.floor((px - maxDistKm) * invEdgeCell);
@@ -302,37 +382,48 @@ export function snapToRefGraph(refGraph, ll, maxDistKm = 0.25) {
   const by1 = Math.floor((py + maxDistKm) * invEdgeCell);
   const maxD2 = maxDistKm * maxDistKm;
 
-  let best = null;
+  const seen = new Set();
+  const hits = [];
   for (let bx = bx0; bx <= bx1; bx++) {
     for (let by = by0; by <= by1; by++) {
       const arr = edgeBuckets.get(bucketKey(bx, by));
       if (!arr) continue;
       for (let i = 0; i < arr.length; i++) {
-        const e = edges[arr[i]];
+        const eid = arr[i];
+        if (seen.has(eid)) continue;
+        seen.add(eid);
+        const e = edges[eid];
         if (!e || !e.alive) continue;
         const na = nodes[e.a], nb = nodes[e.b];
         const proj = segProjXY(px, py, na.x, na.y, nb.x, nb.y);
-        if (proj.d2 <= maxD2 && (!best || proj.d2 < best.d2)) {
-          best = { edge: e, proj, d2: proj.d2 };
+        if (proj.d2 <= maxD2) {
+          hits.push({ edge: e, proj, d2: proj.d2 });
         }
       }
     }
   }
-  if (!best) return null;
+  if (!hits.length) return [];
+  hits.sort((a, b) => a.d2 - b.d2);
+  return hits.slice(0, limit).map(({ edge, proj, d2 }) => {
+    const na = nodes[edge.a], nb = nodes[edge.b];
+    const dx = nb.x - na.x, dy = nb.y - na.y;
+    const len = Math.hypot(dx, dy) || 1;
+    return {
+      edge,
+      xy: [proj.x, proj.y],
+      ll: toLL([proj.x, proj.y]),
+      t: proj.t,
+      distKm: Math.sqrt(d2),
+      heading: [dx / len, dy / len],
+      label: edge.label,
+    };
+  });
+}
 
-  const { edge, proj } = best;
-  const na = nodes[edge.a], nb = nodes[edge.b];
-  const dx = nb.x - na.x, dy = nb.y - na.y;
-  const len = Math.hypot(dx, dy) || 1;
-  return {
-    edge,
-    xy: [proj.x, proj.y],
-    ll: toLL([proj.x, proj.y]),
-    t: proj.t,
-    distKm: Math.sqrt(best.d2),
-    heading: [dx / len, dy / len],
-    label: edge.label,
-  };
+// 指定座標に最も近い現実路線上の点・方向・路線ラベルを返す
+export function snapToRefGraph(refGraph, ll, maxDistKm = 0.25) {
+  const cands = snapCandidatesToRefGraph(refGraph, ll, maxDistKm, 1);
+  return cands.length ? cands[0] : null;
 }
 
 // 2点間を現実路線グラフに沿って A* 最短経路でトレースし、簡略化されたジオメトリを返す
@@ -340,56 +431,90 @@ export function traceRefPath(
   refGraph,
   startLL,
   endLL,
-  { maxSnapKm = 0.35, maxDetourRatio = 2.6, simplifyKm = 0.014, maxExplored = 4000 } = {},
+  { maxSnapKm = 0.35, maxDetourRatio = 3.2, simplifyKm = 0.014, maxExplored = 8000 } = {},
 ) {
   if (!refGraph || !refGraph.size) return null;
-  const sSnap = snapToRefGraph(refGraph, startLL, maxSnapKm);
-  const eSnap = snapToRefGraph(refGraph, endLL, maxSnapKm);
-  if (!sSnap || !eSnap) return null;
+  const sCands = snapCandidatesToRefGraph(refGraph, startLL, maxSnapKm, 4);
+  const eCands = snapCandidatesToRefGraph(refGraph, endLL, maxSnapKm, 4);
+  if (!sCands.length || !eCands.length) return null;
 
-  const [sx, sy] = sSnap.xy;
-  const [ex, ey] = eSnap.xy;
-  const straightKm = Math.hypot(ex - sx, ey - sy);
+  const sPrimary = sCands[0];
+  const ePrimary = eCands[0];
+  const straightKm = Math.hypot(ePrimary.xy[0] - sPrimary.xy[0], ePrimary.xy[1] - sPrimary.xy[1]);
   if (straightKm < 0.015) return null;
 
   let rawXY = null;
+  let chosenStart = sPrimary;
+  let chosenEnd = ePrimary;
 
-  // 同一エッジ上の2点なら直接その区間を返す
-  if (sSnap.edge.id === eSnap.edge.id) {
-    rawXY = [[sx, sy], [ex, ey]];
-  } else {
+  // 同一エッジ上の2点があれば直接その区間を返す
+  for (let i = 0; i < sCands.length && !rawXY; i++) {
+    for (let j = 0; j < eCands.length; j++) {
+      if (sCands[i].edge.id === eCands[j].edge.id) {
+        chosenStart = sCands[i];
+        chosenEnd = eCands[j];
+        rawXY = [chosenStart.xy, chosenEnd.xy];
+        break;
+      }
+    }
+  }
+
+  if (!rawXY) {
     const { nodes, adj } = refGraph;
     const N = nodes.length;
     const GOAL_ID = N; // 仮想ゴールノードID
-    const maxCost = Math.max(1.2, straightKm * maxDetourRatio + 0.6);
+    const maxCost = Math.max(1.5, straightKm * maxDetourRatio + 0.9);
 
     const gScore = new Float64Array(N + 1);
     gScore.fill(Infinity);
     const parent = new Int32Array(N + 1);
     parent.fill(-1);
+    const startCandOf = new Int16Array(N + 1);
+    startCandOf.fill(-1);
     const closed = new Uint8Array(N + 1);
 
     const heap = new MinHeap();
-    const sEdge = sSnap.edge;
-    const eEdge = eSnap.edge;
+    const [ex0, ey0] = ePrimary.xy;
 
-    // 仮想始点から始点エッジの両端点へ投入
-    const sA = nodes[sEdge.a], sB = nodes[sEdge.b];
-    const dSA = Math.hypot(sx - sA.x, sy - sA.y);
-    const dSB = Math.hypot(sx - sB.x, sy - sB.y);
-    gScore[sEdge.a] = dSA;
-    heap.push(dSA + Math.hypot(ex - sA.x, ey - sA.y), sEdge.a);
-    if (dSB < gScore[sEdge.b]) {
-      gScore[sEdge.b] = dSB;
-      heap.push(dSB + Math.hypot(ex - sB.x, ey - sB.y), sEdge.b);
+    // 始点側候補エッジすべてから A* を展開（交差点付近の分断・側道対策。オフロード距離に2.5倍ペナルティを掛け、近傍の正規エッジを優先）
+    for (let i = 0; i < sCands.length; i++) {
+      const sc = sCands[i];
+      const [sx, sy] = sc.xy;
+      const se = sc.edge;
+      const sA = nodes[se.a], sB = nodes[se.b];
+      const dSA = sc.distKm * 2.5 + Math.hypot(sx - sA.x, sy - sA.y);
+      const dSB = sc.distKm * 2.5 + Math.hypot(sx - sB.x, sy - sB.y);
+      if (dSA < gScore[se.a]) {
+        gScore[se.a] = dSA;
+        startCandOf[se.a] = i;
+        heap.push(dSA + Math.hypot(ex0 - sA.x, ey0 - sA.y), se.a);
+      }
+      if (dSB < gScore[se.b]) {
+        gScore[se.b] = dSB;
+        startCandOf[se.b] = i;
+        heap.push(dSB + Math.hypot(ex0 - sB.x, ey0 - sB.y), se.b);
+      }
     }
 
-    const eA = nodes[eEdge.a], eB = nodes[eEdge.b];
-    const dEA = Math.hypot(ex - eA.x, ey - eA.y);
-    const dEB = Math.hypot(ex - eB.x, ey - eB.y);
+    // 終点側候補エッジの端点マップを構築
+    const goalTransitions = new Map(); // nodeId -> [{ candIdx, dist }]
+    const addGoalTrans = (nid, candIdx, dist) => {
+      let arr = goalTransitions.get(nid);
+      if (!arr) { arr = []; goalTransitions.set(nid, arr); }
+      arr.push({ candIdx, dist });
+    };
+    for (let j = 0; j < eCands.length; j++) {
+      const ec = eCands[j];
+      const [ex, ey] = ec.xy;
+      const ee = ec.edge;
+      const eA = nodes[ee.a], eB = nodes[ee.b];
+      addGoalTrans(ee.a, j, ec.distKm * 2.5 + Math.hypot(ex - eA.x, ey - eA.y));
+      addGoalTrans(ee.b, j, ec.distKm * 2.5 + Math.hypot(ex - eB.x, ey - eB.y));
+    }
 
     let explored = 0;
     let found = false;
+    let winningGoalCand = 0;
 
     while (heap.size > 0 && explored < maxExplored) {
       const u = heap.pop();
@@ -405,21 +530,17 @@ export function traceRefPath(
       const gu = gScore[u];
       if (gu > maxCost) continue;
 
-      // ゴールエッジ端点に到達したら仮想ゴールへ遷移
-      if (u === eEdge.a) {
-        const ng = gu + dEA;
-        if (ng < gScore[GOAL_ID] && ng <= maxCost) {
-          gScore[GOAL_ID] = ng;
-          parent[GOAL_ID] = u;
-          heap.push(ng, GOAL_ID);
-        }
-      }
-      if (u === eEdge.b) {
-        const ng = gu + dEB;
-        if (ng < gScore[GOAL_ID] && ng <= maxCost) {
-          gScore[GOAL_ID] = ng;
-          parent[GOAL_ID] = u;
-          heap.push(ng, GOAL_ID);
+      const gList = goalTransitions.get(u);
+      if (gList) {
+        for (let k = 0; k < gList.length; k++) {
+          const gt = gList[k];
+          const ng = gu + gt.dist;
+          if (ng < gScore[GOAL_ID] && ng <= maxCost) {
+            gScore[GOAL_ID] = ng;
+            parent[GOAL_ID] = u;
+            winningGoalCand = gt.candIdx;
+            heap.push(ng, GOAL_ID);
+          }
         }
       }
 
@@ -433,7 +554,7 @@ export function traceRefPath(
           gScore[v] = ng;
           parent[v] = u;
           const nv = nodes[v];
-          heap.push(ng + Math.hypot(ex - nv.x, ey - nv.y), v);
+          heap.push(ng + Math.hypot(ex0 - nv.x, ey0 - nv.y), v);
         }
       }
     }
@@ -449,7 +570,12 @@ export function traceRefPath(
     }
     midIds.reverse();
 
-    rawXY = [[sx, sy]];
+    const firstNodeId = midIds[0];
+    const startIdx = firstNodeId !== undefined && startCandOf[firstNodeId] >= 0 ? startCandOf[firstNodeId] : 0;
+    chosenStart = sCands[startIdx];
+    chosenEnd = eCands[winningGoalCand] || ePrimary;
+
+    rawXY = [chosenStart.xy];
     for (let i = 0; i < midIds.length; i++) {
       const n = nodes[midIds[i]];
       const prev = rawXY[rawXY.length - 1];
@@ -458,8 +584,8 @@ export function traceRefPath(
       }
     }
     const last = rawXY[rawXY.length - 1];
-    if (Math.hypot(ex - last[0], ey - last[1]) > 0.004) {
-      rawXY.push([ex, ey]);
+    if (Math.hypot(chosenEnd.xy[0] - last[0], chosenEnd.xy[1] - last[1]) > 0.004) {
+      rawXY.push(chosenEnd.xy);
     }
   }
 
@@ -467,7 +593,6 @@ export function traceRefPath(
 
   // 始点・終点は要求座標（スナップ済み）に一致させつつ中間頂点を簡略化
   const simpXY = simplifyXY(rawXY, simplifyKm);
-  // 元の始点・終点が現実路線に十分近ければスナップ座標を使い、始点は既存チェーン端点を保持
   const path = simpXY.map((p) => toLL(p));
   path[0] = [startLL[0], startLL[1]];
 
@@ -483,7 +608,7 @@ export function traceRefPath(
     radiusKm: minRadiusKm(path, 0.15),
     heading: [hdx / hlen, hdy / hlen],
     traced: true,
-    refLabel: eSnap.label || sSnap.label || '現実路線',
-    endLL: eSnap.ll,
+    refLabel: chosenEnd.label || chosenStart.label || '現実路線',
+    endLL: chosenEnd.ll,
   };
 }

@@ -157,5 +157,6 @@ test('StreetNetwork keeps Urban Control / Agricultural zone (A) sparse compared 
   const urbanCount = buildScenario('R_LOW');
   const agriCount = buildScenario('A');
   assert.ok(urbanCount >= 25, `expected dense urban streets, got ${urbanCount}`);
-  assert.ok(agriCount <= Math.max(8, urbanCount * 0.25), `expected sparse streets in zone A (got ${agriCount} vs urban ${urbanCount})`);
+  assert.ok(agriCount >= 6, `expected rural farm roads to form in zone A, got ${agriCount}`);
+  assert.ok(agriCount <= Math.max(18, urbanCount * 0.45), `expected sparser farm roads in zone A (got ${agriCount} vs urban ${urbanCount})`);
 });

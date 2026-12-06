@@ -180,3 +180,24 @@ test('procedural 2.5D zoned buildings exhibit varied colors, roof/tower multi-pa
     assert.ok(f.properties.h <= cap + 0.05, `${f.properties.z} exceeded height cap ${cap}m: ${f.properties.h}`);
   }
 });
+
+test('buildHubBuildingsGeoJSON emits multi-part 2.5D architecture for ports and airports', async () => {
+  const { buildHubBuildingsGeoJSON } = await import('../js/model/buildings.js');
+  seedFlat(...ORIGIN, 2);
+  const game = createGameState(region);
+  const g = game.world.graph;
+  const ap = g.addNode({ kind: 'airport', ll: offsetLL(ORIGIN, 3, 2), name: '新千歳空港' });
+  const fc = buildHubBuildingsGeoJSON(g);
+  const portParts = fc.features.filter((f) => f.properties.kind === 'port');
+  const airportParts = fc.features.filter((f) => f.properties.nodeId === ap.id);
+
+  assert.ok(portParts.length >= 20, `expected rich multi-part 2.5D port models, got ${portParts.length}`);
+  assert.ok(airportParts.length >= 15, `expected rich multi-part 2.5D airport model, got ${airportParts.length}`);
+  assert.ok(airportParts.some((f) => f.properties.h >= 60), 'airport should include a tall ATC control tower');
+  assert.ok(portParts.some((f) => f.properties.h >= 40), 'port should include tall gantry cranes');
+  for (const f of fc.features) {
+    assert.ok(f.properties.h > f.properties.base, `invalid extrusion height: ${f.properties.h} <= ${f.properties.base}`);
+    assert.ok(/^#[0-9a-f]{6}$/i.test(f.properties.color), `invalid hex color: ${f.properties.color}`);
+  }
+});
+

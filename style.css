@@ -279,6 +279,17 @@ ol.rank li:hover span { color: #2b2fb3; text-decoration: underline; }
   font: 10.5px ui-monospace, monospace; font-weight: 700; color: var(--sub);
   background: var(--bg); border: 1px solid var(--line); border-radius: 5px; padding: 2px 5px;
 }
+.trace-toggle-btn {
+  border: 1px solid var(--line); background: var(--bg); color: var(--sub);
+  padding: 4px 10px; border-radius: 8px; font-size: 11.5px; font-weight: 700;
+  white-space: nowrap; transition: background .12s, color .12s, border-color .12s;
+}
+.trace-toggle-btn:hover { border-color: #7dd3fc; color: #0369a1; }
+.trace-toggle-btn.on {
+  background: #e0f2fe; border-color: #38bdf8; color: #0369a1;
+  box-shadow: 0 1px 4px rgba(14, 165, 233, .22);
+}
+.row .trace-toggle-btn { flex: 1; text-align: center; padding: 6px 10px; }
 .chain-finish {
   border: 0; background: var(--ink); color: #fff;
   padding: 5px 12px; border-radius: 8px; font-size: 11.5px; font-weight: 700;

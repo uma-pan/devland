@@ -65,7 +65,10 @@
         <div class="row"><label>車線</label><div id="mRoadTracks" class="seg" data-opt="roadTracks"></div></div>
         <div class="row"><label>速度</label><div id="mRoadSpeed" class="seg" data-opt="roadSpeed"></div></div>
         <div class="row"><label>曲線</label>
-          <div class="seg" data-opt="curve"><button data-v="smooth">なめらか</button><button data-v="straight">直線</button><button data-v="trace">なぞり</button></div>
+          <div class="seg" data-opt="curve"><button data-v="smooth">なめらか</button><button data-v="straight">直線</button></div>
+        </div>
+        <div class="row"><label>ガイド</label>
+          <button type="button" class="trace-toggle-btn" data-toggle-trace>現実なぞり OFF</button>
         </div>
       </div>
 
@@ -81,7 +84,10 @@
         <div class="row"><label>線数</label><div id="mRailTracks" class="seg" data-opt="railTracks"></div></div>
         <div class="row"><label>速度</label><div id="mRailSpeed" class="seg" data-opt="railSpeed"></div></div>
         <div class="row"><label>曲線</label>
-          <div class="seg" data-opt="curve"><button data-v="smooth">なめらか</button><button data-v="straight">直線</button><button data-v="trace">なぞり</button></div>
+          <div class="seg" data-opt="curve"><button data-v="smooth">なめらか</button><button data-v="straight">直線</button></div>
+        </div>
+        <div class="row"><label>ガイド</label>
+          <button type="button" class="trace-toggle-btn" data-toggle-trace>現実なぞり OFF</button>
         </div>
       </div>
 
@@ -145,9 +151,9 @@
             <div class="seg dq-curve" data-opt="curve">
               <button data-v="smooth" title="なめらか曲線（Q / C で切替）">なめらか</button>
               <button data-v="straight" title="直線（Q / C で切替・Shift押下で一時直線）">直線</button>
-              <button data-v="trace" title="押すと現実の国道/鉄道がうっすら表示され沿線トレースできます（Q / C で切替）">現実なぞり</button>
             </div>
-            <span class="dq-key" title="Q / C / Tab キーで なめらか⇔直線⇔現実なぞり を瞬時切替">Q / C</span>
+            <span class="dq-key" title="Q / C / Tab キーで なめらか⇔直線 を瞬時切替">Q / C</span>
+            <button id="ddTraceBtn" class="trace-toggle-btn" type="button" data-toggle-trace title="押すと現実の国道/鉄道がうっすら表示され沿線トレースできます（R で ON/OFF）">現実なぞり OFF</button>
             <button id="chainFinishBtn" class="chain-finish" type="button" hidden>敷設を終了 ✓</button>
           </div>
           <div id="ddBrushWrap" class="dd-brush-wrap" hidden>

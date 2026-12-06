@@ -1,6 +1,7 @@
 // MapLibre レイヤー定義・2.5D 立体建築(fill-extrusion)・自動生活道路・GIS オーバーレイ切替（7ビュー）
 import { MESH_ZONES } from '../config/constants.js';
 import { toXY } from '../geo.js';
+import { buildHubBuildingsGeoJSON } from '../model/buildings.js';
 
 const EMPTY = { type: 'FeatureCollection', features: [] };
 
@@ -72,14 +73,20 @@ function zoneMatchExpr(prop) {
   return expr;
 }
 
-// 通常モード（建築模型ビュー）：成長した街は淡い都市舗装ベースにして白い2.5Dビル群を主役にする
-const URBAN_GROUND_COLOR = () => [
-  'case',
-  ['==', ['get', 'z'], 'A'], '#d8e7b8',
-  ['>', ['get', 'dev'], 0.08], '#e8e7e2',
-  zoneMatchExpr('color'),
-];
-const URBAN_GROUND_OPACITY = ['interpolate', ['linear'], ['get', 'dev'], 0, 0.36, 0.15, 0.52, 1, 0.68];
+// 通常モード（建築模型ビュー）：未開発は用途色を見せ、開発が進むにつれて滑らかに淡い都市舗装へ馴染ませる
+function URBAN_GROUND_COLOR() {
+  const expr = ['match', ['get', 'z']];
+  for (const [code, def] of Object.entries(MESH_ZONES)) {
+    if (code === 'A') {
+      expr.push(code, '#d8e7b8');
+    } else {
+      expr.push(code, ['interpolate', ['linear'], ['get', 'dev'], 0.0, def.color, 0.32, '#e8e7e2']);
+    }
+  }
+  expr.push('#cccccc');
+  return expr;
+}
+const URBAN_GROUND_OPACITY = ['interpolate', ['linear'], ['get', 'dev'], 0, 0.34, 0.2, 0.50, 1, 0.66];
 
 // ゾーニングツール選択中：用途色をはっきり表示して塗りやすくする
 const ZONING_FILL_COLOR = () => ['interpolate', ['linear'], ['get', 'dev'], 0, zoneMatchExpr('color'), 1, zoneMatchExpr('dark')];
@@ -163,17 +170,17 @@ export function setRefGuideMode(map, mode = null) {
     if (on && opacity != null) map.setPaintProperty(id, 'line-opacity', opacity);
   };
   if (mode === 'road') {
-    show('ref-national-road', true, 0.42);
-    show('ref-pref-road', true, 0.24);
+    show('ref-national-road', true, 0.58);
+    show('ref-pref-road', true, 0.36);
     show('ref-expressway', false);
     show('ref-rail', false);
   } else if (mode === 'highway') {
-    show('ref-expressway', true, 0.48);
-    show('ref-national-road', true, 0.22);
+    show('ref-expressway', true, 0.64);
+    show('ref-national-road', true, 0.30);
     show('ref-pref-road', false);
     show('ref-rail', false);
   } else if (mode === 'rail') {
-    show('ref-rail', true, 0.48);
+    show('ref-rail', true, 0.64);
     show('ref-national-road', false);
     show('ref-pref-road', false);
     show('ref-expressway', false);
@@ -193,74 +200,9 @@ export function initWorldLayers(map) {
     });
   }
 
-  // 現実の国道・高速道路・鉄道路線ガイド（デフォルト非表示。現実なぞり選択時のみ該当種別をうっすら表示）
-  if (map.getSource('gsivt')) {
-    if (!map.getLayer('ref-pref-road')) {
-      map.addLayer({
-        id: 'ref-pref-road',
-        type: 'line',
-        source: 'gsivt',
-        'source-layer': 'RdCL',
-        minzoom: 11,
-        filter: ['==', ['get', 'vt_rdctg'], '都道府県道'],
-        layout: { visibility: 'none', 'line-cap': 'round', 'line-join': 'round' },
-        paint: {
-          'line-color': '#b88c24',
-          'line-width': ['interpolate', ['linear'], ['zoom'], 11, 0.9, 14, 1.9],
-          'line-opacity': 0.24,
-        },
-      });
-    }
-    if (!map.getLayer('ref-national-road')) {
-      map.addLayer({
-        id: 'ref-national-road',
-        type: 'line',
-        source: 'gsivt',
-        'source-layer': 'RdCL',
-        filter: ['in', ['get', 'vt_rdctg'], ['literal', ['国道', '主要道路']]],
-        layout: { visibility: 'none', 'line-cap': 'round', 'line-join': 'round' },
-        paint: {
-          'line-color': '#dc4c3e',
-          'line-width': ['interpolate', ['linear'], ['zoom'], 6, 0.9, 10, 1.6, 14, 2.8],
-          'line-opacity': 0.42,
-        },
-      });
-    }
-    if (!map.getLayer('ref-expressway')) {
-      map.addLayer({
-        id: 'ref-expressway',
-        type: 'line',
-        source: 'gsivt',
-        'source-layer': 'RdCL',
-        filter: ['any', ['==', ['get', 'vt_rdctg'], '高速自動車国道等'], ['==', ['get', 'vt_motorway'], 1]],
-        layout: { visibility: 'none', 'line-cap': 'round', 'line-join': 'round' },
-        paint: {
-          'line-color': '#16a34a',
-          'line-width': ['interpolate', ['linear'], ['zoom'], 6, 1.1, 10, 2.0, 14, 3.4],
-          'line-opacity': 0.48,
-        },
-      });
-    }
-    if (!map.getLayer('ref-rail')) {
-      map.addLayer({
-        id: 'ref-rail',
-        type: 'line',
-        source: 'gsivt',
-        'source-layer': 'RailCL',
-        layout: { visibility: 'none', 'line-cap': 'round', 'line-join': 'round' },
-        paint: {
-          'line-color': '#4338ca',
-          'line-width': ['interpolate', ['linear'], ['zoom'], 6, 1.0, 10, 1.8, 14, 2.8],
-          'line-dasharray': [3, 2],
-          'line-opacity': 0.48,
-        },
-      });
-    }
-  }
-
   initMeshLayers(map);
 
-  for (const id of ['local-streets', 'buildings-3d', 'special-buildings-3d', 'infra-edges', 'infra-nodes', 'draft', 'brush', 'snap']) {
+  for (const id of ['local-streets', 'buildings-3d', 'special-buildings-3d', 'hub-buildings-3d', 'infra-edges', 'infra-nodes', 'draft', 'brush', 'snap']) {
     if (!map.getSource(id)) {
       const opts = (id === 'buildings-3d' || id === 'local-streets')
         ? { type: 'geojson', data: EMPTY, buffer: 48, tolerance: 0.5 }
@@ -333,6 +275,86 @@ export function initWorldLayers(map) {
       'fill-extrusion-vertical-gradient': true,
     },
   });
+
+  // 港湾・空港の 2.5D 複合建築モデル（埠頭・ガントリークレーン・滑走路・管制塔等）
+  map.addLayer({
+    id: 'hub-buildings-3d',
+    type: 'fill-extrusion',
+    source: 'hub-buildings-3d',
+    minzoom: 8.5,
+    paint: {
+      'fill-extrusion-color': ['get', 'color'],
+      'fill-extrusion-height': ['get', 'h'],
+      'fill-extrusion-base': ['get', 'base'],
+      'fill-extrusion-opacity': 0.98,
+      'fill-extrusion-vertical-gradient': true,
+    },
+  });
+
+  // 現実の国道・高速道路・鉄道路線ガイド（ゾーニングや街路の上に配置してなぞり時の視認性を確保）
+  if (map.getSource('gsivt')) {
+    if (!map.getLayer('ref-pref-road')) {
+      map.addLayer({
+        id: 'ref-pref-road',
+        type: 'line',
+        source: 'gsivt',
+        'source-layer': 'RdCL',
+        minzoom: 11,
+        filter: ['==', ['get', 'vt_rdctg'], '都道府県道'],
+        layout: { visibility: 'none', 'line-cap': 'round', 'line-join': 'round' },
+        paint: {
+          'line-color': '#b88c24',
+          'line-width': ['interpolate', ['linear'], ['zoom'], 11, 1.1, 14, 2.2],
+          'line-opacity': 0.36,
+        },
+      });
+    }
+    if (!map.getLayer('ref-national-road')) {
+      map.addLayer({
+        id: 'ref-national-road',
+        type: 'line',
+        source: 'gsivt',
+        'source-layer': 'RdCL',
+        filter: ['in', ['get', 'vt_rdctg'], ['literal', ['国道', '主要道路']]],
+        layout: { visibility: 'none', 'line-cap': 'round', 'line-join': 'round' },
+        paint: {
+          'line-color': '#dc4c3e',
+          'line-width': ['interpolate', ['linear'], ['zoom'], 6, 1.0, 10, 1.8, 14, 3.2],
+          'line-opacity': 0.58,
+        },
+      });
+    }
+    if (!map.getLayer('ref-expressway')) {
+      map.addLayer({
+        id: 'ref-expressway',
+        type: 'line',
+        source: 'gsivt',
+        'source-layer': 'RdCL',
+        filter: ['any', ['==', ['get', 'vt_rdctg'], '高速自動車国道等'], ['==', ['get', 'vt_motorway'], 1]],
+        layout: { visibility: 'none', 'line-cap': 'round', 'line-join': 'round' },
+        paint: {
+          'line-color': '#16a34a',
+          'line-width': ['interpolate', ['linear'], ['zoom'], 6, 1.2, 10, 2.2, 14, 3.6],
+          'line-opacity': 0.64,
+        },
+      });
+    }
+    if (!map.getLayer('ref-rail')) {
+      map.addLayer({
+        id: 'ref-rail',
+        type: 'line',
+        source: 'gsivt',
+        'source-layer': 'RailCL',
+        layout: { visibility: 'none', 'line-cap': 'round', 'line-join': 'round' },
+        paint: {
+          'line-color': '#4338ca',
+          'line-width': ['interpolate', ['linear'], ['zoom'], 6, 1.1, 10, 2.0, 14, 3.2],
+          'line-dasharray': [3, 2],
+          'line-opacity': 0.64,
+        },
+      });
+    }
+  }
 
   // 骨格インフラはビル群の間を鮮明に視認できるよう buildings-3d の上に描画
   map.addLayer({
@@ -724,4 +746,5 @@ export function updateGraphLayers(map, graph) {
   const { edges, nodes } = graph.toGeoJSON();
   map.getSource('infra-edges')?.setData(edges);
   map.getSource('infra-nodes')?.setData(nodes);
+  map.getSource('hub-buildings-3d')?.setData(buildHubBuildingsGeoJSON(graph));
 }

@@ -67,6 +67,7 @@ export function createToolController({
     zone: 'R_LOW',
     brush: 'm',
     curve: 'smooth',
+    trace: false,
     bcat: 'civic',
     building: 'city_hall',
   };
@@ -284,7 +285,7 @@ export function createToolController({
     if (altHeld) return null;
     const existing = snapEdgeOrNode(lngLat, edgeKind);
     if (existing) return existing;
-    if (opt.curve !== 'trace' || shiftHeld) return null;
+    if (!opt.trace || shiftHeld) return null;
     const rg = getRefGraph(INFRA_EDGES[edgeKind].mode);
     const rKm = snapKmAt(lngLat, 16, { minKm: 0.006, maxKm: 1.5 });
     const rHit = snapToRefGraph(rg, [lngLat.lng, lngLat.lat], rKm);
@@ -379,7 +380,7 @@ export function createToolController({
       const ang = Math.round(Math.atan2(b[1] - a[1], b[0] - a[0]) / (Math.PI / 12)) * (Math.PI / 12);
       return arcThenStraight(chain.P, null, toLL([a[0] + Math.cos(ang) * L, a[1] + Math.sin(ang) * L]), R);
     }
-    if (opt.curve === 'trace' && !altHeld) {
+    if (opt.trace && !altHeld) {
       const rg = getRefGraph(INFRA_EDGES[edgeKind].mode);
       const maxSnapKm = snapKmAt(T, 20, { minKm: 0.01, maxKm: 2.0 });
       const simplifyKm = Math.max(0.004, Math.min(0.06, localKmPerPx(T) * 1.4));
@@ -435,14 +436,13 @@ export function createToolController({
     const ev = preview.ev;
     let modeLabel;
     if (shiftHeld) modeLabel = '直線ロック (Shift)';
-    else if (opt.curve === 'trace') {
-      modeLabel = preview.traced
-        ? `現実路線なぞり中（${preview.refLabel || '現実路線'}）[Q/C切替]`
-        : '現実なぞり（線に近づけると吸着）[Q/C切替]';
-    } else if (opt.curve === 'smooth') {
-      modeLabel = 'なめらか [Q/C切替・AltでスナップOFF]';
+    else if (opt.trace && preview.traced) {
+      modeLabel = `現実なぞり中（${preview.refLabel || '現実路線'}）[RでOFF]`;
     } else {
-      modeLabel = '直線 [Q/C切替・AltでスナップOFF]';
+      const curveText = opt.curve === 'straight' ? '直線' : 'なめらか';
+      modeLabel = opt.trace
+        ? `${curveText}＋現実なぞりON [Q/C切替・RでOFF]`
+        : `${curveText} [Q/C切替・Rで現実なぞり・AltでスナップOFF]`;
     }
     if (altHeld) modeLabel += '・スナップOFF';
     const capStr = ev.capacity >= 10000 ? `${(ev.capacity / 10000).toFixed(1)}万/日` : `${ev.capacity.toLocaleString()}/日`;
@@ -763,6 +763,9 @@ export function createToolController({
   function setOption(key, val) {
     if (key === 'roadTracks' || key === 'roadSpeed' || key === 'railTracks' || key === 'railSpeed') {
       opt[key] = Number(val);
+    } else if (key === 'trace') {
+      opt.trace = Boolean(val);
+      refCache.dirty = true;
     } else {
       opt[key] = val;
     }
@@ -964,7 +967,7 @@ export function createToolController({
       const now = performance.now();
       if (!map.isMoving() && now - lastHoverCheck >= 100) {
         lastHoverCheck = now;
-        const f = map.queryRenderedFeatures(e.point, { layers: ['infra-nodes', 'special-buildings-3d', 'infra-edges', 'buildings-3d', 'mesh-fill'] });
+        const f = map.queryRenderedFeatures(e.point, { layers: ['infra-nodes', 'hub-buildings-3d', 'special-buildings-3d', 'infra-edges', 'buildings-3d', 'mesh-fill'] });
         map.getCanvas().style.cursor = f.length ? 'pointer' : '';
       }
     }
@@ -1013,6 +1016,8 @@ export function createToolController({
     } else if (tool === 'view') {
       const nodeFeat = map.queryRenderedFeatures(e.point, { layers: ['infra-nodes'] })[0];
       if (nodeFeat) { onInspect({ kind: 'node', id: nodeFeat.properties.id }); return; }
+      const hubFeat = map.queryRenderedFeatures(e.point, { layers: ['hub-buildings-3d'] })[0];
+      if (hubFeat && hubFeat.properties.nodeId) { onInspect({ kind: 'node', id: hubFeat.properties.nodeId }); return; }
       const nearNode = game.world.graph.findNearestNode(ll, snapKmAt(e.lngLat, 14, { minKm: 0.012, maxKm: 1.5 }), (n) => INFRA_NODES[n.kind].isFacility);
       if (nearNode) { onInspect({ kind: 'node', id: nearNode.node.id }); return; }
       const sbFeat = map.queryRenderedFeatures(e.point, { layers: ['special-buildings-3d'] })[0];
@@ -1093,8 +1098,11 @@ export function createToolController({
       onUIUpdate();
     } else if ((tool === 'road' || tool === 'rail') && (lk === 'q' || lk === 'c' || e.key === 'Tab')) {
       if (e.key === 'Tab') e.preventDefault();
-      const modes = ['smooth', 'straight', 'trace'];
-      opt.curve = modes[(modes.indexOf(opt.curve) + 1) % modes.length];
+      opt.curve = opt.curve === 'smooth' ? 'straight' : 'smooth';
+      onUIUpdate();
+      redrawPreview();
+    } else if ((tool === 'road' || tool === 'rail') && lk === 'r') {
+      opt.trace = !opt.trace;
       refCache.dirty = true;
       onUIUpdate();
       redrawPreview();

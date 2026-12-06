@@ -523,3 +523,86 @@ export class BuildingRegistry {
     }
   }
 }
+
+// 港湾・空港ノード（初期ゲートウェイ含む）の 2.5D 複合施設モデル（埠頭・ガントリークレーン・滑走路・管制塔等）
+export function buildHubBuildingsGeoJSON(graph) {
+  const features = [];
+  if (!graph?.nodes) return { type: 'FeatureCollection', features };
+
+  for (const node of graph.nodes.values()) {
+    if (node.kind !== 'port' && node.kind !== 'airport') continue;
+    const [cx, cy] = node.xy || toXY(node.ll);
+    const pushBox = (dx, dy, w, d, h, base, color) => {
+      features.push({
+        type: 'Feature',
+        properties: { nodeId: node.id, kind: node.kind, h, base, color },
+        geometry: { type: 'Polygon', coordinates: boxPoly(cx, cy, dx, dy, w, d) },
+      });
+    };
+    const pushNgon = (dx, dy, rx, ry, h, base, color, sides = 12) => {
+      features.push({
+        type: 'Feature',
+        properties: { nodeId: node.id, kind: node.kind, h, base, color },
+        geometry: { type: 'Polygon', coordinates: ngonPoly(cx, cy, dx, dy, rx, ry, sides) },
+      });
+    };
+
+    if (node.kind === 'port') {
+      // コンクリート埠頭・桟橋ベース
+      pushBox(0, 0, 0.25, 0.16, 3.0, 0, '#cbd5e1');
+      pushBox(-0.07, -0.095, 0.05, 0.055, 2.8, 0, '#94a3b8');
+      pushBox(0.06, -0.095, 0.05, 0.055, 2.8, 0, '#94a3b8');
+      // 旅客フェリーターミナル（ブルーガラス＋白い屋根）
+      pushBox(-0.068, 0.025, 0.088, 0.056, 17, 3.0, '#0ea5e9');
+      pushBox(-0.068, 0.025, 0.094, 0.062, 20, 17, '#f8fafc');
+      pushNgon(-0.068, 0.025, 0.022, 0.022, 26, 20, '#38bdf8', 10);
+      // 物流倉庫×2
+      pushBox(0.055, 0.036, 0.092, 0.044, 14, 3.0, '#475569');
+      pushBox(0.055, 0.036, 0.086, 0.036, 16.5, 14, '#e2e8f0');
+      pushBox(0.065, -0.014, 0.066, 0.032, 12, 3.0, '#334155');
+      // カラフルなコンテナヤード
+      pushBox(-0.015, -0.038, 0.036, 0.016, 10, 3.0, '#dc2626');
+      pushBox(0.026, -0.038, 0.032, 0.016, 12, 3.0, '#2563eb');
+      pushBox(-0.012, -0.058, 0.032, 0.014, 8.5, 3.0, '#f59e0b');
+      pushBox(0.028, -0.058, 0.028, 0.014, 10.5, 3.0, '#10b981');
+      // 紅白ガントリークレーン×2（脚＋高架ブーム）
+      for (const gx of [-0.07, 0.06]) {
+        pushBox(gx - 0.012, -0.088, 0.008, 0.014, 42, 2.8, '#dc2626');
+        pushBox(gx + 0.012, -0.088, 0.008, 0.014, 42, 2.8, '#dc2626');
+        pushBox(gx, -0.095, 0.016, 0.062, 39, 33, '#ef4444');
+        pushBox(gx, -0.088, 0.032, 0.016, 46, 42, '#f8fafc');
+      }
+      // 港湾管制マスト／灯台
+      pushNgon(-0.11, 0.052, 0.01, 0.01, 32, 3.0, '#f8fafc', 8);
+      pushNgon(-0.11, 0.052, 0.012, 0.012, 37, 32, '#ef4444', 8);
+    } else if (node.kind === 'airport') {
+      // 空港敷地エプロン・誘導路
+      pushBox(0, 0, 0.78, 0.24, 2.0, 0, '#cbd5e1');
+      // 長大アスファルト滑走路＋白線センターライン
+      pushBox(0, -0.058, 0.74, 0.068, 2.8, 2.0, '#334155');
+      for (const rx of [-0.30, -0.18, -0.06, 0.06, 0.18, 0.30]) {
+        pushBox(rx, -0.058, 0.055, 0.008, 3.3, 2.8, '#f8fafc');
+      }
+      // 誘導路
+      pushBox(0, 0.004, 0.56, 0.026, 2.6, 2.0, '#64748b');
+      // メイン旅客ターミナル（白大屋根＋シアンガラス＋搭乗ブリッジ翼）
+      pushBox(-0.02, 0.066, 0.24, 0.058, 20, 2.0, '#0ea5e9');
+      pushBox(-0.02, 0.066, 0.252, 0.064, 24, 20, '#f8fafc');
+      pushBox(-0.02, 0.066, 0.11, 0.038, 29, 24, '#38bdf8');
+      // 搭乗フィンガー／ボーディングブリッジ×3
+      for (const jx of [-0.10, -0.02, 0.06]) {
+        pushBox(jx, 0.028, 0.018, 0.034, 13, 2.0, '#1d4ed8');
+      }
+      // 管制塔（白シャフト＋八角ガラス管制室＋白いレーダードーム）
+      pushNgon(0.155, 0.066, 0.014, 0.014, 48, 2.0, '#e2e8f0', 8);
+      pushNgon(0.155, 0.066, 0.024, 0.024, 60, 48, '#0284c7', 8);
+      pushNgon(0.155, 0.066, 0.013, 0.013, 68, 60, '#f8fafc', 10);
+      // 大型格納庫
+      pushBox(-0.23, 0.064, 0.11, 0.066, 20, 2.0, '#475569');
+      pushBox(-0.23, 0.064, 0.104, 0.054, 24, 20, '#cbd5e1');
+    }
+  }
+
+  return { type: 'FeatureCollection', features };
+}
+
