@@ -1,6 +1,7 @@
 // IC の自動設計：高速道路上の地点と一般道上の地点を選ぶと、実際のランプ（道路エッジ）を組んだ IC を生成する。
 //  - ダイヤモンド型：選んだ一般道が近くで高速をまたいでいるとき。交差部の両側に4本の一方通行ランプ、一般道側に2つの交差点
 //  - トランペット型：一般道が高速から離れているとき。ループ＋直結ランプ → 取付道路（料金所＝IC）→ 一般道
+//  - 並行ランプ型：都市高速の真下・脇を一般道が並走しているとき。上下線それぞれの出口・入口ランプ4本で街路へ直接降りる
 // DOM 非依存。planInterchange で計画（プレビュー・費用）を作り、buildInterchange でグラフに反映する
 import { INFRA_EDGES, INFRA_NODES } from '../config/constants.js';
 import { toXY, toLL } from '../geo.js';
@@ -10,8 +11,9 @@ export const IC_FORMS = {
   auto: { id: 'auto', name: '自動', icon: '✨' },
   trumpet: { id: 'trumpet', name: 'トランペット型', icon: '🎺' },
   diamond: { id: 'diamond', name: 'ダイヤモンド型', icon: '🔷' },
+  parallel: { id: 'parallel', name: '並行ランプ型', icon: '🏙️' },
 };
-export const IC_FORM_IDS = ['auto', 'trumpet', 'diamond'];
+export const IC_FORM_IDS = ['auto', 'trumpet', 'diamond', 'parallel'];
 
 const isHighway = (e) => {
   const d = INFRA_EDGES[e.kind];
@@ -94,7 +96,15 @@ export function planInterchange(graph, hLL, rLL, form = 'auto', { snapKm = 0.25 
   if (dot(sub(Rxy, Hxy), n) < 0) n = [-n[0], -n[1]];
 
   const cross = findCrossing(graph, rHit.edge, Hxy, 1.2);
-  let f = form === 'auto' ? (cross ? 'diamond' : 'trumpet') : form;
+  const perpDist = dot(sub(Rxy, Hxy), n);
+  const rDir = segDir(rHit);
+  const roadParallel = Math.abs(dot(rDir, u)) > 0.85;
+  let f = form;
+  if (form === 'auto') {
+    if (cross) f = 'diamond';
+    else if (perpDist < 0.55 && roadParallel) f = 'parallel';
+    else f = 'trumpet';
+  }
   if (f === 'diamond' && !cross) return { ok: false, reason: 'ダイヤモンド型は、高速をまたぐ一般道を選んでください', H: hHit.ll, form: f };
 
   const points = []; // { key, type: 'hw'|'road'|'new', xy }
@@ -135,9 +145,34 @@ export function planInterchange(graph, hLL, rLL, form = 'auto', { snapKm = 0.25 
     return finish(graph, { f, points, edges, icKey: 'tP', H: toLL(X) });
   }
 
+  if (f === 'parallel') {
+    if (!roadParallel) return { ok: false, reason: '並行ランプ型は、高速と並んで走る一般道を選んでください', H: hHit.ll, form: f };
+    if (perpDist > 0.6) return { ok: false, reason: '並行ランプ型は、高速から0.6km以内を並走する一般道を選んでください', H: hHit.ll, form: f };
+    // 選んだ高速地点の真横（一般道上）を基準に、前後へ出口・入口を振り分ける
+    const B = add(Hxy, n, perpDist);
+    const D = 0.6;
+    const hA = hwPoint(add(Hxy, u, -D)), hB = hwPoint(add(Hxy, u, D));
+    if (!hA || !hB) return { ok: false, reason: '高速道路の長さが足りません（選んだ地点の前後に0.6km以上）', H: hHit.ll, form: f };
+    const onRoad = (s) => graph.findNearestEdgePoint(toLL(add(B, u, s)), 0.1, isLocalRoad);
+    const t = [-0.3, -0.1, 0.1, 0.3].map(onRoad);
+    if (t.some((x) => !x)) return { ok: false, reason: '一般道の長さが足りません（選んだ地点の前後に0.3km以上並走が必要）', H: hHit.ll, form: f };
+    P('hA', 'hw', hA.xy); P('hB', 'hw', hB.xy);
+    t.forEach((x, i) => P(`t${i}`, 'road', x.xy));
+    const [t0, t1, t2, t3] = t.map((x) => x.xy);
+    // 左側通行：一般道側（n 側）の本線は +u 向き、反対側は −u 向き。真下を走る街路でも重ならないよう少し膨らませる
+    const k = 0.2, kt = 0.1, bulge = Math.max(0.05, perpDist * 0.25);
+    // a→b を進行方向 dir（±u）・横ずれ off でなめらかにつなぐ
+    const arc = (a, b, dir, ka, kb, off) => cubic(a, add(add(a, u, ka * dir), n, off), add(add(b, u, -kb * dir), n, off), b);
+    const ramp = (from, to, xy) => edges.push({ from, to, xy, kind: 'ramp', tracks: 1, oneway: true, spd: 50 });
+    ramp('hA', 't1', arc(hA.xy, t1, 1, k, kt, bulge)); // +u 出口
+    ramp('t2', 'hB', arc(t2, hB.xy, 1, kt, k, bulge)); // +u 入口
+    ramp('hB', 't3', arc(hB.xy, t3, -1, k, kt, -bulge)); // −u 出口
+    ramp('t0', 'hA', arc(t0, hA.xy, -1, kt, k, -bulge)); // −u 入口
+    return finish(graph, { f, points, edges, icKey: 't1', H: hHit.ll });
+  }
+
   // トランペット型
-  const perpDist = dot(sub(Rxy, Hxy), n);
-  if (perpDist < 0.55) return { ok: false, reason: `一般道が高速に近すぎます（0.55km以上離すか、高速をまたぐ道路でダイヤモンド型に）`, H: hHit.ll, form: f };
+  if (perpDist < 0.55) return { ok: false, reason: `一般道が高速に近すぎます（0.55km以上離すか、高速をまたぐ道路でダイヤモンド型・並走する道路で並行ランプ型に）`, H: hHit.ll, form: f };
   // ループは一般道と反対側に置く
   const side = dot(sub(Rxy, Hxy), u) >= 0 ? 1 : -1;
   const us = [u[0] * side, u[1] * side];
