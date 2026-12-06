@@ -6,7 +6,7 @@
 //  元の地上部分は側道として残して交差道路と信号交差点でつなぐ。
 //  高架の取り付け部（地上→高架の分かれ目）は信号のない分流・合流部になる。
 // DOM 非依存。planOverpass で計画（プレビュー・費用）を作り、buildOverpass でグラフに反映する
-import { INFRA_EDGES } from '../config/constants.js';
+import { INFRA_EDGES, INFRA_GRADES } from '../config/constants.js';
 import { toXY, toLL } from '../geo.js';
 import { evaluateInfraEdge, resolveEdgeGrade } from './cost.js';
 import { junctionType } from './junctions.js';
@@ -22,6 +22,10 @@ const surface = (e) => (e.grade || 'surface') === 'surface';
 const isSurfaceRoad = (e) => e.mode === 'road' && !INFRA_EDGES[e.kind]?.ramp && surface(e);
 // 踏切ができる鉄道（路面電車・モノレールは除く）
 const isCrossRail = (e) => e.mode === 'rail' && surface(e) && e.kind !== 'tram' && e.kind !== 'monorail';
+// 高架・地下も含めた道路・鉄道（すでに立体交差になっているかの案内用）
+const isAnyCrossable = (e) => (e.mode === 'road' && !INFRA_EDGES[e.kind]?.ramp) || (e.mode === 'rail' && e.kind !== 'tram');
+const kindName = (e) => INFRA_EDGES[e.kind]?.short || INFRA_EDGES[e.kind]?.name || '';
+const gradeName = (e) => INFRA_GRADES[e.grade || 'surface']?.name || '';
 const isSurfaceLocal = (e) => !!INFRA_EDGES[e.kind]?.directAccess && (e.grade || 'surface') === 'surface';
 const sub = (a, b) => [a[0] - b[0], a[1] - b[1]];
 const dot = (a, b) => a[0] * b[0] + a[1] * b[1];
@@ -63,6 +67,25 @@ function segIntersect(p, p2, q, q2) {
   const u = (qp[0] * r[1] - qp[1] * r[0]) / den;
   if (t <= 1e-6 || t >= 1 - 1e-6 || u <= 1e-6 || u >= 1 - 1e-6) return null;
   return { pt: [p[0] + r[0] * t, p[1] + r[1] * t], t };
+}
+
+// 道路・鉄道 E と交わる相手（filter）のうち、P にいちばん近い交差地点
+function nearestCrossing(graph, E, P, maxKm, filter) {
+  let best = null;
+  for (const o of graph.edges.values()) {
+    if (o.id === E.id || !filter(o)) continue;
+    const [ax0, ay0, ax1, ay1] = E.bboxXY, [bx0, by0, bx1, by1] = o.bboxXY;
+    if (bx1 < ax0 || bx0 > ax1 || by1 < ay0 || by0 > ay1) continue;
+    for (let i = 0; i < E.xy.length - 1; i++) {
+      for (let j = 0; j < o.xy.length - 1; j++) {
+        const x = segIntersect(E.xy[i], E.xy[i + 1], o.xy[j], o.xy[j + 1]);
+        if (!x) continue;
+        const d = dist(x.pt, P);
+        if (d <= maxKm && (!best || d < best.d)) best = { d, X: x.pt, edge: o };
+      }
+    }
+  }
+  return best;
 }
 
 // 交差点 node で、道路 e のまっすぐ向こう側に続く道路
@@ -112,7 +135,16 @@ export function planOverpass(graph, ll, { nodeId = null, snapKm = 0.2, searchKm 
     const hR = graph.findNearestEdgePoint(ll, snapKm, isSurfaceRoad);
     const hT = graph.findNearestEdgePoint(ll, snapKm, isCrossRail);
     const llXY = toXY(ll);
-    const hit = hR && hT ? (dist(hR.xy, llXY) <= dist(hT.xy, llXY) ? hR : hT) : (hR || hT);
+    let hit = hR && hT ? (dist(hR.xy, llXY) <= dist(hT.xy, llXY) ? hR : hT) : (hR || hT);
+    // 高架・地下の道路・鉄道を指しているときは、すでに立体交差になっていることを伝える
+    const hAny = graph.findNearestEdgePoint(ll, snapKm, (e) => isAnyCrossable(e) && !surface(e));
+    if (hAny && (!hit || dist(hAny.xy, llXY) < dist(hit.xy, llXY) - 1e-4)) {
+      const c = nearestCrossing(graph, hAny.edge, hAny.xy, searchKm, (o) => isAnyCrossable(o) && (o.grade || 'surface') !== (hAny.edge.grade || 'surface'));
+      const me = `${kindName(hAny.edge)}はすでに${gradeName(hAny.edge)}です`;
+      return c
+        ? { ok: false, reason: `${me}。${kindName(c.edge)}（${gradeName(c.edge)}）とは上下ですれ違っています（立体交差済み）`, X: toLL(c.X) }
+        : { ok: false, reason: `${me}（地上の道路・鉄道を選ぶと立体交差にできます）` };
+    }
     if (!hit) return { ok: false, reason: '立体交差にしたい道路・鉄道（地上）の上を選んでください' };
     E = hit.edge;
     const onRail = E.mode === 'rail';
@@ -155,6 +187,8 @@ export function planOverpass(graph, ll, { nodeId = null, snapKm = 0.2, searchKm 
       scan(isCrossRail, 'bridge');
     }
     if (!best) {
+      const c = nearestCrossing(graph, E, P, searchKm, (o) => isAnyCrossable(o) && !surface(o));
+      if (c) return { ok: false, reason: `${kindName(c.edge)}は${gradeName(c.edge)}なので、ここはすでに立体交差になっています`, X: toLL(c.X) };
       return { ok: false, reason: onRail ? '近くに踏切がありません（道路と交わる地点の0.45km以内を選んでください）' : '近くに交差する道路・鉄道がありません（交わる地点の0.45km以内を選んでください）' };
     }
     mode = best.type;

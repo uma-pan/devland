@@ -140,3 +140,16 @@ test('highways: lift the highway over a general road, or bridge the general road
     assert.ok(Number.isFinite(runDijkstra(buildAdjacency(g, 'road'), e.fromNode.id, 999).dist.get(e.toNode.id)));
   }
 });
+
+test('pointing at a road that is already elevated explains it is already grade-separated', () => {
+  const g = new InfraGraph();
+  g.addEdgePath([off(0, -3), off(0.5, 3)], 'highway', { grade: 'elevated' });
+  g.addEdgePath([off(-3, 0.1), off(3, 0)], 'arterial');
+  const onHw = planOverpass(g, off(0.28, 0.25));
+  assert.equal(onHw.ok, false);
+  assert.match(onHw.reason, /すでに高架/);
+  assert.match(onHw.reason, /立体交差済み/);
+  const onRoad = planOverpass(g, off(0.4, 0.05));
+  assert.equal(onRoad.ok, false);
+  assert.match(onRoad.reason, /すでに立体交差/);
+});
