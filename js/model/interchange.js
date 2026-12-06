@@ -133,9 +133,9 @@ export function planInterchange(graph, hLL, rLL, form = 'auto', { snapKm = 0.25 
     if (dot(sub(Rxy, X), n) < 0) u = [-u[0], -u[1]], n = [-n[0], -n[1]], v = [-v[0], -v[1]];
     if (Math.abs(dot(v, perp(u))) < 0.5) return { ok: false, reason: '一般道が高速と斜めに交わりすぎています（30°以上の角度が必要）', H: hHit.ll, form: f };
     // コンパクト型：ランプは本線から W km 横に寄って並走し、交差道路にはその横ずれの位置で取り付く
-    const W = 0.045;
+    const W = 0.018; // 高架のすぐ脇（約18m）
     const sinX = Math.abs(dot(v, perp(u)));
-    const D = compact ? 0.3 : 0.42, S = compact ? W / sinX : 0.2;
+    const D = compact ? 0.18 : 0.42, S = compact ? W / sinX : 0.2;
     const hA = hwPoint(add(X, u, -D)), hB = hwPoint(add(X, u, D));
     if (!hA || !hB) return { ok: false, reason: `高速道路の長さが足りません（交差部の前後に${D + 0.05}km以上）`, H: hHit.ll, form: f };
     const tPlus = graph.findNearestEdgePoint(toLL(add(X, v, S)), 0.08, (e) => e.id === rHit.edge.id || isLocalRoad(e));
@@ -148,7 +148,7 @@ export function planInterchange(graph, hLL, rLL, form = 'auto', { snapKm = 0.25 
     if (compact) {
       // 本線から横へ W 寄せたあと、本線と平行に交差道路まで降りる（＝本線脇の並走ランプ）
       const side = (h, t, sgn, toward) => {
-        const shift = cubic(h.xy, add(h.xy, h.dir, 0.06 * toward), add(add(h.xy, u, 0.1 * toward), n, W * sgn), add(add(h.xy, u, 0.16 * toward), n, W * sgn), 10);
+        const shift = cubic(h.xy, add(h.xy, h.dir, 0.03 * toward), add(add(h.xy, u, 0.05 * toward), n, W * sgn), add(add(h.xy, u, 0.08 * toward), n, W * sgn), 10);
         return [...shift, ...straight(shift.at(-1), t, 0.05).slice(1)];
       };
       ramp('hA', 'tP', side(hA, tPlus.xy, 1, 1));

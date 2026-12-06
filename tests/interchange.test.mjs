@@ -102,12 +102,18 @@ test('compact IC: ramps hug an elevated urban expressway and meet the cross road
   assert.ok(plan.ok, plan.reason);
   assert.equal(plan.form, 'compact');
   assert.equal(plan.edges.length, 4);
-  // ランプは本線から 0.08km 以内に収まる（場所を取らない）
+  // ランプは本線から 25m 以内・交差部の前後 0.2km 以内に収まる（場所を取らない）
   const [hx, hy] = toXY(off(0, 0));
-  for (const e of plan.edges) for (const p of e.xy) assert.ok(Math.abs(p[1] - hy) < 0.08, `${p[1] - hy}`);
+  const [cx] = toXY(off(1, 0));
+  for (const e of plan.edges) {
+    for (const p of e.xy) {
+      assert.ok(Math.abs(p[1] - hy) < 0.025, `${p[1] - hy}`);
+      assert.ok(Math.abs(p[0] - cx) < 0.2, `${p[0] - cx}`);
+    }
+  }
   // 交差道路側の取り付き（交差点）は高架の真横
   const tP = plan.points.find((p) => p.key === 'tP');
-  assert.ok(Math.abs(tP.xy[1] - hy) < 0.07);
+  assert.ok(Math.abs(tP.xy[1] - hy) < 0.025);
   const r = buildInterchange(g, plan, { name: '都市IC' });
   assert.equal(r.edges.length, 4);
   for (const end of [road.fromNode.id, road.toNode.id]) {
