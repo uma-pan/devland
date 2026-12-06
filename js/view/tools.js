@@ -7,6 +7,7 @@ import { suggestFacilityName } from '../config/places.js';
 import { evaluateInfraEdge, evaluateUpgradeCost, resolveEdgeGrade } from '../model/cost.js';
 import { edgeKindsCompatible, nodeAcceptsKind, normAngle } from '../model/graph.js';
 import { hubFootprintPreview } from '../model/buildings.js';
+import { snapBuildingToRoad, buildingFootprintRing } from '../model/roadSnap.js';
 import { parseCellKey } from '../model/grid.js';
 import { buildRefGraph, snapToRefGraph, traceRefPath } from '../model/refTrace.js';
 import { REF_ROAD_LAYERS, REF_RAIL_LAYERS } from './mapLayers.js';
@@ -17,6 +18,7 @@ import { planOverpass, buildOverpass } from '../model/overpass.js';
 import { JUNCTION_FORMS, formOf, formsFor, formCost, junctionType } from '../model/junctions.js';
 
 const EMPTY = { type: 'FeatureCollection', features: [] };
+const esc = (s) => String(s ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
 const fc = (features) => ({ type: 'FeatureCollection', features });
 const BRUSH_KM = { s: 0.25, m: 0.6, l: 1.2 };
 // 撤去時に戻ってくる建設費の割合（用地・資材の売却）
@@ -1099,7 +1101,42 @@ export function createToolController({
     });
   }
 
-  async function placeBuilding(lngLat) {
+  // CS2 風：特別建物は近くの一般道・街路に正面を向けて吸着する（Alt を押している間は自由配置）
+  let buildingFree = false;
+  function buildingPlacement(lngLat, altKey = false) {
+    const game = getGame();
+    const ll = [lngLat.lng, lngLat.lat];
+    const snap = altKey ? null : snapBuildingToRoad(game.world, ll, opt.building);
+    return snap ? { ...snap, snapped: true } : { ll, angle: 0, snapped: false };
+  }
+  function buildingHover(e) {
+    const game = getGame();
+    const def = SPECIAL_BUILDINGS[opt.building];
+    if (!def) { setBrushData(null); return; }
+    const p = buildingPlacement(e.lngLat, e.originalEvent?.altKey);
+    const feats = [{ type: 'Feature', properties: { part: p.snapped ? 'site' : 'free' }, geometry: { type: 'Polygon', coordinates: [buildingFootprintRing(opt.building, p.ll, p.angle)] } }];
+    if (p.snapped) feats.push({ type: 'Feature', properties: { part: 'runway' }, geometry: { type: 'Polygon', coordinates: [frontRing(p)] } });
+    setBrushData(fc(feats));
+    setSnapPoint(p.snapped ? p.front[0] : null);
+    const tip = tipEl();
+    if (tip) {
+      const overlap = game.world.buildings?.hasOverlap(p.ll, opt.building);
+      tip.innerHTML = p.snapped
+        ? `🔗 <b>${esc(p.road.name)}</b>に面して建てます（道路に接続）${overlap ? '<br><span class="neg">⚠ 近くに別の特別建物があります</span>' : ''}<br><small>道路沿いに自動で向きを合わせます・Alt で自由配置</small>`
+        : `<span class="neg">⚠ 近くに道路がありません</span>：道路に面していない建物は効果・来訪者が<b>半減</b>します<br><small>一般道の近くにカーソルを寄せると吸着します</small>`;
+      placeTip(tip, e.point);
+    }
+  }
+  // 建物正面から道路への取付部（プレビューの濃い帯）
+  function frontRing(p) {
+    const [a, b] = p.front.map((q) => toXY(q));
+    const dx = b[0] - a[0], dy = b[1] - a[1];
+    const L = Math.hypot(dx, dy) || 1;
+    const w = 0.012, nx = (-dy / L) * w, ny = (dx / L) * w;
+    return [[a[0] + nx, a[1] + ny], [b[0] + nx, b[1] + ny], [b[0] - nx, b[1] - ny], [a[0] - nx, a[1] - ny], [a[0] + nx, a[1] + ny]].map((q) => toLL(q));
+  }
+
+  async function placeBuilding(lngLat, altKey = false) {
     const game = getGame();
     const buildings = game?.world?.buildings;
     if (!buildings) return;
@@ -1110,8 +1147,9 @@ export function createToolController({
       log(`資金が足りません（${formatYen(def.cost)}）`);
       return;
     }
-    const ll = [lngLat.lng, lngLat.lat];
-    await ensureAround(ll[0], ll[1], 1);
+    await ensureAround(lngLat.lng, lngLat.lat, 1);
+    const place = buildingPlacement(lngLat, altKey);
+    const ll = place.ll;
     const t = sampleTerrain(ll[0], ll[1]);
     if (t && (t.isWater || t.buildable < 0.22)) {
       log(`${def.name}は水域や急斜面には建設できません`);
@@ -1122,9 +1160,10 @@ export function createToolController({
       return;
     }
     const name = autoBuildingName(ll, kind);
-    const created = buildings.add({ kind, ll, name });
+    const created = buildings.add({ kind, ll, name, angle: place.angle });
     if (!created) return;
-    const snapshot = { id: created.id, kind: created.kind, ll: [...created.ll], name: created.name };
+    buildings.updateRoadAccess(game.world);
+    const snapshot = { id: created.id, kind: created.kind, ll: [...created.ll], name: created.name, angle: created.angle };
     game.money -= def.cost;
     doAction({
       already: true,
@@ -1138,7 +1177,7 @@ export function createToolController({
         game.money += def.cost;
       },
     });
-    log(`${created.name}を建設しました`);
+    log(created.connected ? `${created.name}を建設しました（${created.roadName}に接続）` : `${created.name}を建設しました — ⚠ 道路に面していないため効果が半減します。近くに道路を引くと接続されます`);
     onChanged({ mesh: true, buildings: true, top: true, info: true });
   }
 
@@ -1668,9 +1707,8 @@ export function createToolController({
       if (hit) snap = hit.node.ll;
       setBrushData(null);
     } else if (tool === 'building') {
-      const def = SPECIAL_BUILDINGS[opt.building];
-      const rKm = (def?.footprintKm || 0.16) * 0.55;
-      setBrushData(brushCircle(ll, rKm));
+      buildingHover(e);
+      return;
     } else {
       setBrushData(null);
     }
@@ -1728,7 +1766,7 @@ export function createToolController({
     } else if (tool === 'hub') {
       placeHub(e.lngLat);
     } else if (tool === 'building') {
-      placeBuilding(e.lngLat);
+      placeBuilding(e.lngLat, e.originalEvent.altKey);
     } else if (tool === 'remove') {
       removeAt(e.lngLat);
     } else if (tool === 'line') {

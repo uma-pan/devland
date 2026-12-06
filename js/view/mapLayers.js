@@ -352,6 +352,29 @@ export function initWorldLayers(map) {
     },
   });
 
+  // 道路に面していない特別建物の警告マーカー（CS2 の「道路未接続」アイコン相当）
+  map.addSource('bld-unconnected', { type: 'geojson', data: EMPTY });
+  map.addLayer({
+    id: 'bld-unconnected',
+    type: 'circle',
+    source: 'bld-unconnected',
+    minzoom: 9.5,
+    paint: {
+      'circle-radius': ['interpolate', ['linear'], ['zoom'], 10, 5, 15, 11],
+      'circle-color': '#ef4444',
+      'circle-opacity': 0.9,
+      'circle-stroke-color': '#ffffff',
+      'circle-stroke-width': 2.5,
+    },
+  });
+  map.addLayer({
+    id: 'bld-unconnected-mark',
+    type: 'circle',
+    source: 'bld-unconnected',
+    minzoom: 9.5,
+    paint: { 'circle-radius': ['interpolate', ['linear'], ['zoom'], 10, 1.4, 15, 3], 'circle-color': '#ffffff' },
+  });
+
   // 港湾・空港の 2.5D 複合建築モデル（埠頭・ガントリークレーン・滑走路・管制塔等）
   map.addLayer({
     id: 'hub-buildings-3d',
@@ -693,7 +716,7 @@ export function initWorldLayers(map) {
     },
   });
 
-  map.addLayer({ id: 'brush', type: 'fill', source: 'brush', paint: { 'fill-color': ['case', ['==', ['get', 'part'], 'runway'], '#334155', '#23202e'], 'fill-opacity': ['case', ['==', ['get', 'part'], 'runway'], 0.45, 0.08] } });
+  map.addLayer({ id: 'brush', type: 'fill', source: 'brush', paint: { 'fill-color': ['match', ['get', 'part'], 'runway', '#334155', 'free', '#dc2626', '#23202e'], 'fill-opacity': ['match', ['get', 'part'], 'runway', 0.45, 'free', 0.14, 0.08] } });
   map.addLayer({ id: 'brush-line', type: 'line', source: 'brush', paint: { 'line-color': '#23202e', 'line-width': 1, 'line-dasharray': [2, 2] } });
   map.addLayer({ id: 'snap', type: 'circle', source: 'snap', paint: { 'circle-radius': 6, 'circle-color': 'rgba(0,0,0,0)', 'circle-stroke-color': '#ff5c39', 'circle-stroke-width': 2 } });
 }
@@ -995,6 +1018,17 @@ export function updateBuildingsLayer(map, grid, { zoom = map.getZoom(), bounds =
   layerState.bldEmpty = false;
   layerState.bldBBox = bbox;
   layerState.bldDetail = detail;
+}
+
+// 道路未接続の特別建物に赤いマーカー
+export function updateBuildingAccessMarkers(map, buildings) {
+  const src = map.getSource('bld-unconnected');
+  if (!src || !buildings) return;
+  const bad = buildings.all().filter((b) => b.connected === false);
+  const sig = bad.map((b) => b.id).join(',');
+  if (layerState.unconnSig === sig) return;
+  layerState.unconnSig = sig;
+  src.setData({ type: 'FeatureCollection', features: bad.map((b) => ({ type: 'Feature', properties: { id: b.id }, geometry: { type: 'Point', coordinates: b.ll } })) });
 }
 
 export function updateSpecialBuildingsLayer(map, buildings) {

@@ -247,3 +247,40 @@ test('airport footprint and models follow the node angle; angle survives save', 
   assert.equal(normAngle(195), 15);
   assert.equal(normAngle(-100), 80);
 });
+
+test('special buildings snap to the nearest road facing it, and unconnected ones get half effect', async () => {
+  const { snapBuildingToRoad, buildingRoadAccess, buildingHalfKm } = await import('../js/model/roadSnap.js');
+  const { createGameState: cgs } = await import('../js/model/world.js');
+  const game = cgs(getRegion('hokkaido'), { difficulty: 'easy' });
+  const g = game.world.graph;
+  const base = toXY([141.635, 42.632]);
+  const L = (dx, dy) => toLL([base[0] + dx, base[1] + dy]);
+  g.addEdgePath([L(0, 0), L(2, 0)], 'arterial');
+  const kind = SPECIAL_BUILDING_LIST[0].id || SPECIAL_BUILDING_LIST[0].kind;
+  const half = buildingHalfKm(kind);
+  // 道路の北 0.25km にカーソル → 道路沿い（北側）に吸着し、正面（−y）が南の道路を向く
+  const s = snapBuildingToRoad(game.world, L(1, 0.25), kind);
+  assert.ok(s, 'snapped');
+  const c = toXY(s.ll);
+  assert.ok(Math.abs(c[0] - (base[0] + 1)) < 1e-6);
+  assert.ok(Math.abs(c[1] - base[1] - half - 0.012) < 1e-3, `offset ${c[1] - base[1]}`);
+  assert.ok(Math.abs(s.angle) < 0.1 || Math.abs(Math.abs(s.angle) - 360) < 0.1, `angle ${s.angle}`);
+  // 南側なら 180° 回る
+  const s2 = snapBuildingToRoad(game.world, L(1, -0.25), kind);
+  assert.ok(Math.abs(Math.abs(s2.angle) - 180) < 0.1, `angle ${s2.angle}`);
+  // 遠すぎれば吸着しない
+  assert.equal(snapBuildingToRoad(game.world, L(1, 3), kind), null);
+  const bs = game.world.buildings;
+  const near = bs.add({ kind, ll: s.ll, angle: s.angle });
+  const far = bs.add({ kind, ll: L(1, 3) });
+  bs.updateRoadAccess(game.world);
+  assert.equal(near.connected, true);
+  assert.equal(far.connected, false);
+  assert.equal(buildingRoadAccess(game.world, far).connected, false);
+  const full = bs.evaluateAt(toXY(s.ll));
+  const fx = bs.evaluateAt(toXY(L(1, 3)));
+  if (full.landValueBoost > 0) assert.ok(fx.landValueBoost < full.landValueBoost);
+  const back = new (bs.constructor)();
+  back.deserialize(JSON.parse(JSON.stringify(bs.serialize())));
+  assert.equal(back.get(near.id).angle, near.angle);
+});

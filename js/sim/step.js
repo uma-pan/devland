@@ -15,6 +15,8 @@ export function stepSimulation(game) {
   // Stage 0: 運行系統の経路・本数・輸送力を線路網へ反映
   const fareScale = game.policy?.flags?.pass ? 0.8 : 1;
   if (world.transit) applyTransitService(world, { fareScale });
+  // 特別建物が道路に面しているか（面していなければ効果半減）
+  if (world.buildings?.size) world.buildings.updateRoadAccess(world);
 
   // Stage 1: Node単位の最短所要時間行列（BPR混雑込み）
   const network = computeNetworkState(world.graph);
@@ -60,6 +62,7 @@ export function recomputeDerivedState(game) {
   }
 
   if (game.world.transit) applyTransitService(game.world, { fareScale: game.policy?.flags?.pass ? 0.8 : 1 });
+  if (game.world.buildings?.size) game.world.buildings.updateRoadAccess(game.world);
   const network = computeNetworkState(game.world.graph);
   // 1パス目で保存済み dev から pop / jobs を復元し、2パス目でそれを踏まえたアクセシビリティ・地価・交通を算出
   let accessInfo = computeAccessibility(game.world, network);

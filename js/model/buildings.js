@@ -1,6 +1,7 @@
 // プレイヤー建設の2.5D特別建物レジストリ（配置・撤去・影響評価・複合2.5Dモデル生成・永続化）
 import { toXY, toLL, distKm } from '../geo.js';
 import { SPECIAL_BUILDINGS } from '../config/buildings.js';
+import { buildingRoadAccess } from './roadSnap.js';
 
 const clamp = (v, lo, hi) => (v < lo ? lo : v > hi ? hi : v);
 
@@ -53,18 +54,20 @@ function ngonPoly(cx, cy, dx, dy, rx, ry, sides = 16) {
 function buildModelParts(b) {
   const [cx, cy] = b.xy;
   const parts = [];
+  // 道路に沿わせた向き（度）。モデルのローカル −y 側（正面）が道路を向く
+  const ang = ((b.angle || 0) * Math.PI) / 180;
   const pushBox = (dx, dy, w, d, h, base, color) => {
     parts.push({
       type: 'Feature',
       properties: { id: b.id, kind: b.kind, h, base, color },
-      geometry: { type: 'Polygon', coordinates: boxPoly(cx, cy, dx, dy, w, d) },
+      geometry: { type: 'Polygon', coordinates: ang ? boxPolyR(cx, cy, dx, dy, w, d, ang) : boxPoly(cx, cy, dx, dy, w, d) },
     });
   };
   const pushNgon = (dx, dy, rx, ry, h, base, color, sides = 16) => {
     parts.push({
       type: 'Feature',
       properties: { id: b.id, kind: b.kind, h, base, color },
-      geometry: { type: 'Polygon', coordinates: ngonPoly(cx, cy, dx, dy, rx, ry, sides) },
+      geometry: { type: 'Polygon', coordinates: ang ? ngonPolyR(cx, cy, dx, dy, rx, ry, sides, ang) : ngonPoly(cx, cy, dx, dy, rx, ry, sides) },
     });
   };
 
@@ -357,6 +360,9 @@ const ZERO_EFFECT = Object.freeze({
   pollutionDelta: 0,
 });
 
+// 道路に面していない特別建物の効果倍率（来訪者や従業員がたどり着きにくい）
+export const UNCONNECTED_MULT = 0.5;
+
 export class BuildingRegistry {
   constructor() {
     this.items = new Map(); // id -> { id, kind, ll, xy, name, _halfFoot, _parts }
@@ -382,7 +388,7 @@ export class BuildingRegistry {
     return [...this.items.values()];
   }
 
-  add({ id = null, kind, ll, name = '' }) {
+  add({ id = null, kind, ll, name = '', angle = 0 }) {
     const def = SPECIAL_BUILDINGS[kind];
     if (!def) return null;
     const bid = id || `b${this._seq++}`;
@@ -394,6 +400,9 @@ export class BuildingRegistry {
       ll: [ll[0], ll[1]],
       xy: toXY(ll),
       name: name || def.name,
+      angle: Number(angle) || 0,
+      connected: true,
+      roadName: '',
       _halfFoot: (def.footprintKm || 0.15) * 0.56,
       _parts: null,
     };
@@ -434,7 +443,12 @@ export class BuildingRegistry {
     if (this.items.size === 0) return false;
     for (const b of this.items.values()) {
       const half = Math.max(b._halfFoot, 0.085) + padKm + 0.012;
-      if (Math.abs(x - b.xy[0]) <= half && Math.abs(y - b.xy[1]) <= half) return true;
+      let rx = x - b.xy[0], ry = y - b.xy[1];
+      if (b.angle) {
+        const a = -(b.angle * Math.PI) / 180, c = Math.cos(a), sn = Math.sin(a);
+        [rx, ry] = [rx * c - ry * sn, rx * sn + ry * c];
+      }
+      if (Math.abs(rx) <= half && Math.abs(ry) <= half) return true;
     }
     return false;
   }
@@ -458,7 +472,7 @@ export class BuildingRegistry {
       hit = true;
       const d = Math.sqrt(d2);
       // 滑らかな二次減衰 (中心 1.0 → 半径端 0.0)
-      const w = (1 - d / r) ** 1.35;
+      const w = (1 - d / r) ** 1.35 * (b.connected === false ? UNCONNECTED_MULT : 1);
       const e = def.effects;
       lv += e.landValueBoost * w;
       gr += e.growthBoost * w;
@@ -492,18 +506,20 @@ export class BuildingRegistry {
     for (const b of this.items.values()) {
       const j = SPECIAL_BUILDINGS[b.kind]?.jobs;
       if (!j) continue;
-      jobs.commercial += j.commercial;
-      jobs.office += j.office;
-      jobs.industry += j.industry;
-      jobs.agriculture += j.agriculture;
+      const m = b.connected === false ? UNCONNECTED_MULT : 1;
+      jobs.commercial += j.commercial * m;
+      jobs.office += j.office * m;
+      jobs.industry += j.industry * m;
+      jobs.agriculture += j.agriculture * m;
     }
+    for (const k of Object.keys(jobs)) jobs[k] = Math.round(jobs[k]);
     return jobs;
   }
 
   totalVisitors() {
     let sum = 0;
     for (const b of this.items.values()) {
-      sum += SPECIAL_BUILDINGS[b.kind]?.visitors || 0;
+      sum += (SPECIAL_BUILDINGS[b.kind]?.visitors || 0) * (b.connected === false ? UNCONNECTED_MULT : 1);
     }
     return sum;
   }
@@ -532,7 +548,20 @@ export class BuildingRegistry {
       kind: b.kind,
       ll: [Math.round(b.ll[0] * 1e5) / 1e5, Math.round(b.ll[1] * 1e5) / 1e5],
       name: b.name,
+      ang: b.angle ? b.angle : undefined,
     }));
+  }
+
+  // 各建物が道路に面しているか判定（面していない建物は効果・雇用・来訪者が半減）
+  updateRoadAccess(world) {
+    let changed = false;
+    for (const b of this.items.values()) {
+      const r = buildingRoadAccess(world, b);
+      if (b.connected !== r.connected) changed = true;
+      b.connected = r.connected;
+      b.roadName = r.name || '';
+    }
+    return changed;
   }
 
   deserialize(entries = []) {
@@ -540,7 +569,7 @@ export class BuildingRegistry {
     if (!Array.isArray(entries)) return;
     for (const it of entries) {
       if (!it || !SPECIAL_BUILDINGS[it.kind] || !Array.isArray(it.ll)) continue;
-      this.add({ id: it.id, kind: it.kind, ll: it.ll, name: it.name });
+      this.add({ id: it.id, kind: it.kind, ll: it.ll, name: it.name, angle: it.ang });
     }
   }
 }

@@ -385,12 +385,13 @@ export function renderInspector({ el, game, selected, formatYen, formatPeople, o
     el.innerHTML = `${renderEditableHeader(b.name, 'building', b.id)}<dl>
       <dt>所在地</dt><dd>${esc(admin.fullLabel)}</dd>
       <dt>種別</dt><dd>${esc(def.name)}</dd>
+      <dt>道路接続</dt><dd class="${b.connected === false ? 'minus' : 'plus'}">${b.connected === false ? '⚠ 未接続（効果・雇用・来訪者 半減）' : `✓ ${esc(b.roadName || '道路')}に面しています`}</dd>
       <dt>影響半径</dt><dd>${def.radiusKm.toFixed(1)} km</dd>
       <dt>施設雇用</dt><dd>${formatPeople(jobs)}</dd>
       <dt>1日来訪者</dt><dd>${formatPeople(def.visitors)}/日</dd>
       <dt>年間維持費</dt><dd>${formatYen(def.upkeep)}</dd>
       </dl><p class="muted small" style="margin:8px 0 4px"><b>周辺効果：</b>${bonusLines.join('・') || '—'}</p>
-      <p class="muted small">${esc(def.desc)}</p>${backBtn}`;
+      ${b.connected === false ? '<p class="warn-box">この建物は道路に面していません。近くまで一般道を引くと接続され、効果が満額になります。</p>' : ''}<p class="muted small">${esc(def.desc)}</p>${backBtn}`;
     return;
   }
 

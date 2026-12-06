@@ -26,6 +26,7 @@ import {
   updateLocalStreetsLayer,
   updateBuildingsLayer,
   updateSpecialBuildingsLayer,
+  updateBuildingAccessMarkers,
   updateGraphLayers,
 } from './view/mapLayers.js';
 import { createToolController } from './view/tools.js';
@@ -331,12 +332,22 @@ function scheduleRefStationRefresh(delay = 140) {
 function refreshBuildings() {
   if (!game?.world?.buildings) return;
   updateSpecialBuildingsLayer(map, game.world.buildings);
+  refreshBuildingAccess();
   refreshLabels();
+}
+
+// 特別建物の道路接続を判定し直して未接続マーカーを更新
+function refreshBuildingAccess() {
+  const b = game?.world?.buildings;
+  if (!b) return;
+  if (b.size) b.updateRoadAccess(game.world);
+  updateBuildingAccessMarkers(map, b);
 }
 
 function refreshGraph() {
   if (!game?.world?.graph) return;
   updateGraphLayers(map, game.world.graph);
+  refreshBuildingAccess();
   transitLayer.update(game.world);
   demandLayer.update(game.world);
   refreshLabels();
@@ -1604,6 +1615,7 @@ function animate(now) {
       refreshTop();
       if (dashboard.isOpen()) dashboard.render();
       if (govPanel.isOpen() && !govPanel.isInteracting()) govPanel.render();
+      if (game.world.buildings) updateBuildingAccessMarkers(map, game.world.buildings);
       timelapse.refresh();
       if (game.monthIndex % 2 === 0) {
         pendingSync.full = true;
