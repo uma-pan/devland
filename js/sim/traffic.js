@@ -1,6 +1,7 @@
 // Stage 4: Node/TAZ 単位の OD 推計・多項ロジット輸送分担・交通配分・混雑率と 250m セルへの還元
 import { INFRA_NODES } from '../config/constants.js';
 import { MAX_WAIT_MIN } from '../config/transit.js';
+import { updateJunctionLoads } from '../model/junctions.js';
 
 // 駅の平均待ち時間（分）：運転間隔の半分。系統未設定（旧来の自由運行）は5分
 function stationWaitMin(node) {
@@ -295,6 +296,8 @@ export function stepTraffic(world, network, accessInfo, { policy = null } = {}) 
     n.ridership = Math.round(n.ridership * (1 - ALPHA) + nextR * ALPHA);
     n.congestion = n.capacity > 0 ? clamp(n.ridership / n.capacity, 0, 3.0) : 0;
   }
+  // 一般道の交差点・JCT の交通量（流入道路の断面交通量から）
+  updateJunctionLoads(graph);
 
   // 4. ノード混雑率を 250m セルへ還元（O(N)）
   const nodeAreaCong = new Map();

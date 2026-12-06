@@ -2,6 +2,7 @@
 import { MESH_ZONES } from '../config/constants.js';
 import { toXY } from '../geo.js';
 import { buildHubBuildingsGeoJSON } from '../model/buildings.js';
+import { junctionFeatures } from '../model/junctions.js';
 
 const EMPTY = { type: 'FeatureCollection', features: [] };
 
@@ -949,9 +950,48 @@ export function updateSpecialBuildingsLayer(map, buildings) {
   layerState.specialSig = sig;
 }
 
+// 交差点（信号・ラウンドアバウト・立体交差）と高速 JCT の表示
+function ensureJunctionLayers(map) {
+  if (map.getSource('junctions')) return;
+  map.addSource('junctions', { type: 'geojson', data: EMPTY });
+  map.addSource('junction-shapes', { type: 'geojson', data: EMPTY });
+  const before = map.getLayer('infra-nodes') ? 'infra-nodes' : undefined;
+  map.addLayer({
+    id: 'junction-shapes',
+    type: 'line',
+    source: 'junction-shapes',
+    minzoom: 11,
+    layout: { 'line-cap': 'round', 'line-join': 'round' },
+    paint: {
+      'line-color': ['match', ['get', 's'], 'ring', '#64748b', 'loop', '#94a3b8', '#94a3b8'],
+      'line-width': ['interpolate', ['linear'], ['zoom'], 11, 1.5, 15, 5],
+      'line-opacity': 0.9,
+    },
+  }, before);
+  map.addLayer({
+    id: 'infra-junctions',
+    type: 'circle',
+    source: 'junctions',
+    minzoom: 10,
+    paint: {
+      'circle-radius': ['interpolate', ['linear'], ['zoom'],
+        10, ['match', ['get', 'ctl'], 'signal', 1.5, 3],
+        14, ['match', ['get', 'ctl'], 'signal', 4, 7]],
+      'circle-color': ['match', ['get', 'ctl'], 'roundabout', '#22c55e', 'interchange', '#f97316', 'jct', '#ea580c', '#475569'],
+      'circle-stroke-color': '#ffffff',
+      'circle-stroke-width': ['interpolate', ['linear'], ['zoom'], 10, 0.8, 14, 2],
+      'circle-opacity': ['interpolate', ['linear'], ['zoom'], 10, 0.6, 12, 1],
+    },
+  }, before);
+}
+
 export function updateGraphLayers(map, graph) {
   if (!graph) return;
   const { edges, nodes, crossings } = graph.toGeoJSON();
+  ensureJunctionLayers(map);
+  const jf = junctionFeatures(graph);
+  map.getSource('junctions')?.setData(jf.points);
+  map.getSource('junction-shapes')?.setData(jf.shapes);
   map.getSource('infra-edges')?.setData(edges);
   map.getSource('infra-nodes')?.setData(nodes);
   map.getSource('infra-crossings')?.setData(crossings);

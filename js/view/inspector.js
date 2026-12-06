@@ -10,6 +10,47 @@ import { isRevenueEdgeKind, findLineOfEdge } from '../sim/finance.js';
 import { maxTphForTracks } from '../config/transit.js';
 import { analyzeProfile, profileSVG } from '../model/profile.js';
 import { STATION_LEVELS } from '../sim/stationInfo.js';
+import { JUNCTION_CONTROLS, JUNCTION_CONTROL_IDS, junctionType, controlOf, junctionDelayMin, rampLinks } from '../model/junctions.js';
+
+// 交差点・JCT の詳細と、制御方式（信号／ラウンドアバウト／立体交差）の変更
+function renderJunction(g, n, formatYen, formatPeople, backBtn) {
+  const t = junctionType(g, n);
+  const roads = g.edgesOf(n.id).filter((e) => INFRA_EDGES[e.kind]?.mode === 'road');
+  const kinds = [...new Set(roads.map((e) => INFRA_EDGES[e.kind].short || INFRA_EDGES[e.kind].name))].join('・');
+  const cong = Math.round((n.congestion || 0) * 100);
+  const cars = (v) => `${formatPeople(v).replace(/人$/, '')}台`;
+  if (t === 'jct') {
+    const muni = resolveAdminAt(n.ll[0], n.ll[1])?.muni || '';
+    return `<h3>${esc(n.name || `${muni.replace(/(市|町|村|区)$/, '')}JCT`)}</h3><dl>
+      <dt>種別</dt><dd>高速・バイパスのJCT</dd>
+      <dt>接続</dt><dd>${roads.length}方向（${esc(kinds)}）</dd>
+      <dt>通過交通量</dt><dd>${cars(n.ridership || 0)}/日</dd>
+      <dt>通過の遅れ</dt><dd>なし</dd></dl>
+      <p class="muted small">高速道路・都市高速どうしは、つないだ地点が自動でJCTになり、本線どうしを立体的に直結します（信号・遅れなし）。一般道とは直接つながらないため、高速にICを置いて一般道をICにつなぐ（またはIC から0.8km以内の一般道と自動でランプ接続）と乗り降りできます。</p>${backBtn}`;
+  }
+  if (t !== 'intersection') {
+    return `<h3>${esc(n.name || '道路の接続点')}</h3><p class="muted small">道路の折れ点・端点です（3方向以上の一般道が集まると交差点になります）。</p>${backBtn}`;
+  }
+  const cur = controlOf(n);
+  const delay = junctionDelayMin(g, n);
+  const btns = JUNCTION_CONTROL_IDS.map((id) => {
+    const c = JUNCTION_CONTROLS[id];
+    const on = id === cur;
+    const cap = Math.round((60000 * c.capMult) / 10000);
+    return `<button type="button" class="st-lv${on ? ' on' : ''}" data-junction-control="${id}" data-node-id="${esc(n.id)}"${on ? ' disabled' : ''}>
+      <b>${c.icon} ${c.name}</b><small>容量${cap}万台/日・${on ? '現在' : (c.cost ? formatYen(c.cost) : '無料')}${c.upkeep ? `・維持${formatYen(c.upkeep)}/年` : ''}</small>
+      <small class="muted">${c.desc}</small></button>`;
+  }).join('');
+  return `<h3>${esc(n.name || JUNCTION_CONTROLS[cur].name)}</h3><dl>
+    <dt>種別</dt><dd>${JUNCTION_CONTROLS[cur].icon} ${JUNCTION_CONTROLS[cur].name}</dd>
+    <dt>接続</dt><dd>${roads.length}方向（${esc(kinds)}）</dd>
+    <dt>交通量</dt><dd>${cars(n.ridership || 0)}/日</dd>
+    <dt>処理容量</dt><dd>${cars(n.capacity || 0)}/日</dd>
+    <dt>混雑率</dt><dd class="${cong >= 90 ? 'minus' : ''}">${cong}%</dd>
+    <dt>通過の遅れ</dt><dd class="${delay >= 1 ? 'minus' : ''}">平均 ${delay.toFixed(1)}分/台</dd></dl>
+    <div class="st-levels"><div class="upgrade-title"><span>🚦 交差点の形式を変更</span></div>${btns}</div>
+    ${cong >= 90 ? '<p class="warn-box">交差点が渋滞しています。立体交差にすると信号待ちがなくなります。</p>' : ''}${backBtn}`;
+}
 
 // 区間の縦断図（標高・最急勾配・橋梁/トンネル）
 const profCache = new Map();
@@ -279,6 +320,10 @@ export function renderInspector({ el, game, selected, formatYen, formatPeople, o
   if (selected.kind === 'node') {
     const n = g.getNode(selected.id);
     if (!n) { onClearSelection(); return; }
+    if (n.kind === 'junction') {
+      el.innerHTML = renderJunction(g, n, formatYen, formatPeople, backBtn);
+      return;
+    }
     const def = INFRA_NODES[n.kind];
     const admin = resolveAdminAt(n.ll[0], n.ll[1]);
     const deg = g.degree(n.id);
@@ -295,7 +340,7 @@ export function renderInspector({ el, game, selected, formatYen, formatPeople, o
       <dt>接続路線</dt><dd>${deg} 本（乗換 ${transfers}）</dd>
       <dt>年間維持費</dt><dd>${formatYen(n.upkeep)}</dd>
       ${n.revenue ? `<dt>施設使用料収入</dt><dd class="plus">${formatYen(n.revenue)}/年</dd>` : ''}
-      </dl>${svc.warn}${renderStationLevels(n, formatYen)}${congPct >= 95 ? '<p class="warn-box">拠点の処理容量に近づいています。周辺にバイパス路線や別拠点を分散配置すると混雑が緩和します。</p>' : ''}${n.description ? `<p class="muted small">${esc(n.description)}</p>` : ''}${backBtn}`;
+      </dl>${svc.warn}${renderStationLevels(n, formatYen)}${n.kind === 'ic' ? `<p class="muted small">${g.edgesOf(n.id).some((e) => INFRA_EDGES[e.kind]?.directAccess) ? '一般道が直結しています。' : rampLinks(g).some((r) => r.from === n.id) ? '近くの一般道とランプで接続しています。' : '<span class="minus">一般道とつながっていません。</span>道路ツールで一般道をこのICまで引くと高速に乗り降りできます。'}</p>` : ''}${congPct >= 95 ? '<p class="warn-box">拠点の処理容量に近づいています。周辺にバイパス路線や別拠点を分散配置すると混雑が緩和します。</p>' : ''}${n.description ? `<p class="muted small">${esc(n.description)}</p>` : ''}${backBtn}`;
     return;
   }
 

@@ -2,6 +2,7 @@
 import { toXY, toLL, distKm, pathLengthKm } from '../geo.js';
 import { INFRA_EDGES, INFRA_NODES, TRANSFER_RULES } from '../config/constants.js';
 import { evaluateInfraEdge, evaluateUpgradeCost } from './cost.js';
+import { JUNCTION_CONTROLS } from './junctions.js';
 
 function segProject(p, a, b) {
   const dx = b[0] - a[0];
@@ -132,7 +133,7 @@ export class InfraGraph {
     return this.adj.get(nodeId)?.size || 0;
   }
 
-  addNode({ id = null, kind = 'junction', ll, name = '', level = 1, fixed = false, description = '' }) {
+  addNode({ id = null, kind = 'junction', ll, name = '', level = 1, fixed = false, description = '', control = null }) {
     const def = INFRA_NODES[kind];
     if (!def) throw new Error(`Unknown node kind: ${kind}`);
     const nid = id || this._allocNodeId();
@@ -144,11 +145,12 @@ export class InfraGraph {
       xy: toXY(ll),
       name,
       level,
-      capacity: def.capacity * level,
-      cost: fixed ? 0 : def.cost,
-      upkeep: fixed ? 0 : def.upkeep * level,
+      capacity: def.capacity * level * (JUNCTION_CONTROLS[control]?.capMult || 1),
+      cost: fixed ? 0 : def.cost + (JUNCTION_CONTROLS[control]?.cost || 0),
+      upkeep: fixed ? 0 : def.upkeep * level + (JUNCTION_CONTROLS[control]?.upkeep || 0),
       fixed: !!fixed,
       description,
+      control: control || undefined,
       // 計算派生値（保存不要）
       ridership: 0,
       congestion: 0,
@@ -329,6 +331,8 @@ export class InfraGraph {
         // 1. 同一モード（または互換エッジを持つ）近接ノードへスナップ
         const nearNode = this.findNearestNode(pt, rKm, (n) => {
           if (n.mode !== mode) return false;
+          // 一般道は IC に直結できる（IC で高速と一般道がつながる）
+          if (n.kind === 'ic' && INFRA_EDGES[kind]?.directAccess) return true;
           const inc = this.edgesOf(n.id);
           if (!inc.length) return true;
           return inc.some((e) => edgeKindsCompatible(e.kind, kind));
@@ -651,6 +655,19 @@ export class InfraGraph {
     return n;
   }
 
+  // 交差点の制御方式（信号／ラウンドアバウト／立体交差）を変更
+  setJunctionControl(nodeId, control) {
+    const n = this.nodes.get(nodeId);
+    const ctl = JUNCTION_CONTROLS[control];
+    if (!n || n.kind !== 'junction' || !ctl) return null;
+    n.control = control === 'signal' ? undefined : control;
+    n.capacity = INFRA_NODES.junction.capacity * ctl.capMult;
+    n.cost = ctl.cost;
+    n.upkeep = ctl.upkeep;
+    this._version++;
+    return n;
+  }
+
   // 駅の規模（1〜3）を変更：処理容量・維持費が規模に比例
   setNodeLevel(nodeId, level) {
     const n = this.nodes.get(nodeId);
@@ -784,6 +801,7 @@ export class InfraGraph {
         level: n.level,
         fixed: n.fixed,
         description: n.description || undefined,
+        control: n.control && n.control !== 'signal' ? n.control : undefined,
       })),
       edges: [...this.edges.values()].map((e) => {
         const def = INFRA_EDGES[e.kind];

@@ -11,6 +11,7 @@ import { buildRefGraph, snapToRefGraph, traceRefPath } from '../model/refTrace.j
 import { REF_ROAD_LAYERS, REF_RAIL_LAYERS } from './mapLayers.js';
 import { stationSiteInfo, nearestStationFromNode, STATION_LEVELS } from '../sim/stationInfo.js';
 import { analyzeProfile, profileSVG } from '../model/profile.js';
+import { JUNCTION_CONTROLS, controlOf } from '../model/junctions.js';
 
 const EMPTY = { type: 'FeatureCollection', features: [] };
 const fc = (features) => ({ type: 'FeatureCollection', features });
@@ -251,6 +252,7 @@ export function createToolController({
     const nHit = g.findNearestNode(ll, rKm, (n) => {
       if (chain?.fromNodeId && n.id === chain.fromNodeId) return false;
       if (n.mode !== mode) return false;
+      if (n.kind === 'ic' && INFRA_EDGES[edgeKind]?.directAccess) return true;
       const inc = g.edgesOf(n.id);
       return !inc.length || inc.some((e) => edgeKindsCompatible(e.kind, edgeKind));
     });
@@ -1146,6 +1148,25 @@ export function createToolController({
     else if (e.target.closest('[data-plan-discard]')) discardPlans();
   });
 
+  // ---------- 交差点の形式変更（Undo 対応） ----------
+  function setJunctionControl(nodeId, control) {
+    const game = getGame();
+    const g = game?.world?.graph;
+    const n = g?.getNode(nodeId);
+    const next = JUNCTION_CONTROLS[control];
+    if (!n || n.kind !== 'junction' || !next || controlOf(n) === control) return { ok: false };
+    const cost = next.cost;
+    if (cost > game.money) {
+      log(`資金が足りません（${next.name} ${formatYen(cost)}）`);
+      return { ok: false };
+    }
+    const r = commitGraphAction((gr) => gr.setJunctionControl(nodeId, control), cost);
+    if (!r) return { ok: false };
+    log(`${next.icon} 交差点を${next.name}にしました${cost ? `（${formatYen(cost)}）` : ''}`);
+    onChanged({ graph: true, top: true, info: true });
+    return { ok: true };
+  }
+
   // ---------- 駅の拡張（ホーム増設・Undo 対応） ----------
   function upgradeStation(nodeId, level) {
     const game = getGame();
@@ -1464,6 +1485,12 @@ export function createToolController({
       if (hubFeat && hubFeat.properties.nodeId) { onInspect({ kind: 'node', id: hubFeat.properties.nodeId }); return; }
       const nearNode = game.world.graph.findNearestNode(ll, snapKmAt(e.lngLat, 14, { minKm: 0.012, maxKm: 1.5 }), (n) => INFRA_NODES[n.kind].isFacility);
       if (nearNode) { onInspect({ kind: 'node', id: nearNode.node.id }); return; }
+      // 交差点・JCT
+      const jr = 7;
+      const jFeat = map.getLayer('infra-junctions')
+        ? map.queryRenderedFeatures([[e.point.x - jr, e.point.y - jr], [e.point.x + jr, e.point.y + jr]], { layers: ['infra-junctions'] })[0]
+        : null;
+      if (jFeat) { onInspect({ kind: 'node', id: jFeat.properties.id }); return; }
       const sbFeat = map.queryRenderedFeatures(e.point, { layers: ['special-buildings-3d'] })[0];
       if (sbFeat && sbFeat.properties.id) { onInspect({ kind: 'building', id: sbFeat.properties.id }); return; }
       const nearBld = game.world.buildings?.findNearest(ll, snapKmAt(e.lngLat, 14, { minKm: 0.012, maxKm: 0.8 }));
@@ -1582,6 +1609,7 @@ export function createToolController({
     setOption,
     upgradeEdges,
     upgradeStation,
+    setJunctionControl,
     refreshPlans,
     buildPlans,
     undo,
