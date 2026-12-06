@@ -229,3 +229,21 @@ test('buildHubBuildingsGeoJSON emits multi-part 2.5D architecture and clears exi
 });
 
 
+
+test('airport footprint and models follow the node angle; angle survives save', async () => {
+  const { InfraGraph, normAngle } = await import('../js/model/graph.js');
+  const { isInsideHubFootprint, buildHubBuildingsGeoJSON } = await import('../js/model/buildings.js');
+  const { toXY: xy } = await import('../js/geo.js');
+  const g = new InfraGraph();
+  const n = g.addNode({ kind: 'airport', ll: [141.6, 42.7], name: 'A', angle: 90 });
+  const [cx, cy] = xy(n.ll);
+  // 90°回すと滑走路は南北向き：北0.35kmは敷地内、東0.35kmは敷地外
+  assert.equal(isInsideHubFootprint(g, cx, cy + 0.35, 0), true);
+  assert.equal(isInsideHubFootprint(g, cx + 0.35, cy, 0), false);
+  const back = new InfraGraph();
+  back.deserialize(JSON.parse(JSON.stringify(g.serialize())));
+  assert.equal([...back.nodes.values()][0].angle, 90);
+  assert.ok(buildHubBuildingsGeoJSON(back).features.length > 5);
+  assert.equal(normAngle(195), 15);
+  assert.equal(normAngle(-100), 80);
+});

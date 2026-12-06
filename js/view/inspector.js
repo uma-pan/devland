@@ -418,7 +418,12 @@ export function renderInspector({ el, game, selected, formatYen, formatPeople, o
       <dt>年間維持費</dt><dd>${formatYen(n.upkeep)}</dd>
       ${n.revenue ? `<dt>施設使用料収入</dt><dd class="plus">${formatYen(n.revenue)}/年</dd>` : ''}
       ${n.kind === 'ic' ? delayRows(g, n) : ''}
-      </dl>${svc.warn}${renderStationLevels(n, formatYen)}${n.kind === 'ic' ? renderJunctionForms(g, n, formatYen) : ''}${n.kind === 'ic' ? `<p class="muted small">${g.edgesOf(n.id).some((e) => INFRA_EDGES[e.kind]?.directAccess) ? '一般道が直結しています。' : rampLinks(g).some((r) => r.from === n.id) ? '近くの一般道とランプで接続しています。' : '<span class="minus">一般道とつながっていません。</span>道路ツールで一般道をこのICまで引くと高速に乗り降りできます。'}</p>` : ''}${congPct >= 95 ? '<p class="warn-box">拠点の処理容量に近づいています。周辺にバイパス路線や別拠点を分散配置すると混雑が緩和します。</p>' : ''}${n.description ? `<p class="muted small">${esc(n.description)}</p>` : ''}${backBtn}`;
+      </dl>${n.kind === 'airport' ? `<div class="hub-rotate"><span class="muted small">滑走路の向き <b>${(n.angle || 0)}°</b></span>
+        <button type="button" class="mini-btn" data-hub-rotate="-15" data-node-id="${esc(n.id)}" title="15°時計回り">⟳ 15°</button>
+        <button type="button" class="mini-btn" data-hub-rotate="-5" data-node-id="${esc(n.id)}">⟳ 5°</button>
+        <button type="button" class="mini-btn" data-hub-rotate="5" data-node-id="${esc(n.id)}">⟲ 5°</button>
+        <button type="button" class="mini-btn" data-hub-rotate="15" data-node-id="${esc(n.id)}" title="15°反時計回り">⟲ 15°</button>
+        <button type="button" class="mini-btn" data-hub-rotate="90" data-node-id="${esc(n.id)}" title="90°回転">↻ 90°</button></div>` : ''}${svc.warn}${renderStationLevels(n, formatYen)}${n.kind === 'ic' ? renderJunctionForms(g, n, formatYen) : ''}${n.kind === 'ic' ? `<p class="muted small">${g.edgesOf(n.id).some((e) => INFRA_EDGES[e.kind]?.directAccess) ? '一般道が直結しています。' : rampLinks(g).some((r) => r.from === n.id) ? '近くの一般道とランプで接続しています。' : '<span class="minus">一般道とつながっていません。</span>道路ツールで一般道をこのICまで引くと高速に乗り降りできます。'}</p>` : ''}${congPct >= 95 ? '<p class="warn-box">拠点の処理容量に近づいています。周辺にバイパス路線や別拠点を分散配置すると混雑が緩和します。</p>' : ''}${n.description ? `<p class="muted small">${esc(n.description)}</p>` : ''}${backBtn}`;
     return;
   }
 

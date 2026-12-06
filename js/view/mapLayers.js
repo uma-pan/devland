@@ -693,7 +693,7 @@ export function initWorldLayers(map) {
     },
   });
 
-  map.addLayer({ id: 'brush', type: 'fill', source: 'brush', paint: { 'fill-color': '#23202e', 'fill-opacity': 0.08 } });
+  map.addLayer({ id: 'brush', type: 'fill', source: 'brush', paint: { 'fill-color': ['case', ['==', ['get', 'part'], 'runway'], '#334155', '#23202e'], 'fill-opacity': ['case', ['==', ['get', 'part'], 'runway'], 0.45, 0.08] } });
   map.addLayer({ id: 'brush-line', type: 'line', source: 'brush', paint: { 'line-color': '#23202e', 'line-width': 1, 'line-dasharray': [2, 2] } });
   map.addLayer({ id: 'snap', type: 'circle', source: 'snap', paint: { 'circle-radius': 6, 'circle-color': 'rgba(0,0,0,0)', 'circle-stroke-color': '#ff5c39', 'circle-stroke-width': 2 } });
 }

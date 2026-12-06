@@ -95,6 +95,14 @@ export function defaultNodeKindForEdge(edgeKind) {
   return INFRA_EDGES[edgeKind]?.mode === 'rail' ? 'rail_junction' : 'junction';
 }
 
+// 角度を (-90, 90] 度に正規化（滑走路は180°回すと同じ向き）
+export function normAngle(a) {
+  let v = Number(a) || 0;
+  v = ((v % 180) + 180) % 180;
+  if (v > 90) v -= 180;
+  return Math.round(v * 10) / 10;
+}
+
 export class InfraGraph {
   constructor() {
     /** @type {Map<string, Object>} */
@@ -152,7 +160,7 @@ export class InfraGraph {
     return this.adj.get(nodeId)?.size || 0;
   }
 
-  addNode({ id = null, kind = 'junction', ll, name = '', level = 1, fixed = false, description = '', control = null }) {
+  addNode({ id = null, kind = 'junction', ll, name = '', level = 1, fixed = false, description = '', control = null, angle = 0, ang = null }) {
     const def = INFRA_NODES[kind];
     if (!def) throw new Error(`Unknown node kind: ${kind}`);
     const nid = id || this._allocNodeId();
@@ -171,6 +179,8 @@ export class InfraGraph {
       fixed: !!fixed,
       description,
       control: control || undefined,
+      // 敷地の向き（度・東向き基準の反時計回り。空港の滑走路など）
+      angle: normAngle(ang ?? angle),
       // 計算派生値（保存不要）
       ridership: 0,
       congestion: 0,
@@ -872,6 +882,7 @@ export class InfraGraph {
         fixed: n.fixed,
         description: n.description || undefined,
         control: n.control || undefined,
+        ang: n.angle ? n.angle : undefined,
       })),
       edges: [...this.edges.values()].map((e) => {
         const def = INFRA_EDGES[e.kind];

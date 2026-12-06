@@ -5,7 +5,8 @@ import { INFRA_EDGES, INFRA_NODES, INFRA_GRADES, MESH_ZONES } from '../config/co
 import { SPECIAL_BUILDINGS, SPECIAL_BUILDING_LIST } from '../config/buildings.js';
 import { suggestFacilityName } from '../config/places.js';
 import { evaluateInfraEdge, evaluateUpgradeCost, resolveEdgeGrade } from '../model/cost.js';
-import { edgeKindsCompatible, nodeAcceptsKind } from '../model/graph.js';
+import { edgeKindsCompatible, nodeAcceptsKind, normAngle } from '../model/graph.js';
+import { hubFootprintPreview } from '../model/buildings.js';
 import { parseCellKey } from '../model/grid.js';
 import { buildRefGraph, snapToRefGraph, traceRefPath } from '../model/refTrace.js';
 import { REF_ROAD_LAYERS, REF_RAIL_LAYERS } from './mapLayers.js';
@@ -997,6 +998,50 @@ export function createToolController({
   }
 
   // ---------- 港湾・空港 配置 ----------
+  // ---------- 空港の向き（配置中は R で回転、建設後はインスペクタから） ----------
+  let hubAngle = 0;
+  let lastHubHover = null;
+  // 滑走路番号風の表記（磁方位の1/10・例：東西＝09/27）
+  function runwayLabel(angle) {
+    const brg = (((90 - (angle || 0)) % 180) + 180) % 180; // 北から時計回りの方位（0〜180）
+    const a = Math.round(brg / 10) || 18;
+    const b = a + 18 > 36 ? a - 18 : a + 18;
+    const pad = (v) => String(v).padStart(2, '0');
+    return `${pad(Math.min(a, b))}/${pad(Math.max(a, b))}`;
+  }
+  function hubHover(e) {
+    lastHubHover = e;
+    const tip = tipEl();
+    if (opt.hub !== 'airport') { setBrushData(null); if (tip) tip.hidden = true; return; }
+    const ll = [e.lngLat.lng, e.lngLat.lat];
+    const parts = hubFootprintPreview('airport', ll, hubAngle);
+    setBrushData(fc(parts.map((p) => ({ type: 'Feature', properties: { part: p.part }, geometry: { type: 'Polygon', coordinates: [p.ring] } }))));
+    if (tip) {
+      tip.innerHTML = `✈️ <b>空港</b>・滑走路 <b>${runwayLabel(hubAngle)}</b>（${hubAngle}°）<br><small><b>R</b> で15°回転・<b>Shift+R</b> で逆回転・<b>Alt+R</b> で5°刻み</small>`;
+      placeTip(tip, e.point);
+    }
+  }
+  function rotateHubPreview(step) {
+    hubAngle = normAngle(hubAngle + step);
+    if (lastHubHover) hubHover(lastHubHover);
+  }
+  // 建設済みの空港・港湾の向きを変える（敷地の建物は自動で建て替え）
+  function rotateHub(nodeId, step) {
+    const game = getGame();
+    const n = game?.world?.graph?.getNode(nodeId);
+    if (!n || (n.kind !== 'airport' && n.kind !== 'port')) return { ok: false };
+    const r = commitGraphAction((g) => {
+      const nn = g.getNode(nodeId);
+      nn.angle = normAngle((nn.angle || 0) + step);
+      g._version++;
+      return nn;
+    }, 0);
+    if (!r) return { ok: false };
+    if (n.kind === 'airport') log(`${r.name}の滑走路を ${runwayLabel(r.angle)}（${r.angle}°）に向けました`);
+    onChanged({ graph: true, mesh: true, info: true });
+    return { ok: true };
+  }
+
   async function placeHub(lngLat) {
     const game = getGame();
     const kind = opt.hub;
@@ -1027,9 +1072,9 @@ export function createToolController({
       }
     }
     const name = autoFacilityName(ll, kind);
-    const node = commitGraphAction((g) => g.addNode({ kind, ll, name }), def.cost);
+    const node = commitGraphAction((g) => g.addNode({ kind, ll, name, angle: kind === 'airport' ? hubAngle : 0 }), def.cost);
     if (!node) return;
-    log(`${node.name}を建設しました`);
+    log(`${node.name}を建設しました${kind === 'airport' ? `（滑走路の向き ${runwayLabel(node.angle)}）` : ''}`);
     onChanged({ graph: true, mesh: true, top: true, info: true });
     onBuilt({ type: 'node', node });
   }
@@ -1610,6 +1655,9 @@ export function createToolController({
     } else if (tool === 'facility' && opt.facility === 'overpass') {
       overpassHover(e);
       return;
+    } else if (tool === 'hub') {
+      hubHover(e);
+      return;
     } else if (tool === 'facility') {
       const hit = game.world.graph.findNearestEdgePoint(ll, snapKmAt(e.lngLat, 15, { minKm: 0.008, maxKm: 1.5 }), (ed) => facilityMatchesEdge(opt.facility, ed));
       if (hit) snap = hit.ll;
@@ -1803,6 +1851,8 @@ export function createToolController({
       opt.autoStation = !opt.autoStation;
       onUIUpdate();
       redrawPreview();
+    } else if (tool === 'hub' && lk === 'r') {
+      rotateHubPreview((e.shiftKey ? -1 : 1) * (e.altKey ? 5 : 15));
     } else if ((tool === 'road' || tool === 'rail' || tool === 'facility') && lk === 'r') {
       opt.trace = !opt.trace;
       refCache.dirty = true;
@@ -1824,6 +1874,8 @@ export function createToolController({
     upgradeStation,
     setJunctionControl,
     buildOverpassAt,
+    rotateHub,
+    runwayLabel,
     setEdgeOneway,
     reverseEdge,
     refreshPlans,

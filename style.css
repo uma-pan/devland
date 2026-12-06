@@ -1078,3 +1078,4 @@ body.has-plans .tutorial { top: calc(var(--top) + 64px); }
 .tt-chart i.off { background: rgba(148, 163, 184, 0.3); }
 .tt-axis { display: flex; justify-content: space-between; font-size: 10px; color: #64748b; margin-top: -2px; }
 .line-num { width: 52px; font-size: 12px; padding: 1px 3px; }
+.hub-rotate { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; margin: 6px 0; }

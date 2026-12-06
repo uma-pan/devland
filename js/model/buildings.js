@@ -5,6 +5,27 @@ import { SPECIAL_BUILDINGS } from '../config/buildings.js';
 const clamp = (v, lo, hi) => (v < lo ? lo : v > hi ? hi : v);
 
 // 中心 (cx, cy) から (dx, dy) オフセットした CCW 長方形ポリゴン（km → [lon, lat]）
+// 回転付き（ang ラジアン・中心 (cx,cy) 回り）の箱／多角形：港湾・空港の向き変更に使う
+function rot(cx, cy, x, y, c, s) {
+  return toLL([cx + x * c - y * s, cy + x * s + y * c]);
+}
+function boxPolyR(cx, cy, dx, dy, w, d, ang) {
+  const c = Math.cos(ang), s = Math.sin(ang);
+  const x0 = dx - w * 0.5, x1 = dx + w * 0.5, y0 = dy - d * 0.5, y1 = dy + d * 0.5;
+  const sw = rot(cx, cy, x0, y0, c, s);
+  return [[sw, rot(cx, cy, x1, y0, c, s), rot(cx, cy, x1, y1, c, s), rot(cx, cy, x0, y1, c, s), sw]];
+}
+function ngonPolyR(cx, cy, dx, dy, rx, ry, sides, ang) {
+  const c = Math.cos(ang), s = Math.sin(ang);
+  const ring = [];
+  for (let i = 0; i < sides; i++) {
+    const a = (i / sides) * Math.PI * 2;
+    ring.push(rot(cx, cy, dx + Math.cos(a) * rx, dy + Math.sin(a) * ry, c, s));
+  }
+  ring.push(ring[0]);
+  return [ring];
+}
+
 function boxPoly(cx, cy, dx, dy, w, d) {
   const x0 = cx + dx - w * 0.5;
   const x1 = cx + dx + w * 0.5;
@@ -530,6 +551,17 @@ export const HUB_FOOTPRINTS = {
   airport: { hw: 0.415, hd: 0.145 },
 };
 
+// 配置プレビュー用：敷地の外形と滑走路（経緯度リング）
+export function hubFootprintPreview(kind, ll, angleDeg = 0) {
+  const fp = HUB_FOOTPRINTS[kind];
+  if (!fp) return [];
+  const [cx, cy] = toXY(ll);
+  const ang = (angleDeg * Math.PI) / 180;
+  const out = [{ part: 'site', ring: boxPolyR(cx, cy, 0, 0, fp.hw * 2, fp.hd * 2, ang)[0] }];
+  if (kind === 'airport') out.push({ part: 'runway', ring: boxPolyR(cx, cy, 0, -0.058, 0.74, 0.068, ang)[0] });
+  return out;
+}
+
 // 港湾・空港の敷地内に既存プロシージャル建物が重ならないよう判定する
 export function isInsideHubFootprint(graph, x, y, padKm = 0.015) {
   if (!graph?.nodes || graph.nodes.size === 0) return false;
@@ -537,7 +569,11 @@ export function isInsideHubFootprint(graph, x, y, padKm = 0.015) {
     const fp = HUB_FOOTPRINTS[node.kind];
     if (!fp) continue;
     const xy = node.xy || toXY(node.ll);
-    if (Math.abs(x - xy[0]) <= fp.hw + padKm && Math.abs(y - xy[1]) <= fp.hd + padKm) {
+    // 敷地の向きに合わせてローカル座標へ
+    const a = -((node.angle || 0) * Math.PI) / 180;
+    const rx = x - xy[0], ry = y - xy[1];
+    const lx = rx * Math.cos(a) - ry * Math.sin(a), ly = rx * Math.sin(a) + ry * Math.cos(a);
+    if (Math.abs(lx) <= fp.hw + padKm && Math.abs(ly) <= fp.hd + padKm) {
       return true;
     }
   }
@@ -552,18 +588,19 @@ export function buildHubBuildingsGeoJSON(graph) {
   for (const node of graph.nodes.values()) {
     if (node.kind !== 'port' && node.kind !== 'airport') continue;
     const [cx, cy] = node.xy || toXY(node.ll);
+    const ang = ((node.angle || 0) * Math.PI) / 180;
     const pushBox = (dx, dy, w, d, h, base, color) => {
       features.push({
         type: 'Feature',
         properties: { nodeId: node.id, kind: node.kind, h, base, color },
-        geometry: { type: 'Polygon', coordinates: boxPoly(cx, cy, dx, dy, w, d) },
+        geometry: { type: 'Polygon', coordinates: boxPolyR(cx, cy, dx, dy, w, d, ang) },
       });
     };
     const pushNgon = (dx, dy, rx, ry, h, base, color, sides = 12) => {
       features.push({
         type: 'Feature',
         properties: { nodeId: node.id, kind: node.kind, h, base, color },
-        geometry: { type: 'Polygon', coordinates: ngonPoly(cx, cy, dx, dy, rx, ry, sides) },
+        geometry: { type: 'Polygon', coordinates: ngonPolyR(cx, cy, dx, dy, rx, ry, sides, ang) },
       });
     };
 
