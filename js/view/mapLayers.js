@@ -565,16 +565,41 @@ export function initWorldLayers(map) {
     },
   });
 
+  // 敷設プレビュー：橋梁（青い太線）・トンネル（茶の破線）・新しい踏切（黄黒の点）
+  map.addLayer({
+    id: 'draft-bridge',
+    type: 'line',
+    source: 'draft',
+    filter: ['==', ['get', 'struct'], 'bridge'],
+    layout: { 'line-cap': 'butt', 'line-join': 'round' },
+    paint: { 'line-color': '#0284c7', 'line-width': 9, 'line-opacity': 0.5 },
+  });
+  map.addLayer({
+    id: 'draft-tunnel',
+    type: 'line',
+    source: 'draft',
+    filter: ['==', ['get', 'struct'], 'tunnel'],
+    layout: { 'line-cap': 'butt', 'line-join': 'round' },
+    paint: { 'line-color': '#92400e', 'line-width': 8, 'line-opacity': 0.55, 'line-dasharray': [1.2, 0.8] },
+  });
   map.addLayer({
     id: 'draft',
     type: 'line',
     source: 'draft',
+    filter: ['all', ['==', ['geometry-type'], 'LineString'], ['!', ['has', 'struct']]],
     layout: { 'line-cap': 'round', 'line-join': 'round' },
     paint: {
       'line-color': ['case', ['boolean', ['get', 'traced'], false], '#0ea5e9', ['boolean', ['get', 'arc'], false], '#23202e', '#5b6cff'],
       'line-width': ['case', ['boolean', ['get', 'traced'], false], 5, ['boolean', ['get', 'arc'], false], 4, 3],
       'line-opacity': 0.92,
     },
+  });
+  map.addLayer({
+    id: 'draft-cross',
+    type: 'circle',
+    source: 'draft',
+    filter: ['==', ['geometry-type'], 'Point'],
+    paint: { 'circle-radius': 5, 'circle-color': '#facc15', 'circle-stroke-color': '#18181b', 'circle-stroke-width': 2 },
   });
 
   map.addLayer({

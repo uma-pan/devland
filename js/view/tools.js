@@ -9,7 +9,8 @@ import { edgeKindsCompatible } from '../model/graph.js';
 import { parseCellKey } from '../model/grid.js';
 import { buildRefGraph, snapToRefGraph, traceRefPath } from '../model/refTrace.js';
 import { REF_ROAD_LAYERS, REF_RAIL_LAYERS } from './mapLayers.js';
-import { stationSiteInfo } from '../sim/stationInfo.js';
+import { stationSiteInfo, nearestStationFromNode, STATION_LEVELS } from '../sim/stationInfo.js';
+import { analyzeProfile, profileSVG } from '../model/profile.js';
 
 const EMPTY = { type: 'FeatureCollection', features: [] };
 const fc = (features) => ({ type: 'FeatureCollection', features });
@@ -75,6 +76,7 @@ export function createToolController({
     brush: 'm',
     curve: 'smooth',
     trace: false,
+    autoStation: false,
     bcat: 'civic',
     building: 'city_hall',
   };
@@ -213,6 +215,7 @@ export function createToolController({
     const before = g.serialize();
     const result = mutateFn(g);
     if (!result) return null;
+    if (typeof cost === 'function') cost = cost(result);
     const after = g.serialize();
     game.money -= cost;
     doAction({
@@ -446,7 +449,18 @@ export function createToolController({
     showChainPoint(null);
     const tip = tipEl();
     if (tip) tip.hidden = true;
+    renderLayPanel();
     if (wasChaining) onUIUpdate();
+  }
+
+  // 橋梁・トンネル区間と新しい踏切をプレビューに重ねる
+  function draftExtras() {
+    const out = [];
+    if (preview?.prof && preview.ev.grade === 'surface') {
+      for (const r of preview.prof.structRanges) out.push({ type: 'Feature', properties: { struct: r.s }, geometry: { type: 'LineString', coordinates: r.path } });
+    }
+    for (const ll of preview?.crossings || []) out.push({ type: 'Feature', properties: { crossing: true }, geometry: { type: 'Point', coordinates: ll } });
+    return out;
   }
 
   function refreshDraft() {
@@ -458,13 +472,13 @@ export function createToolController({
       return;
     }
     if (preview.traced) {
-      const feats = [{ type: 'Feature', properties: { arc: false, traced: true }, geometry: { type: 'LineString', coordinates: preview.path } }];
+      const feats = [{ type: 'Feature', properties: { arc: false, traced: true }, geometry: { type: 'LineString', coordinates: preview.path } }, ...draftExtras()];
       speedTag.getElement().textContent = `${Math.round(preview.ev.designSpeedKmh)} km/h`;
       speedTag.setLngLat(preview.path[Math.floor(preview.path.length / 2)]).addTo(map);
       src.setData(fc(feats));
       return;
     }
-    const feats = [{ type: 'Feature', properties: { arc: false, traced: false }, geometry: { type: 'LineString', coordinates: preview.path } }];
+    const feats = [{ type: 'Feature', properties: { arc: false, traced: false }, geometry: { type: 'LineString', coordinates: preview.path } }, ...draftExtras()];
     if (preview.arcPath.length >= 2 && Number.isFinite(preview.radiusKm)) {
       feats.push({ type: 'Feature', properties: { arc: true, traced: false }, geometry: { type: 'LineString', coordinates: preview.arcPath } });
       speedTag.getElement().textContent = `${Math.round(preview.ev.designSpeedKmh)} km/h`;
@@ -473,6 +487,79 @@ export function createToolController({
       speedTag.remove();
     }
     src.setData(fc(feats));
+  }
+
+  // ---------- 敷設プレビューの解析（縦断・踏切・駅間） ----------
+  function analyzePreview(p) {
+    const g = getGame()?.world?.graph;
+    const kind = p.ev.kind;
+    p.prof = analyzeProfile(p.path, { kind, grade: p.ev.grade });
+    p.crossings = g ? g.previewCrossings(p.path, kind, p.ev.grade) : [];
+  }
+
+  let stDistCache = null;
+  function stationDistance() {
+    if (tool !== 'rail' || !chain || !preview) return null;
+    const g = getGame()?.world?.graph;
+    if (!g) return null;
+    let base = null;
+    if (chain.fromNodeId) {
+      const key = `${chain.fromNodeId}:${g._version}`;
+      if (!stDistCache || stDistCache.key !== key) stDistCache = { key, r: nearestStationFromNode(g, chain.fromNodeId) };
+      if (stDistCache.r) base = stDistCache.r.km;
+    }
+    if (base == null) return opt.autoStation ? preview.ev.lengthKm : null;
+    return base + preview.ev.lengthKm;
+  }
+
+  function renderLayPanel() {
+    const el = document.getElementById('layPanel');
+    if (!el) return;
+    if (!chain || !preview || (tool !== 'rail' && tool !== 'road')) { el.hidden = true; return; }
+    const ev = preview.ev;
+    const prof = preview.prof || {};
+    const base = ev.cost / (ev.mult || 1);
+    const parts = [
+      ['本体', base, '#6366f1'],
+      ['起伏', base * (ev.adds?.hill || 0), '#b45309'],
+      ['水域', base * (ev.adds?.water || 0), '#0284c7'],
+    ].filter((p) => p[1] > 0.5);
+    const total = Math.max(1, parts.reduce((s, p) => s + p[1], 0));
+    const bar = parts.map((p) => `<i style="width:${(p[1] / total) * 100}%;background:${p[2]}"></i>`).join('');
+    const legend = parts.map((p) => `<span><i style="background:${p[2]}"></i>${p[0]} ${formatYen(p[1])}</span>`).join('');
+    const gradeDef = INFRA_GRADES[ev.grade] || INFRA_GRADES.surface;
+    const rows = [];
+    if (prof.known) {
+      rows.push(['標高', `${Math.round(prof.minElev)}〜${Math.round(prof.maxElev)}m`]);
+      const over = prof.overLimit;
+      rows.push(['最急勾配', `<b class="${over ? 'neg' : ''}">${Math.round(prof.maxGroundPermil)}‰</b> <small>（上限${prof.limitPermil}‰）</small>`]);
+      if (ev.grade === 'surface') {
+        const st = [];
+        if (prof.bridgeKm >= 0.05) st.push(`橋${prof.bridgeKm.toFixed(1)}`);
+        if (prof.tunnelKm >= 0.05) st.push(`トンネル${prof.tunnelKm.toFixed(1)}`);
+        if (prof.cutKm + prof.fillKm >= 0.1) st.push(`切盛土${(prof.cutKm + prof.fillKm).toFixed(1)}`);
+        if (st.length) st[st.length - 1] += 'km';
+        rows.push(['構造物', st.join('・') || 'なし（平坦）']);
+      } else {
+        rows.push(['構造物', `全線${gradeDef.name}`]);
+      }
+    }
+    if (Number.isFinite(ev.radiusKm) && ev.radiusKm < 50) rows.push(['最小曲線半径', `R ${Math.round(ev.radiusKm * 1000).toLocaleString()}m`]);
+    const cross = preview.crossings?.length || 0;
+    if (ev.grade === 'surface' && (ev.mode === 'road' || (ev.kind !== 'tram' && ev.kind !== 'monorail'))) {
+      rows.push(['新しい踏切', cross ? `<b class="neg">${cross}か所</b> <small>E で高架/地下</small>` : 'なし']);
+    }
+    const st = stationDistance();
+    if (st != null) rows.push(['前の駅から', `${st.toFixed(2)}km${st > 6 && ev.kind !== 'shinkansen' ? ' <small>（駅を置くと乗客を拾えます）</small>' : ''}`]);
+    rows.push(['維持費', `${formatYen(ev.upkeep)}/年`]);
+    const hint = prof.overLimit && ev.grade === 'surface'
+      ? '<p class="lp-hint">急な坂を勾配上限まで緩めるため、トンネル・橋梁が増えて建設費が上がり、速度も落ちます。迂回するか地下/高架を検討しましょう。</p>'
+      : '';
+    el.innerHTML = `<div class="lp-head"><b>📐 縦断図・工事内訳</b><small>${ev.lengthKm.toFixed(2)}km・${gradeDef.name}</small></div>
+      ${prof.known ? profileSVG(prof, { width: 272, height: 58 }) : '<div class="muted small">地形データ読込中…</div>'}
+      <dl class="lp-stats">${rows.map(([k, v]) => `<dt>${k}</dt><dd>${v}</dd>`).join('')}</dl>
+      <div class="lp-bar">${bar}</div><div class="lp-legend">${legend}</div>${hint}`;
+    el.hidden = false;
   }
 
   function hideTip() {
@@ -540,7 +627,17 @@ export function createToolController({
     if (ev.cost > game.money) warns.push('資金不足');
     const lock = checkLocked(ev.kind);
     if (lock) warns.push(lock);
-    tip.innerHTML = `<b>${ev.lengthKm.toFixed(2)}km</b> · ${formatYen(ev.cost)} · ${Math.round(ev.designSpeedKmh)}km/h${tags.map((t) => ` <span class="tag">${t}</span>`).join('')}${warns.length ? `<br><span class="warn">${warns.join('・')}</span>` : ''}`;
+    const prof = preview.prof;
+    if (prof?.overLimit) warns.push(`急勾配 ${Math.round(prof.maxGroundPermil)}‰`);
+    const cross = preview.crossings?.length || 0;
+    if (cross) warns.push(`踏切 ${cross}か所`);
+    const info = [];
+    const st = stationDistance();
+    if (st != null) info.push(`前の駅から ${st.toFixed(1)}km`);
+    if (opt.autoStation && tool === 'rail') info.push('🚉 終点に駅');
+    const sub = [...info.map((t) => `<span class="tag">${t}</span>`), ...(warns.length ? [`<span class="warn">${warns.join('・')}</span>`] : [])];
+    tip.innerHTML = `<b>${ev.lengthKm.toFixed(2)}km</b> · ${formatYen(ev.cost)} · ${Math.round(ev.designSpeedKmh)}km/h${tags.map((t) => ` <span class="tag">${t}</span>`).join('')}${sub.length ? `<br>${sub.join(' ')}` : ''}`;
+    renderLayPanel();
     const rect = mapEl().getBoundingClientRect();
     tip.hidden = false;
     const w = tip.offsetWidth, hgt = tip.offsetHeight;
@@ -560,6 +657,7 @@ export function createToolController({
       if (!chain) return;
       const g = chainPiece(T);
       preview = { ...g, ev: evaluateInfraEdge(g.path, curEdgeKind(), curTracks(), curMaxSpeed(), curGrade()) };
+      analyzePreview(preview);
       refreshDraft();
       showTip(lastMouse.point);
     }
@@ -584,22 +682,50 @@ export function createToolController({
         log(`資金が足りません（${formatYen(ev.cost)}）`);
         return;
       }
+      const autoSt = tool === 'rail' && opt.autoStation;
+      const stKind = kind === 'shinkansen' ? 'shinkansen_station' : 'station';
+      const stDef = INFRA_NODES[stKind];
+      const stSepKm = kind === 'shinkansen' ? 3.0 : (kind === 'tram' ? 0.3 : 0.5);
+      let builtStations = [];
       // プレビューでスナップ表示されていた端点だけスナップし、未スナップ端点が勝手に既存路線へ吸い付かないようにする
       const fromSnapKm = chain.fromNodeId ? 0 : (chain.fromSnapKm || 0);
       const toSnapKm = snapHit?.isSnap ? snapKmAt(T, 12, { minKm: 0.006, maxKm: 0.25 }) : 0;
       const res = commitGraphAction(
-        (g) => g.addEdgePath(geom.path, kind, {
-          tracks,
-          maxSpeedKmh,
-          grade,
-          fromSnapKm,
-          toSnapKm,
-          fromNodeId: chain.fromNodeId,
-          toNodeId: snapHit?.nodeId || null,
-        }),
-        ev.cost,
+        (g) => {
+          const r = g.addEdgePath(geom.path, kind, {
+            tracks,
+            maxSpeedKmh,
+            grade,
+            fromSnapKm,
+            toSnapKm,
+            fromNodeId: chain.fromNodeId,
+            toNodeId: snapHit?.nodeId || null,
+          });
+          if (r && autoSt && !blockedByLock(stKind)) {
+            // 「駅も置く」：区間の始点（駅のない新規の始点のみ）と終点に駅を設置
+            const isSt = (n) => n.kind === 'station' || n.kind === 'shinkansen_station';
+            const cands = [r.toNode];
+            if (!chain.fromNodeId || !g.findNearestNode(r.fromNode.ll, stSepKm, isSt)) cands.unshift(r.fromNode);
+            let budget = game.money - ev.cost;
+            for (const n of cands) {
+              if (!n || INFRA_NODES[n.kind]?.isFacility || n.fixed) continue;
+              if (g.findNearestNode(n.ll, stSepKm, isSt)) continue;
+              if (budget < stDef.cost) { log(`資金が足りないため駅は設置しませんでした（${formatYen(stDef.cost)}）`); break; }
+              if (g.convertNodeToFacility(n.id, stKind, autoFacilityName(n.ll, stKind))) {
+                builtStations.push(n);
+                budget -= stDef.cost;
+              }
+            }
+          }
+          return r;
+        },
+        () => ev.cost + builtStations.length * stDef.cost,
       );
       if (!res) return;
+      for (const n of builtStations) {
+        log(`${n.name}を建設しました`);
+        onBuilt({ type: 'node', node: n });
+      }
       if (chain) {
         chain.P = res.toNode.ll;
         chain.h = geom.heading;
@@ -870,6 +996,30 @@ export function createToolController({
     return { ok: true, count: updatedCount, cost: totalCost };
   }
 
+  // ---------- 駅の拡張（ホーム増設・Undo 対応） ----------
+  function upgradeStation(nodeId, level) {
+    const game = getGame();
+    const g = game?.world?.graph;
+    const n = g?.getNode(nodeId);
+    if (!n || (n.kind !== 'station' && n.kind !== 'shinkansen_station')) return { ok: false };
+    const cur = STATION_LEVELS.find((s) => s.level === (n.level || 1));
+    const next = STATION_LEVELS.find((s) => s.level === level);
+    if (!cur || !next || next.level === cur.level) return { ok: false };
+    const def = INFRA_NODES[n.kind];
+    const cost = Math.max(0, Math.round(def.cost * (next.costMult - cur.costMult)));
+    if (cost > game.money) {
+      log(`資金が足りません（駅改良費 ${formatYen(cost)}）`);
+      return { ok: false };
+    }
+    const r = commitGraphAction((gr) => gr.setNodeLevel(nodeId, level), cost);
+    if (!r) return { ok: false };
+    log(next.level > cur.level
+      ? `🏗️ ${n.name}を${next.name}に拡張しました（${formatYen(cost)}）`
+      : `${n.name}を${next.name}に縮小しました`);
+    onChanged({ graph: true, top: true, info: true });
+    return { ok: true, cost };
+  }
+
   // ---------- ツール切替・状態 ----------
   function setTool(t) {
     const game = getGame();
@@ -893,6 +1043,8 @@ export function createToolController({
     } else if (key === 'trace') {
       opt.trace = Boolean(val);
       refCache.dirty = true;
+    } else if (key === 'autoStation') {
+      opt.autoStation = Boolean(val);
     } else {
       opt[key] = val;
     }
@@ -1072,6 +1224,7 @@ export function createToolController({
       if (chain) {
         const g = chainPiece(T);
         preview = { ...g, ev: evaluateInfraEdge(g.path, curEdgeKind(), curTracks(), curMaxSpeed(), curGrade()) };
+        analyzePreview(preview);
         refreshDraft();
         showTip(e.point);
       }
@@ -1249,6 +1402,10 @@ export function createToolController({
         onUIUpdate();
         redrawPreview();
       }
+    } else if (tool === 'rail' && lk === 'b') {
+      opt.autoStation = !opt.autoStation;
+      onUIUpdate();
+      redrawPreview();
     } else if ((tool === 'road' || tool === 'rail' || tool === 'facility') && lk === 'r') {
       opt.trace = !opt.trace;
       refCache.dirty = true;
@@ -1267,6 +1424,7 @@ export function createToolController({
     setTool,
     setOption,
     upgradeEdges,
+    upgradeStation,
     undo,
     redo,
     clearHistory,

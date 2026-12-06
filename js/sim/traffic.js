@@ -185,7 +185,10 @@ export function stepTraffic(world, network, accessInfo, { policy = null } = {}) 
           const transferPen = (railPath?.transfers || 0) * 0.35;
           // 運賃倍率が高いほど敬遠される（2倍で約7分相当の不効用）
           const farePen = Math.log(Math.max(0.3, originSt?.fareMult || 1)) * 1.0;
-          if (Number.isFinite(tRail)) utilities.rail = -0.092 * tRail - transferPen - farePen + 0.45 + railBonus;
+          // 駅が処理容量を超えて混雑していると敬遠される（前月の混雑率）
+          const destSt = graph.getNode(rgD.nodeId);
+          const crowdPen = (Math.max(0, (originSt?.congestion || 0) - 0.9) + Math.max(0, (destSt?.congestion || 0) - 0.9)) * 0.6;
+          if (Number.isFinite(tRail)) utilities.rail = -0.092 * tRail - transferPen - farePen - crowdPen + 0.45 + railBonus;
         }
       }
 

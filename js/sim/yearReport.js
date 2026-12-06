@@ -43,6 +43,11 @@ export function buildYearReport(game, { startYear = 2026 } = {}) {
   if (over) hints.push(`⚠️ ${over.name}は線路容量オーバー。複線化を検討しましょう。`);
   let unserved = 0;
   for (const n of game.world.graph.nodes.values()) if ((n.kind === 'station' || n.kind === 'shinkansen_station') && n.serviceTph === 0) unserved++;
+  let crowded = null;
+  for (const n of game.world.graph.nodes.values()) {
+    if ((n.kind === 'station' || n.kind === 'shinkansen_station') && (n.congestion || 0) >= 1 && (!crowded || n.congestion > crowded.congestion)) crowded = n;
+  }
+  if (crowded) hints.push(`🏗️ ${crowded.name || '駅'}が処理容量を超えて混雑（${Math.round(crowded.congestion * 100)}%）。駅をクリックしてホームを増設しましょう。`);
   if (unserved) hints.push(`🚉 列車の来ない駅が${unserved}駅あります。系統ツール（8）で系統を通しましょう。`);
   if (s.pop > 2000) {
     try {

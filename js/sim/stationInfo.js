@@ -82,3 +82,36 @@ export function stationSiteInfo(world, hit, kind = 'station') {
     demand: catchmentDemand(world, hit.ll, radiusKm),
   };
 }
+
+// ノードから線路沿いに最寄りの駅（ノード自身が駅なら距離0）
+export function nearestStationFromNode(graph, nodeId, maxKm = 120) {
+  const start = graph.getNode(nodeId);
+  if (!start) return null;
+  if (isStation(start)) return { node: start, km: 0 };
+  const dist = new Map([[nodeId, 0]]);
+  const queue = [[0, nodeId]];
+  while (queue.length) {
+    queue.sort((a, b) => a[0] - b[0]);
+    const [d, nid] = queue.shift();
+    if (d > (dist.get(nid) ?? Infinity) + 1e-9) continue;
+    const n = graph.getNode(nid);
+    if (isStation(n)) return { node: n, km: d };
+    for (const ed of graph.edgesOf(nid)) {
+      if (INFRA_EDGES[ed.kind]?.mode !== 'rail') continue;
+      const other = ed.from === nid ? ed.to : ed.from;
+      const nd = d + ed.lengthKm;
+      if (nd < (dist.get(other) ?? Infinity) && nd < maxKm) {
+        dist.set(other, nd);
+        queue.push([nd, other]);
+      }
+    }
+  }
+  return null;
+}
+
+// 駅の規模（ホーム・駅舎）。level が上がるほど処理容量（×level）と維持費が増える
+export const STATION_LEVELS = [
+  { level: 1, name: '相対式ホーム（2面2線）', costMult: 0 },
+  { level: 2, name: '島式ホーム（2面4線）', costMult: 0.7 },
+  { level: 3, name: '大規模ターミナル（4面8線）', costMult: 1.6 },
+];

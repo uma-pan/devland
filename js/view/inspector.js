@@ -8,6 +8,40 @@ import { llToGrid, totalJobs } from '../model/grid.js';
 import { sampleTerrain } from '../terrain.js';
 import { isRevenueEdgeKind, findLineOfEdge } from '../sim/finance.js';
 import { maxTphForTracks } from '../config/transit.js';
+import { analyzeProfile, profileSVG } from '../model/profile.js';
+import { STATION_LEVELS } from '../sim/stationInfo.js';
+
+// 区間の縦断図（標高・最急勾配・橋梁/トンネル）
+const profCache = new Map();
+function renderEdgeProfile(e) {
+  const key = `${e.id}:${e.kind}:${e.grade}:${e.path.length}:${e.lengthKm}`;
+  let prof = profCache.get(key);
+  if (!prof) {
+    prof = analyzeProfile(e.path, { kind: e.kind, grade: e.grade });
+    if (prof.known) { if (profCache.size > 200) profCache.clear(); profCache.set(key, prof); }
+  }
+  if (!prof.known) return '';
+  const st = [];
+  if (prof.grade === 'surface') {
+    if (prof.bridgeKm >= 0.05) st.push(`橋梁 ${prof.bridgeKm.toFixed(1)}km`);
+    if (prof.tunnelKm >= 0.05) st.push(`トンネル ${prof.tunnelKm.toFixed(1)}km`);
+  }
+  return `<div class="edge-prof"><div class="lp-head"><b>📐 縦断図</b><small>標高 ${Math.round(prof.minElev)}〜${Math.round(prof.maxElev)}m・最急 <span class="${prof.overLimit ? 'minus' : ''}">${Math.round(prof.maxGroundPermil)}‰</span>${st.length ? `・${st.join('・')}` : ''}</small></div>${profileSVG(prof, { width: 216, height: 46 })}</div>`;
+}
+
+// 駅の拡張（ホーム増設）
+function renderStationLevels(n, formatYen) {
+  if (n.kind !== 'station' && n.kind !== 'shinkansen_station') return '';
+  const def = INFRA_NODES[n.kind];
+  const cur = STATION_LEVELS.find((s) => s.level === (n.level || 1)) || STATION_LEVELS[0];
+  const btns = STATION_LEVELS.map((s) => {
+    const on = s.level === cur.level;
+    const cost = Math.max(0, Math.round(def.cost * (s.costMult - cur.costMult)));
+    const sub = on ? '現在' : (s.level > cur.level ? formatYen(cost) : '縮小');
+    return `<button type="button" class="st-lv${on ? ' on' : ''}" data-station-level="${s.level}" data-node-id="${esc(n.id)}"${on ? ' disabled' : ''}><b>${s.name}</b><small>容量${(def.capacity * s.level / 10000).toFixed(0)}万/日・${sub}</small></button>`;
+  }).join('');
+  return `<div class="st-levels"><div class="upgrade-title"><span>🏗️ 駅の拡張（ホーム増設）</span></div>${btns}<p class="muted small">駅が混むと周辺の混雑・満足度が悪化し、乗客も鉄道を避けます。</p></div>`;
+}
 
 const pct = (x) => `${Math.round((x || 0) * 100)}%`;
 
@@ -259,7 +293,7 @@ export function renderInspector({ el, game, selected, formatYen, formatPeople, o
       <dt>接続路線</dt><dd>${deg} 本（乗換 ${transfers}）</dd>
       <dt>年間維持費</dt><dd>${formatYen(n.upkeep)}</dd>
       ${n.revenue ? `<dt>施設使用料収入</dt><dd class="plus">${formatYen(n.revenue)}/年</dd>` : ''}
-      </dl>${svc.warn}${congPct >= 95 ? '<p class="warn-box">拠点の処理容量に近づいています。周辺にバイパス路線や別拠点を分散配置すると混雑が緩和します。</p>' : ''}${n.description ? `<p class="muted small">${esc(n.description)}</p>` : ''}${backBtn}`;
+      </dl>${svc.warn}${renderStationLevels(n, formatYen)}${congPct >= 95 ? '<p class="warn-box">拠点の処理容量に近づいています。周辺にバイパス路線や別拠点を分散配置すると混雑が緩和します。</p>' : ''}${n.description ? `<p class="muted small">${esc(n.description)}</p>` : ''}${backBtn}`;
     return;
   }
 
@@ -304,6 +338,7 @@ export function renderInspector({ el, game, selected, formatYen, formatPeople, o
       <dt>年間維持費</dt><dd>${formatYen(e.upkeep)}</dd>
       </dl>${svcE.warn}
       ${renderEdgeFinance(e, findLineOfEdge(game.lines, e.id), formatYen)}
+      ${renderEdgeProfile(e)}
       <div class="upgrade-box" data-edge-id="${esc(e.id)}">
         <div class="upgrade-title"><span>🔧 路線のアップグレード・構造改良</span></div>
         <div class="upgrade-grid">

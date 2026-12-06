@@ -477,6 +477,12 @@ $('info').addEventListener('click', (e) => {
     }
     return;
   }
+  const stLv = e.target.closest('[data-station-level]');
+  if (stLv && game) {
+    const res = tools.upgradeStation(stLv.dataset.nodeId, Number(stLv.dataset.stationLevel));
+    if (res.ok) refreshInfo({ force: true });
+    return;
+  }
   if (e.target.closest('[data-rename-open]')) {
     const row = $('info').querySelector('.title-edit-row');
     const form = $('info').querySelector('.rename-form');
@@ -557,7 +563,7 @@ $('info').addEventListener('submit', (e) => {
 const HINTS = {
   view: 'セル・建物・駅・路線・港湾・空港をクリックで詳細表示。既存路線をクリックするとアップグレード・高架/地下化ができます。',
   road: '車線数・最高速度・構造（地上/高架/地下）を設定して敷設。地上鉄道との交差は踏切になり、高架/地下化で解消できます（Q/C・E・R切替）。',
-  rail: '路面電車・モノレール〜新幹線まで7種。路面電車/モノレールは道路上をなぞり敷設可能（Eで地上/高架/地下・Rで現実路線＆駅表示）。',
+  rail: '路面電車・モノレール〜新幹線まで7種。敷設中は左上に縦断図（勾配・橋梁・トンネル）と踏切・工事費内訳を表示。Bで「駅も置く」、Eで地上/高架/地下、Rで現実路線＆駅表示。',
   facility: '在来線・地下鉄・LRT・モノレールに鉄道駅、新幹線に新幹線駅、高速/バイパスにICを配置（重なり以外の間隔制限なし・Rで現実駅表示）。',
   hub: '海岸沿いに港湾、平坦な陸地に空港を配置します。',
   zone: 'ドラッグで日本式用途地域を指定します（WASD / 中ボタンドラッグ / 2本指で移動）。',
@@ -887,6 +893,13 @@ function refreshBottomDock(t, opt) {
   }
   if (curveWrap) curveWrap.hidden = !(t === 'road' || t === 'rail');
   if (traceBtn) traceBtn.hidden = !(t === 'road' || t === 'rail' || (t === 'facility' && opt.facility !== 'ic'));
+  const autoStBtn = $('ddAutoStBtn');
+  if (autoStBtn) {
+    autoStBtn.hidden = t !== 'rail';
+    autoStBtn.classList.toggle('on', !!opt.autoStation);
+    autoStBtn.setAttribute('aria-pressed', String(!!opt.autoStation));
+    autoStBtn.textContent = opt.autoStation ? '🚉 駅も置く ON' : '🚉 駅も置く OFF';
+  }
   if (brushWrap) brushWrap.hidden = !(t === 'zone' && !mobile);
 
   syncSpecControls(t, opt, showSpecBar);
@@ -1029,6 +1042,7 @@ document.querySelectorAll('.seg').forEach((g) => g.addEventListener('click', (e)
   if (!b || b.disabled) return;
   tools.setOption(g.dataset.opt, b.dataset.v);
 }));
+$('ddAutoStBtn')?.addEventListener('click', () => tools.setOption('autoStation', !tools.getOpt().autoStation));
 document.querySelectorAll('[data-toggle-trace]').forEach((b) => b.addEventListener('click', () => {
   tools.setOption('trace', !tools.getOpt().trace);
 }));

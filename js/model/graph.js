@@ -607,6 +607,63 @@ export class InfraGraph {
     return crossings;
   }
 
+  // 新設予定の経路（lon/lat 列）が既存の地上道路・地上鉄道と平面交差する地点（＝新しい踏切）
+  previewCrossings(path, kind, grade = null) {
+    const def = INFRA_EDGES[kind];
+    if (!def || path.length < 2) return [];
+    const g = grade || def.defaultGrade || 'surface';
+    if (g !== 'surface') return [];
+    let isRail;
+    if (def.mode === 'rail') {
+      if (kind === 'tram' || kind === 'monorail') return [];
+      isRail = true;
+    } else isRail = false;
+    const xy = path.map(toXY);
+    const bb = polylineBBox(xy);
+    const out = [];
+    for (const e of this.edges.values()) {
+      if ((e.grade || 'surface') !== 'surface') continue;
+      if (isRail ? e.mode !== 'road' : (e.mode !== 'rail' || e.kind === 'tram' || e.kind === 'monorail')) continue;
+      const eb = e.bboxXY || (e.bboxXY = polylineBBox(e.xy));
+      if (eb[2] < bb[0] || eb[0] > bb[2] || eb[3] < bb[1] || eb[1] > bb[3]) continue;
+      for (let a = 0; a < xy.length - 1; a++) {
+        for (let b = 0; b < e.xy.length - 1; b++) {
+          const hit = segIntersect2D(xy[a], xy[a + 1], e.xy[b], e.xy[b + 1]);
+          if (hit && !out.some((p) => Math.hypot(p[0] - hit[0], p[1] - hit[1]) < 0.03)) out.push(hit);
+        }
+      }
+    }
+    return out.map(toLL);
+  }
+
+  // 非施設ノード（分岐点）を駅などの施設に昇格する
+  convertNodeToFacility(nodeId, kind, name = '') {
+    const n = this.nodes.get(nodeId);
+    const def = INFRA_NODES[kind];
+    if (!n || !def || INFRA_NODES[n.kind]?.isFacility || n.fixed) return null;
+    n.kind = kind;
+    n.mode = def.mode;
+    n.name = name;
+    n.capacity = def.capacity * n.level;
+    n.cost = def.cost;
+    n.upkeep = def.upkeep * n.level;
+    this._version++;
+    return n;
+  }
+
+  // 駅の規模（1〜3）を変更：処理容量・維持費が規模に比例
+  setNodeLevel(nodeId, level) {
+    const n = this.nodes.get(nodeId);
+    const def = n && INFRA_NODES[n.kind];
+    if (!def) return null;
+    const lv = Math.max(1, Math.min(3, Math.round(level)));
+    n.level = lv;
+    n.capacity = def.capacity * lv;
+    n.upkeep = n.fixed ? 0 : def.upkeep * lv;
+    this._version++;
+    return n;
+  }
+
   getCrossings() {
     return this.recomputeRoadRailInteractions();
   }
