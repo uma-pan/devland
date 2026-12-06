@@ -151,6 +151,27 @@ export function initMeshLayers(map, beforeLayerId = undefined) {
   }
 }
 
+export const REF_ROAD_LAYERS = ['ref-pref-road', 'ref-national-road', 'ref-expressway'];
+export const REF_RAIL_LAYERS = ['ref-rail'];
+export const REF_GUIDE_LAYERS = [...REF_ROAD_LAYERS, ...REF_RAIL_LAYERS];
+
+export function setRefGuideVisible(map, visible) {
+  const vis = visible ? 'visible' : 'none';
+  for (const id of REF_GUIDE_LAYERS) {
+    if (map.getLayer(id)) map.setLayoutProperty(id, 'visibility', vis);
+  }
+}
+
+export function setRefGuideEmphasis(map, mode = null) {
+  const roadOp = mode === 'road' ? 0.88 : mode === 'rail' ? 0.24 : 0.62;
+  const prefOp = mode === 'road' ? 0.62 : mode === 'rail' ? 0.16 : 0.42;
+  const railOp = mode === 'rail' ? 0.92 : mode === 'road' ? 0.28 : 0.68;
+  if (map.getLayer('ref-pref-road')) map.setPaintProperty('ref-pref-road', 'line-opacity', prefOp);
+  if (map.getLayer('ref-national-road')) map.setPaintProperty('ref-national-road', 'line-opacity', roadOp);
+  if (map.getLayer('ref-expressway')) map.setPaintProperty('ref-expressway', 'line-opacity', roadOp);
+  if (map.getLayer('ref-rail')) map.setPaintProperty('ref-rail', 'line-opacity', railOp);
+}
+
 export function initWorldLayers(map) {
   // 2.5D 立体建築の側面陰影が Subway Builder の模型のように美しく映える光源設定
   if (typeof map.setLight === 'function') {
@@ -160,6 +181,71 @@ export function initWorldLayers(map) {
       intensity: 0.48,
       position: [1.5, 205, 36],
     });
+  }
+
+  // 現実の国道・高速道路・鉄道路線ガイド（国土地理院最適化ベクトルタイル gsivt を利用）
+  if (map.getSource('gsivt')) {
+    if (!map.getLayer('ref-pref-road')) {
+      map.addLayer({
+        id: 'ref-pref-road',
+        type: 'line',
+        source: 'gsivt',
+        'source-layer': 'RdCL',
+        minzoom: 10.5,
+        filter: ['==', ['get', 'vt_rdctg'], '都道府県道'],
+        layout: { 'line-cap': 'round', 'line-join': 'round' },
+        paint: {
+          'line-color': '#c79a2b',
+          'line-width': ['interpolate', ['linear'], ['zoom'], 10.5, 1.0, 14, 2.2],
+          'line-opacity': 0.42,
+        },
+      });
+    }
+    if (!map.getLayer('ref-national-road')) {
+      map.addLayer({
+        id: 'ref-national-road',
+        type: 'line',
+        source: 'gsivt',
+        'source-layer': 'RdCL',
+        filter: ['in', ['get', 'vt_rdctg'], ['literal', ['国道', '主要道路']]],
+        layout: { 'line-cap': 'round', 'line-join': 'round' },
+        paint: {
+          'line-color': '#dc4c3e',
+          'line-width': ['interpolate', ['linear'], ['zoom'], 6, 1.0, 10, 1.8, 14, 3.2],
+          'line-opacity': 0.62,
+        },
+      });
+    }
+    if (!map.getLayer('ref-expressway')) {
+      map.addLayer({
+        id: 'ref-expressway',
+        type: 'line',
+        source: 'gsivt',
+        'source-layer': 'RdCL',
+        filter: ['any', ['==', ['get', 'vt_rdctg'], '高速自動車国道等'], ['==', ['get', 'vt_motorway'], 1]],
+        layout: { 'line-cap': 'round', 'line-join': 'round' },
+        paint: {
+          'line-color': '#16a34a',
+          'line-width': ['interpolate', ['linear'], ['zoom'], 6, 1.3, 10, 2.3, 14, 3.8],
+          'line-opacity': 0.62,
+        },
+      });
+    }
+    if (!map.getLayer('ref-rail')) {
+      map.addLayer({
+        id: 'ref-rail',
+        type: 'line',
+        source: 'gsivt',
+        'source-layer': 'RailCL',
+        layout: { 'line-cap': 'round', 'line-join': 'round' },
+        paint: {
+          'line-color': '#4338ca',
+          'line-width': ['interpolate', ['linear'], ['zoom'], 6, 1.1, 10, 2.0, 14, 3.2],
+          'line-dasharray': [3, 2],
+          'line-opacity': 0.68,
+        },
+      });
+    }
   }
 
   initMeshLayers(map);
@@ -294,11 +380,11 @@ export function initWorldLayers(map) {
     id: 'draft',
     type: 'line',
     source: 'draft',
-    layout: { 'line-cap': 'round' },
+    layout: { 'line-cap': 'round', 'line-join': 'round' },
     paint: {
-      'line-color': ['case', ['get', 'arc'], '#23202e', '#5b6cff'],
-      'line-width': ['case', ['get', 'arc'], 4, 3],
-      'line-opacity': 0.9,
+      'line-color': ['case', ['boolean', ['get', 'traced'], false], '#0ea5e9', ['boolean', ['get', 'arc'], false], '#23202e', '#5b6cff'],
+      'line-width': ['case', ['boolean', ['get', 'traced'], false], 5, ['boolean', ['get', 'arc'], false], 4, 3],
+      'line-opacity': 0.92,
     },
   });
 

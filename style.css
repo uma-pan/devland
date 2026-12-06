@@ -142,6 +142,9 @@ ol.rank li:hover span { color: #2b2fb3; text-decoration: underline; }
 }
 .tilt-btn:hover { color: var(--ink); border-color: var(--ink); }
 .tilt-btn.on { background: var(--ink); color: #fff; border-color: var(--ink); }
+.ref-guide-btn.on { background: #0f766e; color: #fff; border-color: #0f766e; }
+.ref-guide-btn.on:hover { background: #115e59; border-color: #115e59; color: #fff; }
+.dq-curve button[data-v="trace"].on { background: #e0f2fe; color: #0369a1; }
 #overlayBar {
   pointer-events: auto; display: flex; gap: 2px; padding: 3px;
   background: rgba(255, 255, 255, 0.94); backdrop-filter: blur(6px);

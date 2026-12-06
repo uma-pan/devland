@@ -6,6 +6,8 @@ import { SPECIAL_BUILDINGS, SPECIAL_BUILDING_LIST } from '../config/buildings.js
 import { evaluateInfraEdge } from '../model/cost.js';
 import { edgeKindsCompatible } from '../model/graph.js';
 import { parseCellKey } from '../model/grid.js';
+import { buildRefGraph, snapToRefGraph, traceRefPath } from '../model/refTrace.js';
+import { REF_ROAD_LAYERS, REF_RAIL_LAYERS } from './mapLayers.js';
 
 const EMPTY = { type: 'FeatureCollection', features: [] };
 const fc = (features) => ({ type: 'FeatureCollection', features });
@@ -209,6 +211,54 @@ export function createToolController({
     return null;
   }
 
+  // ---------- 現実の国道・高速・鉄道のローカルグラフ化＆スナップ ----------
+  const refCache = { mode: null, graph: null, dirty: true, lastBuildAt: 0 };
+  map.on('moveend', () => { refCache.dirty = true; });
+  map.on('sourcedata', (e) => { if (e.sourceId === 'gsivt' && e.isSourceLoaded) refCache.dirty = true; });
+
+  function getRefGraph(mode) {
+    const now = performance.now();
+    const emptyRetry = refCache.graph && refCache.graph.size === 0 && now - refCache.lastBuildAt > 350;
+    if (!refCache.dirty && !emptyRetry && refCache.mode === mode && refCache.graph) {
+      return refCache.graph;
+    }
+    const candidateLayers = mode === 'rail' ? REF_RAIL_LAYERS : REF_ROAD_LAYERS;
+    const activeLayers = candidateLayers.filter((id) => map.getLayer?.(id) && map.getLayoutProperty?.(id, 'visibility') !== 'none');
+    let feats = [];
+    if (activeLayers.length && typeof map.queryRenderedFeatures === 'function') {
+      try {
+        feats = map.queryRenderedFeatures({ layers: activeLayers });
+      } catch (e) {
+        feats = [];
+      }
+    }
+    const centerLat = map.getCenter?.()?.lat ?? 43.0;
+    const mergeKm = Math.max(0.03, Math.min(0.18, kmPerPx(centerLat) * 4.5));
+    refCache.mode = mode;
+    refCache.graph = buildRefGraph(feats, { mergeKm });
+    refCache.dirty = false;
+    refCache.lastBuildAt = now;
+    return refCache.graph;
+  }
+
+  function snapTargetForDraw(lngLat, edgeKind) {
+    const existing = snapEdgeOrNode(lngLat, edgeKind);
+    if (existing) return existing;
+    if (opt.curve !== 'trace' || shiftHeld) return null;
+    const rg = getRefGraph(INFRA_EDGES[edgeKind].mode);
+    const rKm = Math.max(0.18, kmPerPx(lngLat.lat) * pickPx(20));
+    const rHit = snapToRefGraph(rg, [lngLat.lng, lngLat.lat], rKm);
+    if (!rHit) return null;
+    return {
+      ll: rHit.ll,
+      nodeId: null,
+      heading: rHit.heading,
+      isSnap: false, // 現実路線への吸着ではチェーンを終了せず連続なぞり可能にする
+      isRefSnap: true,
+      refLabel: rHit.label,
+    };
+  }
+
   function autoFacilityName(ll, kind) {
     const g = getGame().world.graph;
     const used = new Set([...g.nodes.values()].map((n) => n.name).filter(Boolean));
@@ -246,14 +296,14 @@ export function createToolController({
     }
   }
 
-  // ---------- 骨格敷設（円弧＋直線） ----------
+  // ---------- 骨格敷設（円弧＋直線 / 現実路線なぞり） ----------
   function showChainPoint(ll) {
     setSnapPoint(ll);
   }
 
   function startChain(lngLat) {
     const kind = curEdgeKind();
-    const hit = snapEdgeOrNode(lngLat, kind);
+    const hit = snapTargetForDraw(lngLat, kind);
     const P = hit ? hit.ll : [lngLat.lng, lngLat.lat];
     chain = { P, h: null, fromTrack: hit ? hit.heading : null, fromNodeId: hit ? hit.nodeId : null };
     showChainPoint(P);
@@ -270,7 +320,8 @@ export function createToolController({
   }
 
   function chainPiece(T) {
-    const R = INFRA_EDGES[curEdgeKind()].rCapKm;
+    const edgeKind = curEdgeKind();
+    const R = INFRA_EDGES[edgeKind].rCapKm;
     const h = currentHeading(T);
     if (shiftHeld) {
       const a = toXY(chain.P), b = toXY(T);
@@ -281,6 +332,13 @@ export function createToolController({
       const L = Math.hypot(b[0] - a[0], b[1] - a[1]);
       const ang = Math.round(Math.atan2(b[1] - a[1], b[0] - a[0]) / (Math.PI / 12)) * (Math.PI / 12);
       return arcThenStraight(chain.P, null, toLL([a[0] + Math.cos(ang) * L, a[1] + Math.sin(ang) * L]), R);
+    }
+    if (opt.curve === 'trace') {
+      const rg = getRefGraph(INFRA_EDGES[edgeKind].mode);
+      const maxSnapKm = Math.max(0.24, kmPerPx(T[1]) * pickPx(24));
+      const simplifyKm = Math.max(0.012, Math.min(0.06, kmPerPx(T[1]) * 1.4));
+      const traced = traceRefPath(rg, chain.P, T, { maxSnapKm, simplifyKm });
+      if (traced) return traced;
     }
     if (opt.curve === 'straight') return arcThenStraight(chain.P, null, T, R);
     return arcThenStraight(chain.P, h, T, R);
@@ -305,9 +363,16 @@ export function createToolController({
       speedTag.remove();
       return;
     }
-    const feats = [{ type: 'Feature', properties: { arc: false }, geometry: { type: 'LineString', coordinates: preview.path } }];
+    if (preview.traced) {
+      const feats = [{ type: 'Feature', properties: { arc: false, traced: true }, geometry: { type: 'LineString', coordinates: preview.path } }];
+      speedTag.getElement().textContent = `${Math.round(preview.ev.designSpeedKmh)} km/h`;
+      speedTag.setLngLat(preview.path[Math.floor(preview.path.length / 2)]).addTo(map);
+      src.setData(fc(feats));
+      return;
+    }
+    const feats = [{ type: 'Feature', properties: { arc: false, traced: false }, geometry: { type: 'LineString', coordinates: preview.path } }];
     if (preview.arcPath.length >= 2 && Number.isFinite(preview.radiusKm)) {
-      feats.push({ type: 'Feature', properties: { arc: true }, geometry: { type: 'LineString', coordinates: preview.arcPath } });
+      feats.push({ type: 'Feature', properties: { arc: true, traced: false }, geometry: { type: 'LineString', coordinates: preview.arcPath } });
       speedTag.getElement().textContent = `${Math.round(preview.ev.designSpeedKmh)} km/h`;
       speedTag.setLngLat(preview.arcPath[Math.floor(preview.arcPath.length / 2)]).addTo(map);
     } else {
@@ -322,9 +387,17 @@ export function createToolController({
     if (!tip || !game) return;
     if (!chain || !preview) { tip.hidden = true; return; }
     const ev = preview.ev;
-    const modeLabel = shiftHeld
-      ? '直線ロック (Shift)'
-      : (opt.curve === 'smooth' ? 'なめらか [Q/Cで直線]' : '直線 [Q/Cでなめらか]');
+    let modeLabel;
+    if (shiftHeld) modeLabel = '直線ロック (Shift)';
+    else if (opt.curve === 'trace') {
+      modeLabel = preview.traced
+        ? `現実路線なぞり中（${preview.refLabel || '現実路線'}）[Q/C切替]`
+        : '現実なぞり（線に近づけると吸着）[Q/C切替]';
+    } else if (opt.curve === 'smooth') {
+      modeLabel = 'なめらか [Q/Cで切替]';
+    } else {
+      modeLabel = '直線 [Q/Cで切替]';
+    }
     const capStr = ev.capacity >= 10000 ? `${(ev.capacity / 10000).toFixed(1)}万/日` : `${ev.capacity.toLocaleString()}/日`;
     tip.innerHTML = `<b>${ev.lengthKm.toFixed(2)} km　${formatYen(ev.cost)}</b>　倍率 ${ev.mult.toFixed(2)}x<br>
       最高 ${Math.round(ev.designSpeedKmh)} km/h・容量 ${capStr}・所要 ${ev.freeFlowTimeMin.toFixed(1)}分<br>
@@ -777,7 +850,7 @@ export function createToolController({
     let snap = null;
 
     if (tool === 'road' || tool === 'rail') {
-      const hit = snapEdgeOrNode(e.lngLat, curEdgeKind());
+      const hit = snapTargetForDraw(e.lngLat, curEdgeKind());
       const T = hit ? hit.ll : ll;
       if (hit) snap = hit.ll;
       lastMouse = { T, point: e.point };
@@ -840,7 +913,7 @@ export function createToolController({
     const ll = [e.lngLat.lng, e.lngLat.lat];
 
     if (tool === 'road' || tool === 'rail') {
-      const hit = snapEdgeOrNode(e.lngLat, curEdgeKind());
+      const hit = snapTargetForDraw(e.lngLat, curEdgeKind());
       if (!chain) { startChain(e.lngLat); return; }
       const T = hit ? hit.ll : ll;
       if (distKm(chain.P, T) < 0.05) return;
@@ -929,7 +1002,9 @@ export function createToolController({
       onUIUpdate();
     } else if ((tool === 'road' || tool === 'rail') && (lk === 'q' || lk === 'c' || e.key === 'Tab')) {
       if (e.key === 'Tab') e.preventDefault();
-      opt.curve = opt.curve === 'smooth' ? 'straight' : 'smooth';
+      const modes = ['smooth', 'straight', 'trace'];
+      opt.curve = modes[(modes.indexOf(opt.curve) + 1) % modes.length];
+      refCache.dirty = true;
       onUIUpdate();
       redrawPreview();
     }
@@ -948,5 +1023,6 @@ export function createToolController({
     redo,
     clearHistory,
     endChain,
+    invalidateRefCache: () => { refCache.dirty = true; },
   };
 }

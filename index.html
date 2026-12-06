@@ -65,7 +65,7 @@
           <button data-v="highway_wide">高速6車</button>
         </div>
         <div class="row"><label>曲線</label>
-          <div class="seg" data-opt="curve"><button data-v="smooth">なめらか</button><button data-v="straight">直線</button></div>
+          <div class="seg" data-opt="curve"><button data-v="smooth">なめらか</button><button data-v="straight">直線</button><button data-v="trace">なぞり</button></div>
         </div>
       </div>
 
@@ -74,7 +74,7 @@
           <button data-v="rail">鉄道</button><button data-v="shinkansen">新幹線</button>
         </div>
         <div class="row"><label>曲線</label>
-          <div class="seg" data-opt="curve"><button data-v="smooth">なめらか</button><button data-v="straight">直線</button></div>
+          <div class="seg" data-opt="curve"><button data-v="smooth">なめらか</button><button data-v="straight">直線</button><button data-v="trace">なぞり</button></div>
         </div>
       </div>
 
@@ -123,6 +123,7 @@
   <main id="map"></main>
   <div id="overlayHud">
     <div class="overlay-row">
+      <button id="refGuideBtn" class="tilt-btn ref-guide-btn on" title="現実の国道・高速・鉄道路線ガイドを表示/非表示（M）">現実路線</button>
       <button id="tiltBtn" class="tilt-btn on" title="2.5D 斜め俯瞰 / 2D 真上切替（T）・右ドラッグで回転/傾き">2.5D</button>
       <div id="overlayBar" role="tablist" aria-label="GISオーバーレイ"></div>
     </div>
@@ -138,8 +139,9 @@
             <div class="seg dq-curve" data-opt="curve">
               <button data-v="smooth" title="なめらか曲線（Q / C で切替）">なめらか</button>
               <button data-v="straight" title="直線（Q / C で切替・Shift押下で一時直線）">直線</button>
+              <button data-v="trace" title="現実の国道・高速・鉄道に沿って自動トレース（Q / C で切替）">現実なぞり</button>
             </div>
-            <span class="dq-key" title="Q / C / Tab キーで瞬時切替">Q / C</span>
+            <span class="dq-key" title="Q / C / Tab キーで なめらか⇔直線⇔現実なぞり を瞬時切替">Q / C</span>
             <button id="chainFinishBtn" class="chain-finish" type="button" hidden>敷設を終了 ✓</button>
           </div>
           <div id="ddBrushWrap" class="dd-brush-wrap" hidden>

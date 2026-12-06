@@ -18,6 +18,8 @@ import {
   initWorldLayers,
   setOverlayMode,
   setZoningHighlight,
+  setRefGuideVisible,
+  setRefGuideEmphasis,
   updateMeshLayer,
   updateMeshCellsOnly,
   updateLocalStreetsLayer,
@@ -328,10 +330,10 @@ $('info').addEventListener('click', (e) => {
 
 // ---------- ツール連携 ----------
 const HINTS = {
-  view: 'セル・建物・駅・路線・港湾・空港をクリックで詳細表示。WASDで移動、右ドラッグで回転・傾き、T で2.5D/2D切替。',
-  road: 'クリックごとに骨格道路を敷設。Q / C / Tab または下部バーでなめらか⇔直線切替、Shiftで一時直線、右クリック/Escで終了。',
-  rail: 'クリックごとに鉄道・新幹線を敷設。Q / C / Tab でなめらか⇔直線切替、大カーブほど最高速度アップ。右クリック/Escで終了。',
-  facility: '在来線に鉄道駅、新幹線に新幹線駅、高速道路に高速ICを配置します。',
+  view: 'セル・建物・駅・路線・港湾・空港をクリックで詳細表示。WASDで移動、Mで現実路線ガイド切替、Tで2.5D/2D切替。',
+  road: 'クリックごとに骨格道路を敷設。Q / C / Tab で なめらか⇔直線⇔現実なぞり 切替（現実の国道・高速に沿線吸着）。Shiftで一時直線、右クリック/Escで終了。',
+  rail: 'クリックごとに鉄道・新幹線を敷設。Q / C / Tab で なめらか⇔直線⇔現実なぞり 切替（現実の鉄道路線に沿線吸着）。右クリック/Escで終了。',
+  facility: '在来線に鉄道駅、新幹線に新幹線駅、高速道路・都市バイパスに高速ICを配置します。',
   hub: '海岸沿いに港湾、平坦な陸地に空港を配置します。',
   zone: 'ドラッグで日本式用途地域を指定します（WASD / 中ボタンドラッグ / 2本指で移動）。',
   building: 'マップ下部の建物カタログから選び、平坦な陸地をクリックして建設します（Escで閉じる）。',
@@ -368,6 +370,20 @@ const tools = createToolController({
   },
   onUIUpdate: () => refreshToolUI(),
 });
+
+// ---------- 現実の国道・高速・鉄道路線ガイド ON/OFF ----------
+let refGuideOn = true;
+function setRefGuide(on) {
+  refGuideOn = !!on;
+  setRefGuideVisible(map, refGuideOn);
+  const btn = $('refGuideBtn');
+  if (btn) {
+    btn.classList.toggle('on', refGuideOn);
+    btn.setAttribute('aria-pressed', String(refGuideOn));
+  }
+  tools.invalidateRefCache?.();
+}
+$('refGuideBtn')?.addEventListener('click', () => setRefGuide(!refGuideOn));
 
 // ---------- CS2 風・統一ボトムコマンドドック（PCは全ツール項目を下部表示） ----------
 let renderedDockKey = null;
@@ -599,6 +615,10 @@ function refreshToolUI() {
   });
 
   setZoningHighlight(map, t === 'zone');
+  if ((t === 'road' || t === 'rail') && opt.curve === 'trace' && !refGuideOn) {
+    setRefGuide(true);
+  }
+  setRefGuideEmphasis(map, t === 'road' ? 'road' : t === 'rail' ? 'rail' : null);
   let hintText = HINTS[t] || '';
   if (t === 'building') {
     const def = SPECIAL_BUILDINGS[opt.building];
@@ -608,7 +628,8 @@ function refreshToolUI() {
     if (zDef) hintText = `${zDef.name}（容積率${zDef.far}%・高さ${zDef.maxHeightM}m）：${zDef.note}。WASD / 中ボタンドラッグで移動。`;
   } else if (t === 'road' || t === 'rail') {
     const def = INFRA_EDGES[opt[t]];
-    if (def) hintText = `${def.name}（${yen(def.perKm)}/km・最高${def.maxSpeedKmh}km/h・容量${fmtCap(edgeCap(def))}）：${def.desc}`;
+    const modeNote = opt.curve === 'trace' ? '【現実なぞり中】現実の線上で始点→終点をクリックすると沿線ルートを自動トレース。' : '';
+    if (def) hintText = `${modeNote}${def.name}（${yen(def.perKm)}/km・最高${def.maxSpeedKmh}km/h・容量${fmtCap(edgeCap(def))}）：${def.desc}`;
   }
   $('toolHint').textContent = hintText;
   if ($('pcHint')) $('pcHint').textContent = hintText;
@@ -751,6 +772,7 @@ function ensureLoop() {
 
 map.on('load', async () => {
   initWorldLayers(map);
+  setRefGuide(refGuideOn);
   setOverlayMode(map, activeOverlay);
   const saved = loadSaved();
   game = (saved && await restoreGame(saved)) || await createNewGame();
@@ -900,6 +922,8 @@ window.addEventListener('keydown', (e) => {
   if (e.key === ' ') { setSpeed(speed ? 0 : 1); e.preventDefault(); }
   else if (e.key === 't' || e.key === 'T') {
     toggleTiltView();
+  } else if (e.key === 'm' || e.key === 'M') {
+    setRefGuide(!refGuideOn);
   } else if (e.key === 'v' || e.key === 'V') {
     const idx = OVERLAY_MODES.findIndex((m) => m.id === activeOverlay);
     selectOverlay(OVERLAY_MODES[(idx + 1) % OVERLAY_MODES.length].id);
