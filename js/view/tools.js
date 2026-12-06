@@ -9,6 +9,7 @@ import { edgeKindsCompatible } from '../model/graph.js';
 import { parseCellKey } from '../model/grid.js';
 import { buildRefGraph, snapToRefGraph, traceRefPath } from '../model/refTrace.js';
 import { REF_ROAD_LAYERS, REF_RAIL_LAYERS } from './mapLayers.js';
+import { stationSiteInfo } from '../sim/stationInfo.js';
 
 const EMPTY = { type: 'FeatureCollection', features: [] };
 const fc = (features) => ({ type: 'FeatureCollection', features });
@@ -474,6 +475,48 @@ export function createToolController({
     src.setData(fc(feats));
   }
 
+  function hideTip() {
+    const tip = tipEl();
+    if (tip && !chain) tip.hidden = true;
+  }
+
+  function placeTip(tip, point) {
+    const rect = mapEl().getBoundingClientRect();
+    tip.hidden = false;
+    const w = tip.offsetWidth, hgt = tip.offsetHeight;
+    let x = rect.left + point.x + 16, y = rect.top + point.y + 16;
+    if (x + w > window.innerWidth - 8) x = rect.left + point.x - w - 16;
+    if (y + hgt > window.innerHeight - 8) y = rect.top + point.y - hgt - 16;
+    tip.style.left = `${Math.max(8, x)}px`;
+    tip.style.top = `${Math.max(8, y)}px`;
+  }
+
+  // 駅の建設候補地：前後の駅までの線路距離・駅勢圏の需要を表示し、勢圏を円で示す
+  let stationTipCache = null;
+  function showStationTip(point, hit) {
+    const game = getGame();
+    const tip = tipEl();
+    if (!tip || !game) return;
+    const key = `${hit.edge.id}:${hit.segIdx}:${Math.round((hit.t || 0) * 20)}:${game.world.graph._version}:${game.monthIndex}`;
+    if (!stationTipCache || stationTipCache.key !== key) {
+      stationTipCache = { key, info: stationSiteInfo(game.world, hit, opt.facility) };
+    }
+    const { info } = stationTipCache;
+    setBrushData(brushCircle(hit.ll, info.radiusKm));
+    const fmtN = (v) => (v >= 10000 ? `${(v / 10000).toFixed(1)}万` : Math.round(v).toLocaleString());
+    const nb = info.neighbors.length
+      ? info.neighbors.map((x) => `${x.node.name || '駅'} <b>${x.km.toFixed(2)}km</b>`).join(' / ')
+      : '線路沿いに駅なし';
+    const d = info.demand;
+    const warns = [];
+    if (info.neighbors[0] && info.neighbors[0].km < 0.5) warns.push('隣の駅に近すぎます');
+    if (d.newPop + d.newJobs < 200 && d.zonedNew < 3) warns.push('新しく取り込める需要が少なめ');
+    tip.innerHTML = `🚉 隣駅 ${nb}<br>勢圏${info.radiusKm}km 人口 <b>${fmtN(d.pop)}</b>・従業 <b>${fmtN(d.jobs)}</b>`
+      + `<span class="tag">新規 ${fmtN(d.newPop + d.newJobs)}</span>${d.zoned ? ` <span class="tag">用途地域 ${d.zoned}セル</span>` : ''}`
+      + `${warns.length ? `<br><span class="warn">${warns.join('・')}</span>` : ''}`;
+    placeTip(tip, point);
+  }
+
   function showTip(point) {
     const tip = tipEl();
     const game = getGame();
@@ -835,6 +878,7 @@ export function createToolController({
     endChain();
     setSnapPoint(null);
     setBrushData(null);
+    hideTip();
     mapEl()?.classList.toggle('cursor-draw', t !== 'view');
     onUIUpdate();
   }
@@ -1037,7 +1081,8 @@ export function createToolController({
     } else if (tool === 'facility') {
       const hit = game.world.graph.findNearestEdgePoint(ll, snapKmAt(e.lngLat, 15, { minKm: 0.008, maxKm: 1.5 }), (ed) => facilityMatchesEdge(opt.facility, ed));
       if (hit) snap = hit.ll;
-      setBrushData(null);
+      if (hit && (opt.facility === 'station' || opt.facility === 'shinkansen_station')) showStationTip(e.point, hit);
+      else { setBrushData(null); hideTip(); }
     } else if (tool === 'line') {
       const hit = game.world.graph.findNearestNode(ll, snapKmAt(e.lngLat, 16, { minKm: 0.02, maxKm: 2 }), (n) => n.kind === 'station' || n.kind === 'shinkansen_station');
       if (hit) snap = hit.node.ll;

@@ -155,3 +155,47 @@ test('chirps react to unserved stations and high taxes, honoring cooldowns', () 
   const first = generateChirps(game, [{ type: 'milestone', milestone: { id: 'town', title: '町' } }], { rnd, state: st2 });
   assert.ok(first.some((c) => c.topic === 'ms:town'));
 });
+
+test('station site info: neighbors along track and catchment demand', async () => {
+  const { stationSiteInfo } = await import('../js/sim/stationInfo.js');
+  const { game, g } = railTown();
+  for (const [gx, gy] of game.world.mesh.gridCoordsInRadius(off(0.5, 3.2), 0.6)) {
+    const c = game.world.mesh.getOrCreate(gx, gy);
+    game.world.mesh.setZone(gx, gy, 'R_HIGH');
+    c.pop = 100;
+  }
+  const hit = g.findNearestEdgePoint(off(0.4, 3.4), 0.5, (e) => e.mode === 'rail');
+  const info = stationSiteInfo(game.world, hit);
+  assert.equal(info.neighbors.length, 2);
+  const names = info.neighbors.map((x) => x.node.name).sort();
+  assert.deepEqual(names, ['中駅', '南駅']);
+  assert.ok(Math.abs(info.neighbors[0].km - 3) < 0.5 && Math.abs(info.neighbors[1].km - 3) < 0.5, JSON.stringify(info.neighbors.map((x) => x.km)));
+  assert.ok(info.demand.pop > 0 && info.demand.zoned > 0);
+});
+
+test('demand map: desire lines are marked served only when both ends reach a served line', async () => {
+  const { computeDemandMap } = await import('../js/sim/demand.js');
+  const { game, g, s, n } = railTown();
+  const put = (dx, dy, zone, pop, jobs) => {
+    for (const [gx, gy] of game.world.mesh.gridCoordsInRadius(off(dx, dy), 0.5)) {
+      const c = game.world.mesh.getOrCreate(gx, gy);
+      game.world.mesh.setZone(gx, gy, zone);
+      c.pop = pop;
+      c.jobs.office = jobs;
+    }
+  };
+  put(0.5, 0.6, 'R_HIGH', 400, 0);
+  put(0.5, 12.2, 'O_HIGH', 0, 500);
+  put(8, 6, 'O_HIGH', 0, 500);
+  applyTransitService(game.world);
+  let res = computeDemandMap(game.world);
+  assert.ok(res.pairs.length >= 2);
+  assert.ok(res.pairs.every((p) => p.status !== 'served'), 'no line yet');
+  game.world.transit.add({ stops: [s.id, n.id], tph: 6 });
+  applyTransitService(game.world);
+  res = computeDemandMap(game.world);
+  const sn = res.pairs.find((p) => p.status === 'served');
+  assert.ok(sn, 'south-north demand served by the line');
+  assert.ok(res.pairs.some((p) => p.status === 'partial'), 'east office has no station');
+  assert.ok(g);
+});

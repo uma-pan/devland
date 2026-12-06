@@ -73,7 +73,7 @@ button.ghost:disabled { opacity: .5; cursor: not-allowed; }
   padding: 3px 7px; border-radius: 6px; font-size: 11px; line-height: 1.5; white-space: nowrap; font-variant-numeric: tabular-nums;
 }
 #tip b { font-size: 11px; }
-#tip .tag { display: inline-block; background: rgba(255,255,255,.16); border-radius: 3px; padding: 0 4px; font-size: 10px; }
+#tip .tag { display: inline-block; margin-left: 4px; background: rgba(255,255,255,.16); border-radius: 3px; padding: 0 4px; font-size: 10px; }
 #tip .adds span { display: inline-block; margin-right: 8px; color: #d8d3ff; }
 #tip .warn { color: #ffb4a3; }
 
@@ -954,3 +954,7 @@ body.dock-drawer-compact #loading { bottom: 132px; }
 .chirp-bubble b { font-size: 11px; color: var(--sub); font-weight: 600; }
 .chirp-bubble p { margin: 1px 0 0; font-size: 13px; line-height: 1.45; }
 .chirp-bubble .chirp-av { font-size: 20px; }
+.demand-legend { pointer-events: auto; min-width: 196px; padding: 8px 10px; background: rgba(255,255,255,.94); border: 1px solid var(--line); border-radius: 8px; box-shadow: 0 2px 10px rgba(35,32,46,.08); font-size: 11px; display: flex; flex-direction: column; gap: 3px; }
+.demand-legend[hidden] { display: none; }
+.demand-legend i { display: inline-block; width: 14px; height: 4px; border-radius: 2px; margin-right: 6px; vertical-align: middle; }
+.demand-legend small { color: var(--sub); }

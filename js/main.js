@@ -38,6 +38,7 @@ import { createTransitLayer } from './view/transitLayer.js';
 import { createLineEditor } from './view/lineEditor.js';
 import { createChirper } from './view/chirper.js';
 import { createTutorial } from './view/tutorial.js';
+import { createDemandLayer } from './view/demandLayer.js';
 import { serveNewStation } from './model/lines.js';
 import { createTimelapseController } from './view/timelapse.js';
 import { createShareController } from './view/share.js';
@@ -336,6 +337,7 @@ function refreshGraph() {
   if (!game?.world?.graph) return;
   updateGraphLayers(map, game.world.graph);
   transitLayer.update(game.world);
+  demandLayer.update(game.world);
   refreshLabels();
 }
 
@@ -1173,6 +1175,11 @@ $('moneyBox')?.addEventListener('click', () => govPanel.setOpen(true, 'finance')
 const ceremony = createCeremonyController({ rootEl: $('ceremonyRoot') });
 const vehicles = createVehicleLayer(map);
 const transitLayer = createTransitLayer(map);
+const demandLayer = createDemandLayer(map, { legendEl: $('demandLegend'), formatPeople: people });
+$('demandBtn')?.addEventListener('click', () => {
+  demandLayer.setEnabled(!demandLayer.isEnabled(), game?.world);
+  $('demandBtn').classList.toggle('on', demandLayer.isEnabled());
+});
 const chirper = createChirper({
   buttonEl: $('chirpBtn'),
   panelEl: $('chirpPanel'),
@@ -1192,6 +1199,7 @@ function onTransitChanged({ created = null } = {}) {
   if (!game) return;
   recomputeDerivedState(game);
   transitLayer.update(game.world, { force: true });
+  demandLayer.refresh(game.world);
   refreshTop();
   if (selected) refreshInfo();
   if (govPanel.isOpen()) govPanel.render();
@@ -1260,6 +1268,7 @@ function ensureLoop() {
 map.on('load', async () => {
   initWorldLayers(map);
   transitLayer.init();
+  demandLayer.init();
   setOverlayMode(map, activeOverlay);
   vehicles.init(() => game?.world?.graph, () => game?.world?.transit);
   const saved = loadSaved();
@@ -1450,6 +1459,7 @@ let lastT = performance.now();
 
 function handleSimEvents(events) {
   chirper.onMonth(events);
+  if (demandLayer.isEnabled() && game && game.monthIndex % 2 === 0) demandLayer.refresh(game.world);
   let milestoneHit = false;
   for (const ev of events || []) {
     if (ev.type === 'milestone') {
