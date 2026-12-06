@@ -252,3 +252,49 @@ test('express skips stations, is faster, and a new station on its route becomes 
   assert.equal(res.action, 'stopAdded');
   assert.deepEqual(game.world.transit.get(local.id).stops, [s.id, x.id, n.id]);
 });
+
+test('fine-grained service: off-peak tph, service hours and cars change cost/capacity and survive save', async () => {
+  const { effectiveTph, dailyTrains, carsFor, consistForCars } = await import('../js/config/transit.js');
+  const { game, g, s, n } = railTown();
+  const line = game.world.transit.add({ stops: [s.id, n.id], tph: 8 });
+  // 既定（終日同じ・5〜23時）は従来どおり tph と一致
+  assert.equal(effectiveTph(line), 8);
+  assert.equal(dailyTrains(line), 8 * 18);
+  applyTransitService(game.world);
+  const cost0 = lineTrainCost(line);
+  const cap0 = [...g.edges.values()].find((e) => e.mode === 'rail').serviceCapacity;
+  // 日中を減らすと車両費は大きく減るが、ラッシュ時の本数（線路容量の判定）は維持
+  game.world.transit.update(line.id, { tphOff: 3 });
+  applyTransitService(game.world);
+  const e1 = [...g.edges.values()].find((e) => e.mode === 'rail');
+  assert.equal(e1.peakTph, 8);
+  assert.ok(e1.serviceTph < 8 && e1.serviceTph > 3, `eff ${e1.serviceTph}`);
+  assert.ok(lineTrainCost(line) < cost0 * 0.6, 'off-peak cut saves train cost');
+  assert.ok(e1.serviceCapacity < cap0 && e1.serviceCapacity > cap0 * 0.5);
+  // 終電を翌1時まで延ばすと本数・費用が増える
+  const c1 = lineTrainCost(line);
+  game.world.transit.update(line.id, { last: 25 });
+  assert.ok(lineTrainCost(line) > c1);
+  assert.equal(line.last, 25);
+  // 両数 ⇄ 編成倍率
+  assert.equal(carsFor('rail', 1), 8);
+  assert.equal(carsFor('rail', consistForCars('rail', 11)), 11);
+  game.world.transit.update(line.id, { consist: consistForCars('rail', 12), fare: 1.35, tph: 11 });
+  // 範囲外は丸める
+  game.world.transit.update(line.id, { tph: 99 });
+  assert.equal(line.tph, 30);
+  game.world.transit.update(line.id, { tph: 11 });
+  const back = deserializeGame(JSON.parse(JSON.stringify(serializeGame(game))), { sampleTerrain: false });
+  const l2 = back.world.transit.get(line.id);
+  assert.equal(l2.tph, 11);
+  assert.equal(l2.tphOff, 3);
+  assert.equal(l2.last, 25);
+  assert.equal(l2.first, 5);
+  assert.equal(l2.fare, 1.35);
+  assert.equal(carsFor('rail', l2.consist), 12);
+  // tphOff 未設定の系統は終日同じ本数のまま保存される
+  const l3 = game.world.transit.add({ stops: [s.id, n.id], tph: 5 });
+  const back2 = deserializeGame(JSON.parse(JSON.stringify(serializeGame(game))), { sampleTerrain: false });
+  assert.equal(back2.world.transit.get(l3.id).tphOff, undefined);
+  assert.equal(effectiveTph(back2.world.transit.get(l3.id)), 5);
+});

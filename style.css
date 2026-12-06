@@ -1062,3 +1062,19 @@ body.has-plans .tutorial { top: calc(var(--top) + 64px); }
 .ic-forms { display: inline-flex; gap: 4px; margin-left: 8px; vertical-align: middle; }
 .ic-form-btn { font: inherit; font-size: 11px; padding: 2px 8px; border: 1px solid #d6d3d1; border-radius: 999px; background: #fff; cursor: pointer; }
 .ic-form-btn.on { border-color: #ea580c; background: #fff7ed; color: #9a3412; font-weight: 600; }
+
+/* 運行系統の細かな設定（スライダー・時間帯別本数） */
+.ln-svc { display: flex; flex-direction: column; gap: 4px; padding: 6px 8px; border-radius: 8px; background: rgba(15, 23, 42, 0.04); }
+.ln-svc .ln-row { align-items: center; flex-wrap: wrap; gap: 6px; }
+.ln-svc .dd-lbl { min-width: 64px; }
+.ln-slider { display: inline-flex; align-items: center; gap: 4px; }
+.ln-slider input[type="range"] { width: 140px; }
+.ln-slider .mini-btn { padding: 0 6px; min-width: 22px; }
+.ln-slider b { font-size: 12px; min-width: 120px; font-variant-numeric: tabular-nums; }
+.ln-svc select { font-size: 12px; padding: 1px 2px; }
+.tt-chart { display: flex; align-items: flex-end; gap: 2px; height: 38px; padding: 2px 0; border-bottom: 1px solid rgba(100, 116, 139, 0.4); }
+.tt-chart i { flex: 1; border-radius: 2px 2px 0 0; opacity: 0.55; background: #94a3b8; }
+.tt-chart i.pk { opacity: 1; }
+.tt-chart i.off { background: rgba(148, 163, 184, 0.3); }
+.tt-axis { display: flex; justify-content: space-between; font-size: 10px; color: #64748b; margin-top: -2px; }
+.line-num { width: 52px; font-size: 12px; padding: 1px 3px; }

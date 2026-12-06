@@ -7,7 +7,7 @@ import { evaluateUpgradeCost, resolveEdgeGrade } from '../model/cost.js';
 import { llToGrid, totalJobs } from '../model/grid.js';
 import { sampleTerrain } from '../terrain.js';
 import { isRevenueEdgeKind, findLineOfEdge } from '../sim/finance.js';
-import { maxTphForTracks } from '../config/transit.js';
+import { maxTphForTracks, tphLabel } from '../config/transit.js';
 import { analyzeProfile, profileSVG } from '../model/profile.js';
 import { STATION_LEVELS } from '../sim/stationInfo.js';
 import { JUNCTION_FORMS, junctionType, formOf, formsFor, formCost, formUpkeep, formCapMult, junctionDelayMin, junctionDelayBreakdown, junctionEdgeDelayMin, isBuiltIC, rampLinks } from '../model/junctions.js';
@@ -307,7 +307,7 @@ function lineChips(game, ids) {
   const t = game.world.transit;
   if (!t || !ids?.length) return '';
   return ids.map((id) => t.get(id)).filter(Boolean)
-    .map((l) => `<span class="line-chip" style="background:${l.color}" data-edit-line="${esc(l.id)}" title="クリックで系統を編集">${esc(l.name)} ${l.tph}本/時</span>`).join('');
+    .map((l) => `<span class="line-chip" style="background:${l.color}" data-edit-line="${esc(l.id)}" title="クリックで系統を編集">${esc(l.name)} ${tphLabel(l)}</span>`).join('');
 }
 
 function serviceRows(game, obj, isEdge, formatPeople) {
@@ -322,10 +322,10 @@ function serviceRows(game, obj, isEdge, formatPeople) {
   const singleNote = isEdge && (obj.tracks || 2) <= 1 && obj.passMin > 0 ? `<dt>行き違い</dt><dd>駅間 ${obj.passMin.toFixed(1)}分の単線 → 最大 ${maxTph}本/時</dd>` : '';
   return {
     rows: `<dt>運行系統</dt><dd>${lineChips(game, obj.lineIds)}</dd>
-      <dt>運転本数</dt><dd class="${isEdge && obj.serviceTph > maxTph ? 'minus' : ''}">${obj.serviceTph} 本/時${isEdge ? `（線路容量 ${maxTph}本/時）` : `・平均待ち ${(30 / obj.serviceTph).toFixed(1)}分`}</dd>
+      <dt>運転本数</dt><dd class="${isEdge && (obj.peakTph ?? obj.serviceTph) > maxTph ? 'minus' : ''}">${isEdge ? `ラッシュ時 ${obj.peakTph ?? obj.serviceTph} 本/時（線路容量 ${maxTph}本/時）・終日実効 ${Math.round(obj.serviceTph * 10) / 10}本/時` : `実効 ${Math.round(obj.serviceTph * 10) / 10} 本/時・平均待ち ${(30 / obj.serviceTph).toFixed(1)}分`}</dd>
       ${singleNote}
       ${isEdge ? `<dt>列車輸送力</dt><dd>${formatPeople(obj.effCapacity || obj.serviceCapacity || 0)}/日</dd>` : ''}`,
-    warn: isEdge && obj.serviceTph > maxTph ? `<p class="warn-box">線路容量を超える過密ダイヤです。${(obj.tracks || 2) <= 1 ? '単線は駅でしか行き違いできません。途中に駅（交換設備）を置くか、複線化してください。' : '複線化・複々線化するか、本数を減らしてください。'}</p>`
+    warn: isEdge && (obj.peakTph ?? obj.serviceTph) > maxTph ? `<p class="warn-box">線路容量を超える過密ダイヤです。${(obj.tracks || 2) <= 1 ? '単線は駅でしか行き違いできません。途中に駅（交換設備）を置くか、複線化してください。' : '複線化・複々線化するか、本数を減らしてください。'}</p>`
       : isEdge && (obj.congestion || 0) > 1.1 ? '<p class="warn-box">列車が満員です。系統の本数を増やすと輸送力が上がります。</p>' : '',
   };
 }

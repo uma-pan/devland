@@ -4,8 +4,8 @@ import { MILESTONES, ACHIEVEMENTS, BOND_AMOUNTS, BOND_TERM_MONTHS } from '../con
 import { creditInfo, quoteBondRate, issueBond, repayBond, difficultyOf, annualDebtService } from '../sim/finance.js';
 import { currentMilestone, nextMilestone } from '../sim/progress.js';
 import { resolveAdminAt } from '../config/places.js';
-import { TPH_OPTIONS, FARE_OPTIONS } from '../config/transit.js';
-import { POLICIES, policyCost, CONSIST_OPTIONS, consistLabel } from '../config/policies.js';
+import { TPH_MIN, TPH_MAX, FARE_MIN, FARE_MAX, TRAIN_SPECS, carSpec, carsFor, consistForCars } from '../config/transit.js';
+import { POLICIES, policyCost } from '../config/policies.js';
 import { autoGenerateLines } from '../model/lines.js';
 import { sanitizePolicy } from '../model/world.js';
 
@@ -177,7 +177,13 @@ export function createGovPanelController({ containerEl, toggleBtnEl, getGame, fo
     if (sel) {
       const id = sel.dataset.lineId;
       if (game.world.transit?.get(id)) {
-        game.world.transit.update(id, { [sel.dataset.lineParam]: Number(sel.value) });
+        const key = sel.dataset.lineParam;
+        const v = Number(sel.value);
+        const l = game.world.transit.get(id);
+        if (!Number.isFinite(v)) { render(); return; }
+        if (key === 'cars') game.world.transit.update(id, { consist: consistForCars(l.trainKind || 'rail', v) });
+        else if (key === 'fare') game.world.transit.update(id, { fare: v / 100 });
+        else game.world.transit.update(id, { [key]: v });
         onTransitChanged();
         render();
       }
@@ -313,7 +319,7 @@ export function createGovPanelController({ containerEl, toggleBtnEl, getGame, fo
   function renderTransitLines(game) {
     const all = (game.lines || []).filter((l) => l.lineId);
     const unserved = [...game.world.graph.nodes.values()].filter((n) => (n.kind === 'station' || n.kind === 'shinkansen_station') && !(n.serviceTph > 0));
-    const head = `<p class="muted small" style="margin:10px 0">系統ごとに本数（本/時）と運賃を設定できます。本数を増やすと待ち時間が減り輸送力が上がる一方、車両運行費が増えます。
+    const head = `<p class="muted small" style="margin:10px 0">系統ごとにラッシュ時・日中の本数（本/時）、運賃、編成両数を1刻みで設定できます（始発・終電やダイヤは「編集」から）。本数を増やすと待ち時間が減り輸送力が上がる一方、車両運行費が増えます。
       新しい系統は下部ドックの <b>🚃 系統（8）</b> で駅を順にクリックして作成します。</p>
       ${unserved.length ? `<p class="warn-badge">⚠ 系統が走っていない駅が ${unserved.length} 駅あります（${unserved.slice(0, 4).map((n) => esc(n.name)).join('・')}${unserved.length > 4 ? '…' : ''}） <button type="button" class="mini-btn" data-auto-lines="1">自動で系統を設定</button></p>` : ''}`;
     if (!all.length) return `${head}<p class="muted small">運行系統がありません。駅を2つ以上置いて線路でつなぎ、系統を作ると列車が走り始めます。</p>`;
@@ -321,11 +327,12 @@ export function createGovPanelController({ containerEl, toggleBtnEl, getGame, fo
     for (const l of all) total += l.profit;
     const maxAbs = Math.max(1, ...all.map((l) => Math.abs(l.profit)));
     const sorted = [...all].sort((a, b) => b.profit - a.profit);
-    const sel = (l, key, opts, fmt) => `<select data-line-param="${key}" data-line-id="${esc(l.lineId)}">${opts.map((v) => `<option value="${v}"${Number(l[key]) === v ? ' selected' : ''}>${fmt(v)}</option>`).join('')}${opts.includes(Number(l[key])) ? '' : `<option value="${l[key]}" selected>${fmt(l[key])}</option>`}</select>`;
+    // 行内の数値入力（1刻みで細かく設定）
+    const num = (l, key, val, min, max, step, title) => `<input type="number" class="line-num" data-line-param="${key}" data-line-id="${esc(l.lineId)}" value="${val}" min="${min}" max="${max}" step="${step}" title="${title}">`;
     return `${head}
       <p class="muted small" style="margin:0 0 8px">系統の営業損益 合計 <b class="${total < 0 ? 'minus' : 'plus'}">${total >= 0 ? '+' : ''}${formatYen(total)}</b>／年（運賃 − 駅・車両運行費 − 線路維持費の按分）</p>
       <div class="admin-table-wrap"><table class="admin-table line-table">
-        <thead><tr><th>系統</th><th>延長・駅</th><th>本数</th><th>運賃</th><th>編成</th><th>利用者</th><th>混雑</th><th>営業損益</th><th></th></tr></thead>
+        <thead><tr><th>系統</th><th>延長・駅</th><th title="ラッシュ時（7〜9時・17〜19時）の本数">ラッシュ</th><th title="日中・夜間の本数">日中</th><th>運賃%</th><th>両数</th><th>利用者</th><th>混雑</th><th>営業損益</th><th></th></tr></thead>
         <tbody>${sorted.map((l) => {
           const w = Math.round((Math.abs(l.profit) / maxAbs) * 100);
           const warn = !l.valid ? '<span class="warn-badge" title="停車駅の間の線路が途切れています">⚠不通</span>'
@@ -334,9 +341,10 @@ export function createGovPanelController({ containerEl, toggleBtnEl, getGame, fo
           return `<tr class="gov-line-row" data-jump-lon="${l.ll[0]}" data-jump-lat="${l.ll[1]}" data-jump-kind="edge" data-jump-id="${esc(l.edgeIds[0] || '')}">
             <td><span class="line-swatch" style="background:${l.color}"></span><input type="text" class="line-name-in" data-line-name="${esc(l.lineId)}" value="${esc(l.name)}" maxlength="24" title="系統名（クリックして変更・Enterで確定）"> ${l.express ? '<span class="exp-badge">快速</span>' : ''}${warn}</td>
             <td>${l.lengthKm.toFixed(1)}km・${l.stations}駅${l.passed ? `<small class="muted">（${l.passed}駅通過）</small>` : ''}</td>
-            <td>${sel(l, 'tph', TPH_OPTIONS, (v) => `${v}本/時`)}</td>
-            <td>${sel(l, 'fare', FARE_OPTIONS, (v) => `×${v}`)}</td>
-            <td>${sel(l, 'consist', CONSIST_OPTIONS.map((o) => o.v), consistLabel)}</td>
+            <td>${num(l, 'tph', l.tph, TPH_MIN, TPH_MAX, 1, 'ラッシュ時の本数（本/時・片道）')}</td>
+            <td>${num(l, 'tphOff', l.tphOff ?? l.tph, TPH_MIN, TPH_MAX, 1, '日中・夜間の本数（本/時・片道）')}</td>
+            <td>${num(l, 'fare', Math.round(l.fare * 100), FARE_MIN * 100, FARE_MAX * 100, 5, '運賃（標準＝100%）')}</td>
+            <td>${num(l, 'cars', carsFor(l.kind, l.consist), 1, carSpec(l.kind).max, 1, `編成両数（${TRAIN_SPECS[l.kind]?.name || ''}・最大${carSpec(l.kind).max}）`)}</td>
             <td>${formatPeople(l.riders)}/日</td>
             <td>${pct(l.maxCong)}</td>
             <td class="pl-cell"><i class="${l.profit < 0 ? 'neg' : 'pos'}" style="width:${w}%"></i><span class="${l.profit < 0 ? 'minus' : 'plus'}">${l.profit >= 0 ? '+' : ''}${formatYen(l.profit)}</span></td>

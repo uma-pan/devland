@@ -1,7 +1,7 @@
 // 運行系統（列車の運転系統）レジストリ：停車駅列・本数・運賃・カラーと、線路網上の経路・運行サービス量の算出
 // 系統が走っていない線路区間には列車が来ない（旅客は利用できない）
 import { INFRA_EDGES } from '../config/constants.js';
-import { TRAIN_SPECS, SERVICE_HOURS_PER_DAY, LINE_COLORS, DEFAULT_TPH, maxTphForTracks } from '../config/transit.js';
+import { TRAIN_SPECS, SERVICE_HOURS_PER_DAY, LINE_COLORS, maxTphForTracks, sanitizeLineService, effectiveTph, DEFAULT_FIRST_HOUR, DEFAULT_LAST_HOUR } from '../config/transit.js';
 import { runDijkstra } from '../sim/network.js';
 
 const isStationKind = (k) => k === 'station' || k === 'shinkansen_station';
@@ -9,6 +9,18 @@ const isStationKind = (k) => k === 'station' || k === 'shinkansen_station';
 const PEAK_FACTOR = 0.35;
 // 1駅停車あたりの停車時間＋加減速ロス（分）
 export const STOP_MIN = 0.6;
+
+const SERVICE_KEYS = ['tph', 'tphOff', 'fare', 'consist', 'first', 'last'];
+// 運行設定を正規化して書き込む（tphOff 未指定＝終日ラッシュ時と同じ本数）
+function applyService(line, svc) {
+  const v = sanitizeLineService(svc);
+  line.tph = v.tph;
+  line.tphOff = svc.tphOff !== undefined && svc.tphOff !== null ? v.tphOff : undefined;
+  line.fare = v.fare;
+  line.consist = v.consist;
+  line.first = v.first;
+  line.last = v.last;
+}
 
 export class TransitLines {
   constructor() {
@@ -26,9 +38,10 @@ export class TransitLines {
     return LINE_COLORS.find((c) => !used.has(c)) || LINE_COLORS[this.lines.length % LINE_COLORS.length];
   }
 
-  add({ name = '', color = null, stops = [], tph = DEFAULT_TPH, fare = 1.0, consist = 1, express = false } = {}) {
+  add({ name = '', color = null, stops = [], express = false, ...svc } = {}) {
     const id = `L${this.nextNum++}`;
-    const line = { id, name: name || `${id.slice(1)}号線`, color: color || this.nextColor(), stops: [...stops], tph, fare, consist, express: !!express };
+    const line = { id, name: name || `${id.slice(1)}号線`, color: color || this.nextColor(), stops: [...stops], express: !!express };
+    applyService(line, svc);
     this.lines.push(line);
     this.version++;
     return line;
@@ -37,9 +50,10 @@ export class TransitLines {
   update(id, patch) {
     const l = this.get(id);
     if (!l) return null;
-    for (const k of ['name', 'color', 'stops', 'tph', 'fare', 'consist', 'express']) {
+    for (const k of ['name', 'color', 'stops', 'express']) {
       if (patch[k] !== undefined) l[k] = k === 'stops' ? [...patch[k]] : patch[k];
     }
+    applyService(l, { ...l, ...Object.fromEntries(SERVICE_KEYS.filter((k) => patch[k] !== undefined).map((k) => [k, patch[k]])) });
     this.version++;
     return l;
   }
@@ -55,7 +69,13 @@ export class TransitLines {
   serialize() {
     return {
       nextNum: this.nextNum,
-      lines: this.lines.map(({ id, name, color, stops, tph, fare, consist, express }) => ({ id, name, color, stops: [...stops], tph, fare, consist, express: express ? true : undefined })),
+      lines: this.lines.map(({ id, name, color, stops, tph, tphOff, fare, consist, first, last, express }) => ({
+        id, name, color, stops: [...stops], tph, fare, consist,
+        tphOff: tphOff !== undefined && tphOff !== tph ? tphOff : undefined,
+        first: first !== DEFAULT_FIRST_HOUR ? first : undefined,
+        last: last !== DEFAULT_LAST_HOUR ? last : undefined,
+        express: express ? true : undefined,
+      })),
     };
   }
 
@@ -64,16 +84,15 @@ export class TransitLines {
     this.nextNum = Number(data?.nextNum) || 1;
     for (const l of data?.lines || []) {
       if (!l || !l.id || !Array.isArray(l.stops)) continue;
-      this.lines.push({
+      const line = {
         id: l.id,
         name: String(l.name || l.id),
         color: l.color || LINE_COLORS[this.lines.length % LINE_COLORS.length],
         stops: l.stops.filter((s) => typeof s === 'string'),
-        tph: Number(l.tph) > 0 ? Number(l.tph) : DEFAULT_TPH,
-        fare: Number(l.fare) > 0 ? Number(l.fare) : 1.0,
-        consist: Number(l.consist) > 0 ? Number(l.consist) : 1,
         express: !!l.express,
-      });
+      };
+      applyService(line, l);
+      this.lines.push(line);
     }
     this.version++;
   }
@@ -189,6 +208,7 @@ export function applyTransitService(world, { fareScale = 1 } = {}) {
   for (const e of graph.edges.values()) {
     if (INFRA_EDGES[e.kind]?.mode !== 'rail') continue;
     e.serviceTph = 0;
+    e.peakTph = 0;
     e.serviceCapacity = 0;
     e.lineIds = [];
     e.fareMult = 1;
@@ -219,35 +239,39 @@ export function applyTransitService(world, { fareScale = 1 } = {}) {
         se.passMin = Math.max(se.passMin, seg.timeMin);
       }
     }
+    // 待ち時間・輸送力は需要で重み付けした実効本数、線路容量の判定はラッシュ時の本数で行う
+    const eff = effectiveTph(line);
+    line.effTph = eff;
     for (const id of route.edgeIds) {
       const e = graph.getEdge(id);
       if (!e) continue;
-      e.serviceTph += line.tph;
-      e.serviceCapacity += serviceCapacityFor(e.kind, line.tph, line.consist || 1);
-      e._fareW += line.fare * fareScale * line.tph;
+      e.serviceTph += eff;
+      e.peakTph += line.tph;
+      e.serviceCapacity += serviceCapacityFor(e.kind, eff, line.consist || 1);
+      e._fareW += line.fare * fareScale * eff;
       if (!e.lineIds.includes(line.id)) e.lineIds.push(line.id);
     }
     for (const nid of route.stations.concat(route.passed || [])) {
       const n = graph.getNode(nid);
-      if (n) n.throughTph = (n.throughTph || 0) + line.tph;
+      if (n) n.throughTph = (n.throughTph || 0) + eff;
     }
     for (const nid of route.stations) {
       const n = graph.getNode(nid);
       if (!n) continue;
-      n.serviceTph += line.tph;
-      n._fareW += line.fare * fareScale * line.tph;
+      n.serviceTph += eff;
+      n._fareW += line.fare * fareScale * eff;
       if (!n.lineIds.includes(line.id)) n.lineIds.push(line.id);
     }
   }
   for (const e of graph.edges.values()) {
     if (e.serviceTph > 0) e.fareMult = e._fareW / e.serviceTph;
     // 線路容量を超える分の列車は運転できない（輸送力を頭打ちにする）
-    if (e.serviceTph > e.maxTph) e.serviceCapacity = Math.round(e.serviceCapacity * (e.maxTph / e.serviceTph));
+    if (e.peakTph > e.maxTph) e.serviceCapacity = Math.round(e.serviceCapacity * (e.maxTph / e.peakTph));
   }
   for (const line of transit.all()) {
     line.overTph = !!line.valid && line.route.edgeIds.some((id) => {
       const e = graph.getEdge(id);
-      return e && e.serviceTph > e.maxTph;
+      return e && e.peakTph > e.maxTph;
     });
   }
   for (const n of graph.nodes.values()) {

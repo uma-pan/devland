@@ -1237,7 +1237,7 @@ const govPanelBase = createGovPanelController({
 let govHoverUntil = 0;
 $('govPanel')?.addEventListener('pointermove', () => { govHoverUntil = performance.now() + 1500; });
 // 系統名などの入力中も再描画しない
-const govPanel = { ...govPanelBase, isInteracting: () => performance.now() < govHoverUntil || !!document.activeElement?.closest?.('#govPanel input[type="text"]') };
+const govPanel = { ...govPanelBase, isInteracting: () => performance.now() < govHoverUntil || !!document.activeElement?.closest?.('#govPanel input[type="text"], #govPanel input[type="number"]') };
 $('titleBadge')?.addEventListener('click', () => govPanel.setOpen(true, 'goals'));
 $('happyBadge')?.addEventListener('click', () => govPanel.setOpen(true, 'happy'));
 $('moneyBox')?.addEventListener('click', () => govPanel.setOpen(true, 'finance'));

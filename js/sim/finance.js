@@ -16,7 +16,7 @@ import {
   BOND_RISK_RATE,
   CREDIT_REVENUE_MULT,
 } from '../config/progression.js';
-import { TRAIN_SPECS, SERVICE_HOURS_PER_DAY, STATION_OP_SHARE } from '../config/transit.js';
+import { TRAIN_SPECS, STATION_OP_SHARE, dailyTrains, effectiveTph } from '../config/transit.js';
 
 // 有料区間か（鉄道全般・高規格道路）
 export function isRevenueEdgeKind(kind) {
@@ -124,7 +124,7 @@ function lineName(graph, edges) {
 export function lineTrainCost(line) {
   if (!line.valid) return 0;
   const spec = TRAIN_SPECS[line.trainKind] || TRAIN_SPECS.rail;
-  const trainKmPerYear = line.tph * SERVICE_HOURS_PER_DAY * 2 * line.route.lengthKm * DAYS_PER_YEAR;
+  const trainKmPerYear = dailyTrains(line) * 2 * line.route.lengthKm * DAYS_PER_YEAR;
   // 長編成ほど車両費は増えるが、運転士・保守の固定分があるため比例よりは緩やか
   const consistMult = 0.35 + 0.65 * (line.consist || 1);
   return Math.round(trainKmPerYear * spec.costPerTrainKm * consistMult);
@@ -138,7 +138,7 @@ function computeTransitLineFinance(graph, transit) {
       for (const id of line.route.edgeIds) {
         const e = graph.getEdge(id);
         if (!e || !(e.serviceTph > 0)) continue;
-        const share = line.tph / e.serviceTph;
+        const share = effectiveTph(line) / e.serviceTph;
         rev += e.revenue * share;
         op += e.opCost * share;
         up += (e.upkeep || 0) * share;
@@ -155,7 +155,7 @@ function computeTransitLineFinance(graph, transit) {
     if (line.valid) {
       for (const sid of line.route.stations) {
         const n = graph.getNode(sid);
-        if (n && n.serviceTph > 0) riders += (n.ridership || 0) * (line.tph / n.serviceTph);
+        if (n && n.serviceTph > 0) riders += (n.ridership || 0) * (effectiveTph(line) / n.serviceTph);
       }
     }
     out.push({
@@ -166,6 +166,9 @@ function computeTransitLineFinance(graph, transit) {
       name: line.name,
       color: line.color,
       tph: line.tph,
+      tphOff: line.tphOff,
+      first: line.first,
+      last: line.last,
       fare: line.fare,
       consist: line.consist || 1,
       express: !!line.express,
