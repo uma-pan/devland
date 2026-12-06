@@ -76,6 +76,11 @@ function buildModeAccessors(graph, accessNodes) {
   return { railGateway, roadGateway };
 }
 
+// 航空旅客（乗降計・人/日）：勢力圏の住民1人あたり 0.012回/日（年4.4回・来訪者含む）、オフィス従業者は出張分を上乗せ
+const AIR_TRIPS_PER_RESIDENT = 0.012;
+const AIR_TRIPS_PER_OFFICE_JOB = 0.006;
+const AIR_ACCESS_TAU_MIN = 80; // アクセス時間による減衰（80分で約37%）
+
 export function stepTraffic(world, network, accessInfo, { policy = null } = {}) {
   const flags = policy?.flags || {};
   const accessMult = flags.parkride ? 0.4 : 1;
@@ -118,6 +123,95 @@ export function stepTraffic(world, network, accessInfo, { policy = null } = {}) 
 
   const tripsByMode = { rail: 0, shinkansen: 0, road: 0, walk: 0 };
   const pkmByMode = { rail: 0, shinkansen: 0, road: 0, walk: 0 };
+
+  // OD 1組のトリップを手段分担（徒歩・鉄道・自動車）して経路へ配分
+  function assignModes(O, D, trips) {
+    const straightKm = Math.hypot(O.node.xy[0] - D.node.xy[0], O.node.xy[1] - D.node.xy[1]);
+    const utilities = {};
+
+    // 徒歩（2.5km以内）
+    if (straightKm <= 2.5) {
+      const tWalk = (straightKm / 4.5) * 60 + 4;
+      utilities.walk = -0.14 * tWalk + 0.25;
+    }
+
+    // 鉄道（在来線・新幹線）
+    let railPath = null;
+    const rgO = railGateway.get(O.node.id);
+    const rgD = railGateway.get(D.node.id);
+    if (rgO && rgD && rgO.nodeId !== rgD.nodeId) {
+      const tRailCore = network.travelTime('rail', rgO.nodeId, rgD.nodeId);
+      if (Number.isFinite(tRailCore)) {
+        railPath = network.reconstructPath('rail', rgO.nodeId, rgD.nodeId);
+        const originSt = graph.getNode(rgO.nodeId);
+        const wait = stationWaitMin(originSt); // 運転間隔の半分を待つ
+        const tRail = tRailCore + (rgO.extraMin + rgD.extraMin) * accessMult + wait;
+        const transferPen = (railPath?.transfers || 0) * 0.35;
+        // 運賃倍率が高いほど敬遠される（2倍で約7分相当の不効用）
+        const farePen = Math.log(Math.max(0.3, originSt?.fareMult || 1)) * 1.0;
+        // 駅が処理容量を超えて混雑していると敬遠される（前月の混雑率）
+        const destSt = graph.getNode(rgD.nodeId);
+        const crowdPen = (Math.max(0, (originSt?.congestion || 0) - 0.9) + Math.max(0, (destSt?.congestion || 0) - 0.9)) * 0.6;
+        if (Number.isFinite(tRail)) utilities.rail = -0.092 * tRail - transferPen - farePen - crowdPen + 0.45 + railBonus;
+      }
+    }
+
+    // 自動車（高速道路・主要幹線）
+    let roadPath = null;
+    const dgO = roadGateway.get(O.node.id);
+    const dgD = roadGateway.get(D.node.id);
+    let tRoad = Infinity;
+    if (dgO && dgD && dgO.nodeId !== dgD.nodeId) {
+      const tRoadCore = network.travelTime('road', dgO.nodeId, dgD.nodeId);
+      if (Number.isFinite(tRoadCore)) {
+        roadPath = network.reconstructPath('road', dgO.nodeId, dgD.nodeId);
+        tRoad = tRoadCore + dgO.extraMin + dgD.extraMin + 4;
+      }
+    }
+    // 一般生活道路フォールバック（15km以内）
+    const tLocalFallback = straightKm <= 15 ? (straightKm / 24) * 60 + 6 : Infinity;
+    const effectiveRoadTime = Math.min(tRoad, tLocalFallback);
+    if (Number.isFinite(effectiveRoadTime)) {
+      utilities.road = -0.105 * effectiveRoadTime + 0.1 - roadPenalty;
+    }
+
+    const probs = softmax(utilities);
+    if (probs.walk > 0) {
+      const tw = trips * probs.walk;
+      tripsByMode.walk += tw;
+      pkmByMode.walk += tw * straightKm;
+    }
+
+    if (probs.rail > 0 && railPath) {
+      const tr = trips * probs.rail;
+      const bucket = railPath.usesShinkansen ? 'shinkansen' : 'rail';
+      tripsByMode[bucket] += tr;
+      pkmByMode[bucket] += tr * straightKm;
+      for (const eid of railPath.edgeIds) {
+        edgePass.set(eid, (edgePass.get(eid) || 0) + tr);
+      }
+      // 乗降駅に利用者を加算
+      nodeRide.set(rgO.nodeId, (nodeRide.get(rgO.nodeId) || 0) + tr);
+      nodeRide.set(rgD.nodeId, (nodeRide.get(rgD.nodeId) || 0) + tr);
+    }
+
+    if (probs.road > 0) {
+      const tc = trips * probs.road;
+      tripsByMode.road += tc;
+      pkmByMode.road += tc * straightKm;
+      if (roadPath && tRoad <= tLocalFallback) {
+        for (const eid of roadPath.edgeIds) {
+          edgePass.set(eid, (edgePass.get(eid) || 0) + tc);
+        }
+        if (INFRA_NODES[dgO.nodeId ? graph.getNode(dgO.nodeId)?.kind : '']?.isFacility) {
+          nodeRide.set(dgO.nodeId, (nodeRide.get(dgO.nodeId) || 0) + tc);
+        }
+        if (INFRA_NODES[dgD.nodeId ? graph.getNode(dgD.nodeId)?.kind : '']?.isFacility) {
+          nodeRide.set(dgD.nodeId, (nodeRide.get(dgD.nodeId) || 0) + tc);
+        }
+      }
+    }
+  }
 
   // 1. Node 単位の OD 推計 & 多項ロジット分担 & 最短経路配分（O(M^2)）
   for (let i = 0; i < activeNodes.length; i++) {
@@ -163,96 +257,42 @@ export function stepTraffic(world, network, accessInfo, { policy = null } = {}) 
         continue;
       }
 
-      const straightKm = Math.hypot(O.node.xy[0] - D.node.xy[0], O.node.xy[1] - D.node.xy[1]);
-      const utilities = {};
+      assignModes(O, D, trips);
+    }
+  }
 
-      // 徒歩（2.5km以内）
-      if (straightKm <= 2.5) {
-        const tWalk = (straightKm / 4.5) * 60 + 4;
-        utilities.walk = -0.14 * tWalk + 0.25;
-      }
-
-      // 鉄道（在来線・新幹線）
-      let railPath = null;
-      const rgO = railGateway.get(O.node.id);
-      const rgD = railGateway.get(D.node.id);
-      if (rgO && rgD && rgO.nodeId !== rgD.nodeId) {
-        const tRailCore = network.travelTime('rail', rgO.nodeId, rgD.nodeId);
-        if (Number.isFinite(tRailCore)) {
-          railPath = network.reconstructPath('rail', rgO.nodeId, rgD.nodeId);
-          const originSt = graph.getNode(rgO.nodeId);
-          const wait = stationWaitMin(originSt); // 運転間隔の半分を待つ
-          const tRail = tRailCore + (rgO.extraMin + rgD.extraMin) * accessMult + wait;
-          const transferPen = (railPath?.transfers || 0) * 0.35;
-          // 運賃倍率が高いほど敬遠される（2倍で約7分相当の不効用）
-          const farePen = Math.log(Math.max(0.3, originSt?.fareMult || 1)) * 1.0;
-          // 駅が処理容量を超えて混雑していると敬遠される（前月の混雑率）
-          const destSt = graph.getNode(rgD.nodeId);
-          const crowdPen = (Math.max(0, (originSt?.congestion || 0) - 0.9) + Math.max(0, (destSt?.congestion || 0) - 0.9)) * 0.6;
-          if (Number.isFinite(tRail)) utilities.rail = -0.092 * tRail - transferPen - farePen - crowdPen + 0.45 + railBonus;
-        }
-      }
-
-      // 自動車（高速道路・主要幹線）
-      let roadPath = null;
-      const dgO = roadGateway.get(O.node.id);
-      const dgD = roadGateway.get(D.node.id);
-      let tRoad = Infinity;
-      if (dgO && dgD && dgO.nodeId !== dgD.nodeId) {
-        const tRoadCore = network.travelTime('road', dgO.nodeId, dgD.nodeId);
-        if (Number.isFinite(tRoadCore)) {
-          roadPath = network.reconstructPath('road', dgO.nodeId, dgD.nodeId);
-          tRoad = tRoadCore + dgO.extraMin + dgD.extraMin + 4;
-        }
-      }
-      // 一般生活道路フォールバック（15km以内）
-      const tLocalFallback = straightKm <= 15 ? (straightKm / 24) * 60 + 6 : Infinity;
-      const effectiveRoadTime = Math.min(tRoad, tLocalFallback);
-      if (Number.isFinite(effectiveRoadTime)) {
-        utilities.road = -0.105 * effectiveRoadTime + 0.1 - roadPenalty;
-      }
-
-      const probs = softmax(utilities);
-      if (probs.walk > 0) {
-        const tw = trips * probs.walk;
-        tripsByMode.walk += tw;
-        pkmByMode.walk += tw * straightKm;
-      }
-
-      if (probs.rail > 0 && railPath) {
-        const tr = trips * probs.rail;
-        const bucket = railPath.usesShinkansen ? 'shinkansen' : 'rail';
-        tripsByMode[bucket] += tr;
-        pkmByMode[bucket] += tr * straightKm;
-        for (const eid of railPath.edgeIds) {
-          edgePass.set(eid, (edgePass.get(eid) || 0) + tr);
-        }
-        // 乗降駅に利用者を加算
-        nodeRide.set(rgO.nodeId, (nodeRide.get(rgO.nodeId) || 0) + tr);
-        nodeRide.set(rgD.nodeId, (nodeRide.get(rgD.nodeId) || 0) + tr);
-      }
-
-      if (probs.road > 0) {
-        const tc = trips * probs.road;
-        tripsByMode.road += tc;
-        pkmByMode.road += tc * straightKm;
-        if (roadPath && tRoad <= tLocalFallback) {
-          for (const eid of roadPath.edgeIds) {
-            edgePass.set(eid, (edgePass.get(eid) || 0) + tc);
-          }
-          if (INFRA_NODES[dgO.nodeId ? graph.getNode(dgO.nodeId)?.kind : '']?.isFacility) {
-            nodeRide.set(dgO.nodeId, (nodeRide.get(dgO.nodeId) || 0) + tc);
-          }
-          if (INFRA_NODES[dgD.nodeId ? graph.getNode(dgD.nodeId)?.kind : '']?.isFacility) {
-            nodeRide.set(dgD.nodeId, (nodeRide.get(dgD.nodeId) || 0) + tc);
-          }
-        }
+  // 1b. 航空旅客：空港の勢力圏の住民・来訪者が飛行機を使う（実際の地方空港は勢力圏人口1人あたり年3〜5回）。
+  // 空港までのアクセス時間が長いほど利用は減り、複数の空港があれば近い方に分かれる。
+  // 空港への行き来（アクセス交通）も鉄道・道路に配分する
+  const airports = accessNodes.filter((n) => n.kind === 'airport');
+  const airPax = new Map();
+  if (airports.length) {
+    const apActive = airports.map((a) => activeNodes.find((x) => x.node.id === a.id) || { node: a, st: {} });
+    for (const O of activeNodes) {
+      const base = (O.st.pop || 0) * AIR_TRIPS_PER_RESIDENT + (O.st.office || 0) * AIR_TRIPS_PER_OFFICE_JOB;
+      if (base < 0.5) continue;
+      const ws = apActive.map((A) => {
+        if (A.node.id === O.node.id) return { A, t: 8, w: 1 };
+        const km = Math.hypot(O.node.xy[0] - A.node.xy[0], O.node.xy[1] - A.node.xy[1]);
+        // 道路網が未整備でも一般道で向かえる（平均40km/h）
+        const t = Math.min(network.travelTime('multimodal', O.node.id, A.node.id), km <= 150 ? (km / 40) * 60 + 10 : Infinity);
+        return { A, t, w: Number.isFinite(t) ? Math.exp(-t / AIR_ACCESS_TAU_MIN) : 0 };
+      });
+      const wSum = ws.reduce((a, x) => a + x.w, 0);
+      if (wSum <= 0) continue;
+      const pax = base * Math.min(1, wSum);
+      for (const { A, w } of ws) {
+        if (w <= 0) continue;
+        const trips = pax * (w / wSum);
+        airPax.set(A.node.id, (airPax.get(A.node.id) || 0) + trips);
+        if (A.node.id !== O.node.id && trips >= 0.5) assignModes(O, A, trips);
       }
     }
   }
 
   // 2. 貨物トリップ配分（工業ノード → 最寄り港湾・空港・高速IC）
   const freightHubs = accessNodes.filter((n) => n.kind === 'port' || n.kind === 'airport');
+  const airFreight = new Map();
   if (freightHubs.length) {
     for (const O of activeNodes) {
       if (O.st.industry <= 10) continue;
@@ -269,7 +309,8 @@ export function stepTraffic(world, network, accessInfo, { policy = null } = {}) 
           for (const eid of path.edgeIds) {
             edgeFreight.set(eid, (edgeFreight.get(eid) || 0) + freightVol);
           }
-          nodeRide.set(bestHub.id, (nodeRide.get(bestHub.id) || 0) + freightVol);
+          if (bestHub.kind === 'airport') airFreight.set(bestHub.id, (airFreight.get(bestHub.id) || 0) + freightVol);
+          else nodeRide.set(bestHub.id, (nodeRide.get(bestHub.id) || 0) + freightVol);
         }
       }
     }
@@ -292,6 +333,11 @@ export function stepTraffic(world, network, accessInfo, { policy = null } = {}) 
   }
 
   for (const n of graph.nodes.values()) {
+    // 空港の利用者は航空旅客数（乗降計）。アクセス交通・貨物は含めない
+    if (n.kind === 'airport') {
+      nodeRide.set(n.id, airPax.get(n.id) || 0);
+      n.airFreight = Math.round((n.airFreight || 0) * (1 - ALPHA) + (airFreight.get(n.id) || 0) * ALPHA);
+    }
     const nextR = nodeRide.get(n.id) || 0;
     n.ridership = Math.round(n.ridership * (1 - ALPHA) + nextR * ALPHA);
     n.congestion = n.capacity > 0 ? clamp(n.ridership / n.capacity, 0, 3.0) : 0;

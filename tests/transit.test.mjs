@@ -298,3 +298,21 @@ test('fine-grained service: off-peak tph, service hours and cars change cost/cap
   assert.equal(back2.world.transit.get(l3.id).tphOff, undefined);
   assert.equal(effectiveTph(back2.world.transit.get(l3.id)), 5);
 });
+
+test('airport ridership scales with the catchment population (realistic air demand)', () => {
+  const { game, g } = railTown();
+  const mesh = game.world.mesh;
+  g.addEdgePath([off(0.2, 0.2), off(0.2, 12.2)], 'arterial');
+  g.addEdgePath([off(0.2, 6.2), off(6, 6)], 'arterial');
+  g.addNode({ kind: 'airport', ll: off(6, 6), name: '空港' });
+  autoGenerateLines(game.world);
+  for (const [gx, gy] of mesh.gridCoordsInRadius(off(0.5, 0.6), 1.4)) mesh.setZone(gx, gy, 'R_HIGH');
+  for (const [gx, gy] of mesh.gridCoordsInRadius(off(0.5, 12.4), 1.0)) mesh.setZone(gx, gy, 'O_HIGH');
+  for (let m = 0; m < 36; m++) stepSimulation(game);
+  const ap = [...g.nodes.values()].find((n) => n.kind === 'airport');
+  const pop = game.stats.pop;
+  // 勢力圏人口1人あたり年2〜6回程度（地方空港の実績相当）
+  const perCapitaYear = (ap.ridership * 365) / pop;
+  assert.ok(pop > 50000, `pop ${pop}`);
+  assert.ok(perCapitaYear > 2 && perCapitaYear < 6, `air trips/person/year ${perCapitaYear.toFixed(2)} (${ap.ridership}/day, pop ${pop})`);
+});

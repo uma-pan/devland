@@ -411,7 +411,7 @@ export function renderInspector({ el, game, selected, formatYen, formatPeople, o
       ${svc.rows}
       <dt>所在地</dt><dd>${esc(admin.fullLabel)}</dd>
       <dt>種別</dt><dd>${n.fixed ? '初期ゲートウェイ' : esc(def.name)}${n.kind === 'ic' ? (isBuiltIC(g, n) ? '（ランプ式）' : `（${JUNCTION_FORMS[formOf(g, n)].name}）`) : ''}</dd>
-      <dt>1日利用・取扱量</dt><dd>${formatPeople(n.ridership || 0)}/日${n.kind === 'ic' && n.rampLoad > (n.ridership || 0) * 1.05 ? `（ランプ ${formatPeople(n.rampLoad).replace(/人$/, '台')}）` : ''}</dd>
+      ${n.kind === 'airport' ? `<dt>航空旅客（乗降）</dt><dd>${formatPeople(n.ridership || 0)}/日（年 ${formatPeople((n.ridership || 0) * 365)}）</dd>${n.airFreight ? `<dt>航空貨物</dt><dd>${formatPeople(n.airFreight).replace(/人$/, 't')}/日相当</dd>` : ''}` : `<dt>1日利用・取扱量</dt><dd>${formatPeople(n.ridership || 0)}/日${n.kind === 'ic' && n.rampLoad > (n.ridership || 0) * 1.05 ? `（ランプ ${formatPeople(n.rampLoad).replace(/人$/, '台')}）` : ''}</dd>`}
       <dt>処理容量</dt><dd>${formatPeople(n.capacity)}/日</dd>
       <dt>混雑率</dt><dd class="${congPct >= 90 ? 'minus' : ''}">${congPct}%</dd>
       <dt>接続路線</dt><dd>${deg} 本（乗換 ${transfers}）</dd>
