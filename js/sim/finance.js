@@ -16,6 +16,7 @@ import {
   BOND_RISK_RATE,
   CREDIT_REVENUE_MULT,
 } from '../config/progression.js';
+import { TRAIN_SPECS, SERVICE_HOURS_PER_DAY, STATION_OP_SHARE } from '../config/transit.js';
 
 // 有料区間か（鉄道全般・高規格道路）
 export function isRevenueEdgeKind(kind) {
@@ -32,9 +33,14 @@ export function evaluateEdgeFinance(e) {
   let opCost = 0;
   if (def?.mode === 'rail') {
     const f = TRANSIT_FARES[e.kind] || TRANSIT_FARES.rail;
-    revenue = (e.flowPassenger || 0) * e.lengthKm * f.farePerKm * DAYS_PER_YEAR;
-    const trackScale = Math.max(1, (e.tracks || def.defaultTracks || 2) / 2);
-    opCost = revenue * f.opShare + f.fixedPerKm * e.lengthKm * Math.sqrt(trackScale);
+    revenue = (e.flowPassenger || 0) * e.lengthKm * f.farePerKm * (e.fareMult || 1) * DAYS_PER_YEAR;
+    if (e.serviceTph !== undefined) {
+      // 運行系統モデル：列車の運行費は系統側で計上し、ここでは駅業務費のみ
+      opCost = revenue * STATION_OP_SHARE;
+    } else {
+      const trackScale = Math.max(1, (e.tracks || def.defaultTracks || 2) / 2);
+      opCost = revenue * f.opShare + f.fixedPerKm * e.lengthKm * Math.sqrt(trackScale);
+    }
   } else if (def?.mode === 'road' && !def.directAccess) {
     const veh = (e.flowPassenger || 0) / PERSONS_PER_CAR + (e.flowFreight || 0) * FREIGHT_TOLL_MULT;
     revenue = veh * e.lengthKm * ROAD_TOLL_PER_VEH_KM * DAYS_PER_YEAR;
@@ -114,7 +120,73 @@ function lineName(graph, edges) {
 }
 
 // 全路線の損益を集計（stats へ載せる総額と、ランキング用の路線区間リスト）
-export function computeTransportFinance(graph) {
+// 運行系統ごとの損益：区間収入を本数比で按分し、列車の運行費（本数×列車km×単価）を計上
+export function lineTrainCost(line) {
+  if (!line.valid) return 0;
+  const spec = TRAIN_SPECS[line.trainKind] || TRAIN_SPECS.rail;
+  const trainKmPerYear = line.tph * SERVICE_HOURS_PER_DAY * 2 * line.route.lengthKm * DAYS_PER_YEAR;
+  return Math.round(trainKmPerYear * spec.costPerTrainKm);
+}
+
+function computeTransitLineFinance(graph, transit) {
+  const out = [];
+  for (const line of transit.all()) {
+    let rev = 0, op = 0, up = 0, pkm = 0, maxFlow = 0, maxCong = 0;
+    if (line.valid) {
+      for (const id of line.route.edgeIds) {
+        const e = graph.getEdge(id);
+        if (!e || !(e.serviceTph > 0)) continue;
+        const share = line.tph / e.serviceTph;
+        rev += e.revenue * share;
+        op += e.opCost * share;
+        up += (e.upkeep || 0) * share;
+        pkm += (e.flowPassenger || 0) * e.lengthKm * share;
+        maxFlow = Math.max(maxFlow, Math.round((e.flowPassenger || 0) * share));
+        maxCong = Math.max(maxCong, e.congestion || 0);
+      }
+    }
+    const trainCost = lineTrainCost(line);
+    op += trainCost;
+    const km = line.valid ? line.route.lengthKm : 0;
+    const midNode = line.valid ? graph.getNode(line.route.nodeIds[Math.floor(line.route.nodeIds.length / 2)]) : graph.getNode(line.stops[0]);
+    let riders = 0;
+    if (line.valid) {
+      for (const sid of line.route.stations) {
+        const n = graph.getNode(sid);
+        if (n && n.serviceTph > 0) riders += (n.ridership || 0) * (line.tph / n.serviceTph);
+      }
+    }
+    out.push({
+      id: line.id,
+      lineId: line.id,
+      kind: line.trainKind || 'rail',
+      mode: 'rail',
+      name: line.name,
+      color: line.color,
+      tph: line.tph,
+      fare: line.fare,
+      valid: line.valid,
+      edgeIds: line.valid ? [...line.route.edgeIds] : [],
+      stations: line.valid ? line.route.stations.length : 0,
+      lengthKm: km,
+      timeMin: line.valid ? line.route.timeMin : 0,
+      revenue: Math.round(rev),
+      opCost: Math.round(op),
+      trainCost,
+      upkeep: Math.round(up),
+      profit: Math.round(rev - op - up),
+      avgFlow: km > 0 ? Math.round(pkm / km) : 0,
+      maxFlow,
+      maxCong,
+      riders: Math.round(riders / 2),
+      overTph: !!line.overTph,
+      ll: midNode ? midNode.ll : [0, 0],
+    });
+  }
+  return out;
+}
+
+export function computeTransportFinance(graph, transit = null) {
   let revenue = 0;
   let opCost = 0;
   let railRevenue = 0;
@@ -136,7 +208,11 @@ export function computeTransportFinance(graph) {
   }
   revenue += hubRevenue;
 
-  const lines = groupLines(graph).map((edges) => {
+  const useTransit = !!transit;
+  const transitLines = useTransit ? computeTransitLineFinance(graph, transit) : [];
+  for (const l of transitLines) opCost += l.trainCost;
+
+  const lines = groupLines(graph).filter((edges) => !useTransit || INFRA_EDGES[edges[0].kind]?.mode !== 'rail').map((edges) => {
     let rev = 0, op = 0, up = 0, km = 0, maxFlow = 0, pkm = 0;
     for (const e of edges) {
       rev += e.revenue;
@@ -171,13 +247,13 @@ export function computeTransportFinance(graph) {
     railRevenue: Math.round(railRevenue),
     tollRevenue: Math.round(tollRevenue),
     hubRevenue,
-    lines,
+    lines: [...transitLines, ...lines],
   };
 }
 
 // エッジIDから所属路線区間を引く
 export function findLineOfEdge(lines, edgeId) {
-  return (lines || []).find((l) => l.edgeIds.includes(edgeId)) || null;
+  return (lines || []).find((l) => !l.lineId && l.edgeIds.includes(edgeId)) || null;
 }
 
 // ---------- 地方債 ----------

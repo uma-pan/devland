@@ -56,6 +56,7 @@ export function createToolController({
   onUIUpdate,
   checkLocked = () => null,
   onBuilt = () => {},
+  onLinePick = () => {},
 }) {
   let tool = 'view';
   const opt = {
@@ -1052,6 +1053,10 @@ export function createToolController({
       const hit = game.world.graph.findNearestEdgePoint(ll, snapKmAt(e.lngLat, 15, { minKm: 0.008, maxKm: 1.5 }), (ed) => facilityMatchesEdge(opt.facility, ed));
       if (hit) snap = hit.ll;
       setBrushData(null);
+    } else if (tool === 'line') {
+      const hit = game.world.graph.findNearestNode(ll, snapKmAt(e.lngLat, 16, { minKm: 0.02, maxKm: 2 }), (n) => n.kind === 'station' || n.kind === 'shinkansen_station');
+      if (hit) snap = hit.node.ll;
+      setBrushData(null);
     } else if (tool === 'building') {
       const def = SPECIAL_BUILDINGS[opt.building];
       const rKm = (def?.footprintKm || 0.16) * 0.55;
@@ -1112,6 +1117,10 @@ export function createToolController({
       placeBuilding(e.lngLat);
     } else if (tool === 'remove') {
       removeAt(e.lngLat);
+    } else if (tool === 'line') {
+      const hit = game.world.graph.findNearestNode(ll, snapKmAt(e.lngLat, 16, { minKm: 0.02, maxKm: 2 }), (n) => n.kind === 'station' || n.kind === 'shinkansen_station');
+      if (hit) onLinePick(hit.node.id);
+      else log('系統の停車駅にする駅をクリックしてください');
     } else if (tool === 'view') {
       const nodeFeat = map.queryRenderedFeatures(e.point, { layers: ['infra-nodes'] })[0];
       if (nodeFeat) { onInspect({ kind: 'node', id: nodeFeat.properties.id }); return; }
@@ -1183,7 +1192,7 @@ export function createToolController({
     if (e.ctrlKey || e.metaKey) return;
 
     const lk = e.key.toLowerCase();
-    const keys = { 1: 'road', 2: 'rail', 3: 'facility', 4: 'hub', 5: 'zone', 6: 'remove', 7: 'building' };
+    const keys = { 1: 'road', 2: 'rail', 3: 'facility', 4: 'hub', 5: 'zone', 6: 'remove', 7: 'building', 8: 'line' };
     if (keys[e.key]) setTool(keys[e.key]);
     else if (e.key === 'Escape') {
       if (chain) endChain();

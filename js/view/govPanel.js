@@ -4,10 +4,20 @@ import { MILESTONES, ACHIEVEMENTS, BOND_AMOUNTS, BOND_TERM_MONTHS } from '../con
 import { creditInfo, quoteBondRate, issueBond, repayBond, difficultyOf, annualDebtService } from '../sim/finance.js';
 import { currentMilestone, nextMilestone } from '../sim/progress.js';
 import { resolveAdminAt } from '../config/places.js';
+import { TPH_OPTIONS, FARE_OPTIONS } from '../config/transit.js';
+import { autoGenerateLines } from '../model/lines.js';
+import { sanitizePolicy } from '../model/world.js';
+
+const TAX_GROUPS = [
+  { id: 'R', label: '住宅（住民税）', tip: '上げると税収↑・住宅需要と満足度↓' },
+  { id: 'C', label: '商業', tip: '上げると税収↑・商業需要↓' },
+  { id: 'O', label: 'オフィス', tip: '上げると税収↑・オフィス需要↓' },
+  { id: 'I', label: '工業・農業', tip: '上げると税収↑・工業需要↓' },
+];
 
 const TABS = [
   { id: 'finance', label: '💴 財政・地方債' },
-  { id: 'lines', label: '🚃 路線収支' },
+  { id: 'lines', label: '🚃 運行系統・収支' },
   { id: 'goals', label: '🏅 目標・実績' },
   { id: 'happy', label: '😊 住民満足度' },
 ];
@@ -51,7 +61,7 @@ function renderSignedChart(values, { color = '#0f766e', formatV = (v) => String(
   </svg>`;
 }
 
-export function createGovPanelController({ containerEl, toggleBtnEl, getGame, formatYen, formatPeople, log, onMoneyChanged, onFocusLocation }) {
+export function createGovPanelController({ containerEl, toggleBtnEl, getGame, formatYen, formatPeople, log, onMoneyChanged, onFocusLocation, onEditLine = () => {}, onTransitChanged = () => {}, onPolicyChanged = () => {} }) {
   let open = false;
   let tab = 'finance';
   let lineFilter = 'rail';
@@ -74,6 +84,33 @@ export function createGovPanelController({ containerEl, toggleBtnEl, getGame, fo
     if (f) { lineFilter = f.dataset.lineFilter; render(); return; }
     const game = getGame();
     if (!game) return;
+    const editL = e.target.closest('[data-edit-line]');
+    if (editL) { setOpen(false); onEditLine(editL.dataset.editLine); return; }
+    const delL = e.target.closest('[data-del-line]');
+    if (delL) {
+      const l = game.world.transit?.get(delL.dataset.delLine);
+      if (l) {
+        game.world.transit.remove(l.id);
+        log(`${l.name}を廃止しました`);
+        onTransitChanged();
+        render();
+      }
+      return;
+    }
+    if (e.target.closest('[data-auto-lines]')) {
+      const created = autoGenerateLines(game.world);
+      log(created.length ? `系統のない駅に ${created.length} 系統を自動設定しました` : '系統のない駅はありません');
+      if (created.length) onTransitChanged();
+      render();
+      return;
+    }
+    if (e.target.closest('[data-reset-policy]')) {
+      game.policy = sanitizePolicy(null);
+      onPolicyChanged();
+      render();
+      return;
+    }
+    if (e.target.closest('select, input')) return;
     const issue = e.target.closest('[data-issue]');
     if (issue) {
       const amount = Number(issue.dataset.issue);
@@ -105,6 +142,61 @@ export function createGovPanelController({ containerEl, toggleBtnEl, getGame, fo
       setOpen(false);
     }
   });
+
+  // 系統の本数・運賃（行内セレクト）、税率・予算スライダー
+  containerEl.addEventListener('change', (e) => {
+    const game = getGame();
+    if (!game) return;
+    const sel = e.target.closest('[data-line-param]');
+    if (sel) {
+      const id = sel.dataset.lineId;
+      if (game.world.transit?.get(id)) {
+        game.world.transit.update(id, { [sel.dataset.lineParam]: Number(sel.value) });
+        onTransitChanged();
+        render();
+      }
+      return;
+    }
+    const pol = e.target.closest('[data-policy]');
+    if (pol) {
+      const p = sanitizePolicy(game.policy);
+      const key = pol.dataset.policy;
+      if (key === 'budget') p.budget = Number(pol.value);
+      else p.tax[key] = Number(pol.value);
+      game.policy = sanitizePolicy(p);
+      onPolicyChanged();
+      render();
+    }
+  });
+  containerEl.addEventListener('input', (e) => {
+    const pol = e.target.closest('[data-policy]');
+    if (!pol) return;
+    const out = containerEl.querySelector(`[data-policy-out="${pol.dataset.policy}"]`);
+    if (out) out.textContent = pol.dataset.policy === 'budget' ? `${pol.value}%` : `${pol.value}%`;
+  });
+
+  function renderPolicy(game) {
+    const p = sanitizePolicy(game.policy);
+    const s = game.stats || {};
+    const taxBy = s.taxBy || {};
+    const rows = TAX_GROUPS.map((g) => `<div class="pol-row" title="${esc(g.tip)}">
+        <span>${g.label}</span>
+        <input type="range" min="0" max="30" step="1" value="${p.tax[g.id]}" data-policy="${g.id}">
+        <b data-policy-out="${g.id}">${p.tax[g.id]}%</b>
+        <small>${formatYen(taxBy[g.id] || 0)}/年</small>
+      </div>`).join('');
+    return `<section class="dash-box">
+        <h3>税率と予算 <button type="button" class="mini-btn" data-reset-policy="1">標準に戻す</button></h3>
+        <p class="muted small">税率を上げると税収は増えますが、その用途の需要（成長）が鈍ります。住民税は満足度にも影響します。</p>
+        ${rows}
+        <div class="pol-row" title="行政サービス予算。増やすと満足度・地価が上がり、減らすと費用を節約できます">
+          <span>行政サービス予算</span>
+          <input type="range" min="50" max="150" step="5" value="${p.budget}" data-policy="budget">
+          <b data-policy-out="budget">${p.budget}%</b>
+          <small>${formatYen(s.serviceCost || 0)}/年</small>
+        </div>
+      </section>`;
+  }
 
   function renderFinance(game) {
     const s = game.stats;
@@ -166,10 +258,51 @@ export function createGovPanelController({ containerEl, toggleBtnEl, getGame, fo
         <p class="muted small">起債上限は年間収入（税＋運輸収入）の8倍。残高が増えるほど格付けが下がり金利が上がります。</p>
         <div class="bond-row">${bondBtns}</div>
         ${bondList}
-      </section>`;
+      </section>
+      ${renderPolicy(game)}`;
+  }
+
+  function renderTransitLines(game) {
+    const all = (game.lines || []).filter((l) => l.lineId);
+    const unserved = [...game.world.graph.nodes.values()].filter((n) => (n.kind === 'station' || n.kind === 'shinkansen_station') && !(n.serviceTph > 0));
+    const head = `<p class="muted small" style="margin:10px 0">系統ごとに本数（本/時）と運賃を設定できます。本数を増やすと待ち時間が減り輸送力が上がる一方、車両運行費が増えます。
+      新しい系統は下部ドックの <b>🚃 系統（8）</b> で駅を順にクリックして作成します。</p>
+      ${unserved.length ? `<p class="warn-badge">⚠ 系統が走っていない駅が ${unserved.length} 駅あります（${unserved.slice(0, 4).map((n) => esc(n.name)).join('・')}${unserved.length > 4 ? '…' : ''}） <button type="button" class="mini-btn" data-auto-lines="1">自動で系統を設定</button></p>` : ''}`;
+    if (!all.length) return `${head}<p class="muted small">運行系統がありません。駅を2つ以上置いて線路でつなぎ、系統を作ると列車が走り始めます。</p>`;
+    let total = 0;
+    for (const l of all) total += l.profit;
+    const maxAbs = Math.max(1, ...all.map((l) => Math.abs(l.profit)));
+    const sorted = [...all].sort((a, b) => b.profit - a.profit);
+    const sel = (l, key, opts, fmt) => `<select data-line-param="${key}" data-line-id="${esc(l.lineId)}">${opts.map((v) => `<option value="${v}"${Number(l[key]) === v ? ' selected' : ''}>${fmt(v)}</option>`).join('')}${opts.includes(Number(l[key])) ? '' : `<option value="${l[key]}" selected>${fmt(l[key])}</option>`}</select>`;
+    return `${head}
+      <p class="muted small" style="margin:0 0 8px">系統の営業損益 合計 <b class="${total < 0 ? 'minus' : 'plus'}">${total >= 0 ? '+' : ''}${formatYen(total)}</b>／年（運賃 − 駅・車両運行費 − 線路維持費の按分）</p>
+      <div class="admin-table-wrap"><table class="admin-table line-table">
+        <thead><tr><th>系統</th><th>延長・駅</th><th>本数</th><th>運賃</th><th>利用者</th><th>混雑</th><th>営業損益</th><th></th></tr></thead>
+        <tbody>${sorted.map((l) => {
+          const w = Math.round((Math.abs(l.profit) / maxAbs) * 100);
+          const warn = !l.valid ? '<span class="warn-badge" title="停車駅の間の線路が途切れています">⚠不通</span>'
+            : l.overTph ? '<span class="warn-badge" title="線路容量を超える本数です。複線化・複々線化を検討してください">⚠過密ダイヤ</span>'
+            : l.maxCong > 1.2 ? '<span class="warn-badge" title="列車が満員です。本数を増やしましょう">⚠満員</span>' : '';
+          return `<tr class="gov-line-row" data-jump-lon="${l.ll[0]}" data-jump-lat="${l.ll[1]}" data-jump-kind="edge" data-jump-id="${esc(l.edgeIds[0] || '')}">
+            <td><span class="line-swatch" style="background:${l.color}"></span><b>${esc(l.name)}</b> ${warn}</td>
+            <td>${l.lengthKm.toFixed(1)}km・${l.stations}駅</td>
+            <td>${sel(l, 'tph', TPH_OPTIONS, (v) => `${v}本/時`)}</td>
+            <td>${sel(l, 'fare', FARE_OPTIONS, (v) => `×${v}`)}</td>
+            <td>${formatPeople(l.riders)}/日</td>
+            <td>${pct(l.maxCong)}</td>
+            <td class="pl-cell"><i class="${l.profit < 0 ? 'neg' : 'pos'}" style="width:${w}%"></i><span class="${l.profit < 0 ? 'minus' : 'plus'}">${l.profit >= 0 ? '+' : ''}${formatYen(l.profit)}</span></td>
+            <td><button type="button" class="mini-btn" data-edit-line="${esc(l.lineId)}">編集</button> <button type="button" class="mini-btn" data-del-line="${esc(l.lineId)}" title="廃止">✕</button></td>
+          </tr>`;
+        }).join('')}</tbody></table></div>`;
   }
 
   function renderLines(game) {
+    if (lineFilter === 'rail' && game.world.transit) {
+      const filterBtns = `<div class="seg gov-seg">
+        <button type="button" data-line-filter="rail" class="on">鉄道系統</button>
+        <button type="button" data-line-filter="road">有料道路</button></div>`;
+      return filterBtns + renderTransitLines(game);
+    }
     const lines = (game.lines || []).filter((l) => (lineFilter === 'rail' ? l.mode === 'rail' : l.mode === 'road'));
     const sorted = [...lines].sort((a, b) => b.profit - a.profit);
     let total = 0;
@@ -304,7 +437,7 @@ export function createGovPanelController({ containerEl, toggleBtnEl, getGame, fo
     else body = renderHappy(game);
     containerEl.innerHTML = `<div class="dash-card">
       <div class="dash-head">
-        <div><h2>経営パネル</h2><p class="muted small">財政・地方債・路線ごとの損益・称号と実績・住民満足度</p></div>
+        <div><h2>経営パネル</h2><p class="muted small">財政・税率・地方債・運行系統・称号と実績・住民満足度</p></div>
         <button class="dash-close" data-close-gov="1" title="閉じる（F / Esc）">✕</button>
       </div>
       <div class="gov-tabs">${TABS.map((t) => `<button type="button" data-gov-tab="${t.id}" class="${t.id === tab ? 'on' : ''}">${t.label}</button>`).join('')}</div>

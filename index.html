@@ -26,6 +26,7 @@
     <button id="govBtn" class="header-btn" title="経営パネル：財政・地方債・路線収支・目標（F）">経営</button>
     <button id="statsBtn" class="header-btn" title="統計ダッシュボード（G）">統計</button>
     <button id="shareBtn" class="header-btn" title="スクリーンショット・路線図を保存">📸 共有</button>
+    <button id="chirpBtn" class="header-btn chirp-btn" title="住民の声">💬</button>
     <div class="speed" id="speed">
       <button data-speed="0" title="一時停止（Space）" class="on">❚❚</button>
       <button data-speed="1">▶</button>
@@ -55,6 +56,7 @@
       <button data-tool="hub">港・空港<kbd>4</kbd></button>
       <button data-tool="zone">用途地域<kbd>5</kbd></button>
       <button data-tool="building">建物<kbd>7</kbd></button>
+      <button data-tool="line">系統<kbd>8</kbd></button>
       <button data-tool="remove">撤去<kbd>6</kbd></button>
     </section>
 
@@ -207,6 +209,7 @@
         <button data-tool="hub"><span class="dt-ico">⚓</span><span>港・空港</span><kbd>4</kbd></button>
         <button data-tool="zone"><span class="dt-ico">🗺️</span><span>用途地域</span><kbd>5</kbd></button>
         <button data-tool="building"><span class="dt-ico">🏛️</span><span>建物</span><kbd>7</kbd></button>
+        <button data-tool="line" title="運行系統：駅を順にクリックして列車の系統を作成"><span class="dt-ico">🚃</span><span>系統</span><kbd>8</kbd></button>
         <button data-tool="remove"><span class="dt-ico">🗑️</span><span>撤去</span><kbd>6</kbd></button>
       </div>
       <div class="dock-sep" aria-hidden="true"></div>
@@ -218,6 +221,7 @@
   </section>
   <div id="dashboard" hidden></div>
   <div id="govPanel" class="modal-overlay" hidden></div>
+  <div id="chirpPanel" class="chirp-panel" hidden></div>
   <div id="shareModal" class="modal-overlay" hidden></div>
   <div id="newGameModal" class="modal-overlay center" hidden></div>
   <div id="ceremonyRoot"></div>

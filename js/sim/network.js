@@ -86,6 +86,8 @@ export function buildAdjacency(graph, mode = 'multimodal') {
   for (const edge of graph.edges.values()) {
     if (mode === 'rail' && edge.mode !== 'rail') continue;
     if (mode === 'road' && edge.mode !== 'road') continue;
+    // 運行系統が1本も走っていない線路は旅客が利用できない（serviceTph 未設定＝旧来の自由運行）
+    if (edge.mode === 'rail' && edge.serviceTph === 0) continue;
     const t = Number.isFinite(edge.effectiveTimeMin) && edge.effectiveTimeMin > 0
       ? edge.effectiveTimeMin
       : Math.max(0.1, edge.freeFlowTimeMin || 0.1);

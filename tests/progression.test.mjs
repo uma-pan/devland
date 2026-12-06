@@ -9,6 +9,7 @@ import { DIFFICULTIES, MILESTONES } from '../js/config/progression.js';
 import { evaluateEdgeFinance, issueBond, repayBond, serviceDebt, creditInfo, quoteBondRate, totalDebt } from '../js/sim/finance.js';
 import { lockedBy, checkProgress } from '../js/sim/progress.js';
 import { recordSnapshot, decodeSnapshot } from '../js/sim/timelapse.js';
+import { autoGenerateLines } from '../js/model/lines.js';
 
 const region = getRegion('hokkaido');
 setRefLat(region.refLat);
@@ -29,6 +30,7 @@ function buildTown(game) {
   graph.addEdgePath([off(0.4, 0.4), off(0.4, 12.4)], 'rail');
   graph.placeFacilityOnEdge(off(0.4, 0.4), 'station', { snapKm: 0.6, name: '南駅' });
   graph.placeFacilityOnEdge(off(0.4, 12.4), 'station', { snapKm: 0.6, name: '北駅' });
+  autoGenerateLines(game.world);
   for (const [gx, gy] of mesh.gridCoordsInRadius(off(0.5, 0.6), 1.0)) mesh.setZone(gx, gy, 'R_HIGH');
   for (const [gx, gy] of mesh.gridCoordsInRadius(off(0.5, 12.4), 0.9)) mesh.setZone(gx, gy, 'O_HIGH');
   for (const [gx, gy] of mesh.gridCoordsInRadius(off(1.2, 12.4), 0.6)) mesh.setZone(gx, gy, 'C_HIGH');
@@ -105,7 +107,7 @@ test('simulation earns fare revenue, awards milestones/achievements once, and re
   assert.ok(s.transitRevenue > 0, 'rail line generates fare revenue');
   assert.ok(s.serviceCost > 0, 'public service cost is charged');
   assert.ok(Number.isFinite(s.netIncome));
-  assert.ok(game.lines.length >= 1 && game.lines[0].name.includes('南駅'), `line named after stations: ${game.lines[0]?.name}`);
+  assert.ok(game.lines.length >= 1 && game.lines[0].name.includes('南'), `line named after stations: ${game.lines[0]?.name}`);
   assert.ok(game.satisfaction && game.satisfaction.overall > 0 && game.satisfaction.overall <= 1);
   assert.ok(seen.includes('m:town'), `reached town: ${seen}`);
   assert.ok(seen.includes('a:first_rail'));

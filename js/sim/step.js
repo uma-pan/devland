@@ -4,12 +4,16 @@ import { computeAccessibility } from './access.js';
 import { stepLandUse } from './landuse.js';
 import { stepTraffic } from './traffic.js';
 import { stepEconomy } from './economy.js';
+import { applyTransitService } from '../model/lines.js';
 import { serviceDebt } from './finance.js';
 import { computeSatisfaction, checkProgress } from './progress.js';
 import { recordSnapshot, SNAPSHOT_INTERVAL } from './timelapse.js';
 
 export function stepSimulation(game) {
   const { world } = game;
+
+  // Stage 0: 運行系統の経路・本数・輸送力を線路網へ反映
+  if (world.transit) applyTransitService(world);
 
   // Stage 1: Node単位の最短所要時間行列（BPR混雑込み）
   const network = computeNetworkState(world.graph);
@@ -21,7 +25,7 @@ export function stepSimulation(game) {
   const streetsAdded = world.streets ? world.streets.step(world) : 0;
 
   // Stage 3: 地価・需要・250mセル連続成長
-  const { demand, tazCtx } = stepLandUse(world, accessInfo, { satisfaction: game.satisfaction?.overall });
+  const { demand, tazCtx } = stepLandUse(world, accessInfo, { satisfaction: game.satisfaction?.overall, policy: game.policy });
 
   // Stage 4: Node単位OD推計・多項ロジット分担・交通配分・混雑率還元
   const traffic = stepTraffic(world, network, accessInfo);
@@ -54,13 +58,14 @@ export function recomputeDerivedState(game) {
     game.world.streets.applyStreetReachToMesh(game.world.mesh, game.world.graph);
   }
 
+  if (game.world.transit) applyTransitService(game.world);
   const network = computeNetworkState(game.world.graph);
   // 1パス目で保存済み dev から pop / jobs を復元し、2パス目でそれを踏まえたアクセシビリティ・地価・交通を算出
   let accessInfo = computeAccessibility(game.world, network);
   const sat = game.satisfaction?.overall;
-  stepLandUse(game.world, accessInfo, { freezeDev: true, satisfaction: sat });
+  stepLandUse(game.world, accessInfo, { freezeDev: true, satisfaction: sat, policy: game.policy });
   accessInfo = computeAccessibility(game.world, network);
-  const { demand, tazCtx } = stepLandUse(game.world, accessInfo, { freezeDev: true, satisfaction: sat });
+  const { demand, tazCtx } = stepLandUse(game.world, accessInfo, { freezeDev: true, satisfaction: sat, policy: game.policy });
   const traffic = stepTraffic(game.world, network, accessInfo);
   const stats = stepEconomy(game, { demand, traffic, tazCtx });
   computeSatisfaction(game);

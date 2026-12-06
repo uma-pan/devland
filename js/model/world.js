@@ -7,6 +7,7 @@ import { MeshGrid } from './grid.js';
 import { InfraGraph } from './graph.js';
 import { StreetNetwork } from './streets.js';
 import { BuildingRegistry } from './buildings.js';
+import { TransitLines, autoGenerateLines } from './lines.js';
 
 export const SAVE_VERSION = 3;
 export const SAVE_KEY = 'devland-v3';
@@ -44,6 +45,7 @@ export function createWorld(region = getRegion(DEFAULT_REGION_ID)) {
   const graph = new InfraGraph();
   const streets = new StreetNetwork();
   const buildings = new BuildingRegistry();
+  const transit = new TransitLines();
   for (const gw of region.gateways || []) {
     graph.addNode({
       id: gw.id,
@@ -54,7 +56,21 @@ export function createWorld(region = getRegion(DEFAULT_REGION_ID)) {
       description: gw.description || '',
     });
   }
-  return { mesh, graph, streets, buildings };
+  return { mesh, graph, streets, buildings, transit };
+}
+
+// CS2 風の税率（%・標準10%）と行政サービス予算（%・標準100%）
+export function createDefaultPolicy() {
+  return { tax: { R: 10, C: 10, O: 10, I: 10 }, budget: 100 };
+}
+
+export function sanitizePolicy(p) {
+  const d = createDefaultPolicy();
+  if (!p || typeof p !== 'object') return d;
+  const clampN = (v, a, b, def) => (Number.isFinite(Number(v)) ? Math.max(a, Math.min(b, Number(v))) : def);
+  for (const k of ['R', 'C', 'O', 'I']) d.tax[k] = clampN(p.tax?.[k], 0, 30, 10);
+  d.budget = clampN(p.budget, 50, 150, 100);
+  return d;
 }
 
 // 経営・進行状態（難易度・地方債・称号・実績・タイムラプス）の初期値
@@ -70,6 +86,7 @@ function createProgressState(difficulty = DEFAULT_DIFFICULTY) {
     snapshots: [],
     satisfaction: null,
     lines: [],
+    policy: createDefaultPolicy(),
   };
 }
 
@@ -107,6 +124,8 @@ export function serializeGame(game) {
     achievementStreak: game.achievementStreak || {},
     negativeMonths: game.negativeMonths || 0,
     snapshots: game.snapshots || [],
+    transit: game.world.transit ? game.world.transit.serialize() : null,
+    policy: game.policy || createDefaultPolicy(),
   };
 }
 
@@ -118,7 +137,7 @@ export function deserializeGame(data, { sampleTerrain = true } = {}) {
     regionId: region.id,
     monthIndex: Number(data.monthIndex) || 0,
     money: Number.isFinite(data.money) ? data.money : START_MONEY,
-    world: { mesh: new MeshGrid(), graph: new InfraGraph(), streets: new StreetNetwork(), buildings: new BuildingRegistry() },
+    world: { mesh: new MeshGrid(), graph: new InfraGraph(), streets: new StreetNetwork(), buildings: new BuildingRegistry(), transit: new TransitLines() },
     stats: createEmptyStats(),
     history: Array.isArray(data.history) ? data.history.slice(-240) : [],
     // 旧セーブ（難易度導入前）は「やさしい」相当（制限なし）として復元する
@@ -134,10 +153,14 @@ export function deserializeGame(data, { sampleTerrain = true } = {}) {
   game.achievementStreak = data.achievementStreak && typeof data.achievementStreak === 'object' ? { ...data.achievementStreak } : {};
   game.negativeMonths = Number(data.negativeMonths) || 0;
   game.snapshots = sanitizeSnapshots(data.snapshots);
+  game.policy = sanitizePolicy(data.policy);
   game.world.graph.deserialize(data.graph);
   game.world.mesh.deserialize(data.cells || [], { sample: sampleTerrain });
   if (data.streets) game.world.streets.deserialize(data.streets);
   if (data.buildings) game.world.buildings.deserialize(data.buildings);
+  // 運行系統導入前のセーブは、駅のつながりから系統を自動生成して従来どおり列車が走るようにする
+  if (data.transit) game.world.transit.deserialize(data.transit);
+  else autoGenerateLines(game.world);
   return game;
 }
 

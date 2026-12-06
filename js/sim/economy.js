@@ -41,6 +41,11 @@ export function stepEconomy(game, { demand, traffic = null, tazCtx = null } = {}
     s.modeShare = { ...game.stats.modeShare };
   }
 
+  // 税率（標準10%）による用途別の税収倍率
+  const pt = game.policy?.tax || { R: 10, C: 10, O: 10, I: 10 };
+  const tm = { R: pt.R / 10, C: pt.C / 10, O: pt.O / 10, I: pt.I / 10, A: 1 };
+  const budgetMult = (game.policy?.budget ?? 100) / 100;
+  const taxBy = { R: 0, C: 0, O: 0, I: 0 };
   let tax = 0;
   let gdpPrimary = 0;
   let gdpSecondary = 0;
@@ -92,13 +97,17 @@ export function stepEconomy(game, { demand, traffic = null, tazCtx = null } = {}
     s.jobsBySector.agriculture += aJobs;
 
     // 住民税 + 事業・法人税 + 固定資産税
-    tax += pop * TAX_PER_POP;
-    tax += cJobs * TAX_PER_JOB.commercial;
-    tax += oJobs * TAX_PER_JOB.office;
-    tax += iJobs * TAX_PER_JOB.industry;
-    tax += aJobs * TAX_PER_JOB.agriculture;
+    const tR = pop * TAX_PER_POP * tm.R;
+    const tC = cJobs * TAX_PER_JOB.commercial * tm.C;
+    const tO = oJobs * TAX_PER_JOB.office * tm.O;
+    const tI = iJobs * TAX_PER_JOB.industry * tm.I + aJobs * TAX_PER_JOB.agriculture;
+    taxBy.R += tR; taxBy.C += tC; taxBy.O += tO; taxBy.I += tI;
+    tax += tR + tC + tO + tI;
     if (cell.dev > 0 && cell.landValue > 0) {
-      tax += cell.landValue * CELL_AREA_M2 * cell.dev * PROPERTY_TAX_RATE;
+      const g = cell.zone ? cell.zone[0] : 'A';
+      const prop = cell.landValue * CELL_AREA_M2 * cell.dev * PROPERTY_TAX_RATE * (tm[g] ?? 1);
+      if (taxBy[g] !== undefined) taxBy[g] += prop;
+      tax += prop;
     }
   }
 
@@ -152,7 +161,7 @@ export function stepEconomy(game, { demand, traffic = null, tazCtx = null } = {}
   s.upkeep = Math.round(computeWorldUpkeep(game.world));
 
   // 運輸事業（運賃・通行料・港湾/空港使用料）の損益
-  const fin = computeTransportFinance(graph);
+  const fin = computeTransportFinance(graph, game.world.transit || null);
   s.transitRevenue = fin.revenue;
   s.railRevenue = fin.railRevenue;
   s.tollRevenue = fin.tollRevenue;
@@ -160,7 +169,8 @@ export function stepEconomy(game, { demand, traffic = null, tazCtx = null } = {}
   s.transitOpCost = fin.opCost;
   s.debtService = Math.round(annualDebtService(game));
   s.debt = Math.round(totalDebt(game));
-  s.serviceCost = Math.round(s.pop * SERVICE_COST_PER_POP + s.jobs * SERVICE_COST_PER_JOB);
+  s.serviceCost = Math.round((s.pop * SERVICE_COST_PER_POP + s.jobs * SERVICE_COST_PER_JOB) * budgetMult);
+  s.taxBy = { R: Math.round(taxBy.R), C: Math.round(taxBy.C), O: Math.round(taxBy.O), I: Math.round(taxBy.I) };
   s.operatingIncome = s.tax + s.transitRevenue - s.transitOpCost - s.upkeep - s.serviceCost;
   s.netIncome = s.operatingIncome - s.debtService;
   game.lines = fin.lines;

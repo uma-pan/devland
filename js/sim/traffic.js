@@ -1,5 +1,13 @@
 // Stage 4: Node/TAZ 単位の OD 推計・多項ロジット輸送分担・交通配分・混雑率と 250m セルへの還元
 import { INFRA_NODES } from '../config/constants.js';
+import { MAX_WAIT_MIN } from '../config/transit.js';
+
+// 駅の平均待ち時間（分）：運転間隔の半分。系統未設定（旧来の自由運行）は5分
+function stationWaitMin(node) {
+  if (!node || node.serviceTph === undefined) return 5;
+  if (!(node.serviceTph > 0)) return Infinity;
+  return Math.min(MAX_WAIT_MIN, 30 / node.serviceTph);
+}
 
 const clamp = (x, a, b) => Math.max(a, Math.min(b, x));
 
@@ -37,13 +45,14 @@ function buildModeAccessors(graph, accessNodes) {
   const railGateway = new Map(); // nodeId -> { nodeId, extraMin }
   const roadGateway = new Map();
   for (const n of accessNodes) {
+    const served = (x) => x && (x.serviceTph === undefined || x.serviceTph > 0);
     if (n.mode === 'rail') {
-      railGateway.set(n.id, { nodeId: n.id, extraMin: 0 });
+      if (served(n)) railGateway.set(n.id, { nodeId: n.id, extraMin: 0 });
     } else {
       let best = null;
       for (const nb of nearByNode.get(n.id) || []) {
         const target = graph.getNode(nb.id);
-        if (target?.mode === 'rail' && (!best || nb.timeMin < best.extraMin)) {
+        if (target?.mode === 'rail' && served(target) && (!best || nb.timeMin < best.extraMin)) {
           best = { nodeId: nb.id, extraMin: nb.timeMin };
         }
       }
@@ -166,9 +175,13 @@ export function stepTraffic(world, network, accessInfo) {
         const tRailCore = network.travelTime('rail', rgO.nodeId, rgD.nodeId);
         if (Number.isFinite(tRailCore)) {
           railPath = network.reconstructPath('rail', rgO.nodeId, rgD.nodeId);
-          const tRail = tRailCore + rgO.extraMin + rgD.extraMin + 5; // 待ち時間5分
+          const originSt = graph.getNode(rgO.nodeId);
+          const wait = stationWaitMin(originSt); // 運転間隔の半分を待つ
+          const tRail = tRailCore + rgO.extraMin + rgD.extraMin + wait;
           const transferPen = (railPath?.transfers || 0) * 0.35;
-          utilities.rail = -0.092 * tRail - transferPen + 0.45;
+          // 運賃倍率が高いほど敬遠される（2倍で約7分相当の不効用）
+          const farePen = Math.log(Math.max(0.3, originSt?.fareMult || 1)) * 1.0;
+          if (Number.isFinite(tRail)) utilities.rail = -0.092 * tRail - transferPen - farePen + 0.45;
         }
       }
 
@@ -262,7 +275,12 @@ export function stepTraffic(world, network, accessInfo) {
     e.flowPassenger = Math.round(e.flowPassenger * (1 - ALPHA) + nextP * ALPHA);
     e.flowFreight = Math.round(e.flowFreight * (1 - ALPHA) + nextF * ALPHA);
     const load = e.flowPassenger + e.flowFreight * 1.5;
-    e.congestion = e.capacity > 0 ? clamp(load / e.capacity, 0, 3.0) : 0;
+    // 鉄道は線路容量と列車の輸送力（本数×定員）の小さい方がボトルネック
+    const cap = e.mode === 'rail' && e.serviceTph !== undefined
+      ? (e.serviceTph > 0 ? Math.min(e.capacity, e.serviceCapacity) : 0)
+      : e.capacity;
+    e.effCapacity = cap;
+    e.congestion = cap > 0 ? clamp(load / cap, 0, 3.0) : 0;
   }
 
   for (const n of graph.nodes.values()) {

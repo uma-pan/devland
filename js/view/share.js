@@ -80,7 +80,29 @@ export function buildRouteMapSVG(game, { width = 1000, height = 720, formatPeopl
   const lineW = (kind) => (kind === 'shinkansen' ? 7 : kind === 'commuter_rail' || kind === 'subway' ? 6 : kind === 'tram' ? 3.5 : 5);
   const pathD = (pts) => pts.map((p, i) => { const [x, y] = P(p); return `${i ? 'L' : 'M'}${x.toFixed(1)},${y.toFixed(1)}`; }).join(' ');
   const casings = exy.map(({ e, pts }) => `<path d="${pathD(pts)}" stroke="#fff" stroke-width="${lineW(e.kind) + 4}" fill="none" stroke-linecap="round" stroke-linejoin="round"/>`).join('');
-  const lines = exy.map(({ e, pts }) => `<path d="${pathD(pts)}" stroke="${INFRA_EDGES[e.kind].color}" stroke-width="${lineW(e.kind)}" fill="none" stroke-linecap="round" stroke-linejoin="round"${e.grade === 'underground' ? ' stroke-dasharray="10 5"' : ''}/>`).join('');
+  // 運行系統があれば系統カラーの並走帯で描く（系統のない線路は灰色）
+  const tLines = game.world.transit?.all() || [];
+  const colorOf = new Map(tLines.map((l) => [l.id, l]));
+  const useLines = tLines.length > 0;
+  const offsetPts = (pts, off) => {
+    const sp = pts.map(P);
+    if (!off) return sp;
+    return sp.map((p, i) => {
+      const a = sp[Math.max(0, i - 1)], b = sp[Math.min(sp.length - 1, i + 1)];
+      const dx = b[0] - a[0], dy = b[1] - a[1];
+      const L = Math.hypot(dx, dy) || 1;
+      return [p[0] - (dy / L) * off, p[1] + (dx / L) * off];
+    });
+  };
+  const dScreen = (sp) => sp.map((p, i) => `${i ? 'L' : 'M'}${p[0].toFixed(1)},${p[1].toFixed(1)}`).join(' ');
+  const lines = exy.map(({ e, pts }) => {
+    const dash = e.grade === 'underground' ? ' stroke-dasharray="10 5"' : '';
+    if (!useLines) return `<path d="${pathD(pts)}" stroke="${INFRA_EDGES[e.kind].color}" stroke-width="${lineW(e.kind)}" fill="none" stroke-linecap="round" stroke-linejoin="round"${dash}/>`;
+    const ids = (e.lineIds || []).filter((id) => colorOf.has(id));
+    if (!ids.length) return `<path d="${pathD(pts)}" stroke="#c4c0cf" stroke-width="3" fill="none" stroke-linecap="round" stroke-linejoin="round"${dash}/>`;
+    const w = Math.max(3, lineW(e.kind) - 1);
+    return ids.map((id, i) => `<path d="${dScreen(offsetPts(pts, (i - (ids.length - 1) / 2) * w))}" stroke="${colorOf.get(id).color}" stroke-width="${w}" fill="none" stroke-linecap="round" stroke-linejoin="round"${dash}/>`).join('');
+  }).join('');
 
   const stMarks = usedStations.map((n) => {
     const [x, y] = P(n.xy);
@@ -97,7 +119,9 @@ export function buildRouteMapSVG(game, { width = 1000, height = 720, formatPeopl
   }).join('');
 
   const kinds = order.filter((kk) => railEdges.some((e) => e.kind === kk));
-  const legend = kinds.map((kk, i) => `<g transform="translate(${pad + i * 128},${height - footH + 16})">
+  const legend = useLines ? tLines.filter((l) => l.valid !== false).slice(0, 7).map((l, i) => `<g transform="translate(${pad + i * 128},${height - footH + 16})">
+      <line x1="0" y1="0" x2="28" y2="0" stroke="${l.color}" stroke-width="6" stroke-linecap="round"/>
+      <text x="36" y="4.5" font-size="12" fill="#4b4560">${esc(l.name.length > 7 ? `${l.name.slice(0, 7)}…` : l.name)}</text></g>`).join('') : kinds.map((kk, i) => `<g transform="translate(${pad + i * 128},${height - footH + 16})">
       <line x1="0" y1="0" x2="28" y2="0" stroke="${INFRA_EDGES[kk].color}" stroke-width="${lineW(kk)}" stroke-linecap="round"/>
       <text x="36" y="4.5" font-size="12" fill="#4b4560">${esc(INFRA_EDGES[kk].short || INFRA_EDGES[kk].name)}</text></g>`).join('');
   let railKm = 0;

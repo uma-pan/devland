@@ -27,6 +27,9 @@ export function computeSatisfaction(game) {
   if ((s.netIncome || 0) > 0) fiscal = 0.85;
   if ((s.netIncome || 0) < 0) fiscal = 0.55;
   if (game.money < 0) fiscal = 0.25;
+  // 住民税率が高いほど不満、低いほど満足
+  const taxR = game.policy?.tax?.R ?? 10;
+  fiscal = clamp(fiscal - (taxR - 10) * 0.03, 0, 1);
   parts.fiscal = fiscal;
 
   const overall = clamp(

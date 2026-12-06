@@ -879,3 +879,49 @@ body.dock-drawer-compact #loading { bottom: 132px; }
 .gov-seg button { padding: 5px 16px; }
 .tl-mode { flex: 0 0 auto; }
 .tl-mode button { padding: 3px 8px; }
+
+/* ---------- 運行系統エディタ ---------- */
+.ln-wrap { display: flex; gap: 12px; width: 100%; align-items: flex-start; }
+.ln-editor { flex: 1 1 auto; min-width: 0; display: flex; flex-direction: column; gap: 6px; }
+.ln-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.ln-row .seg button { min-width: 30px; }
+.ln-name { border: 1px solid var(--line); border-radius: 6px; padding: 4px 8px; font: inherit; width: 180px; }
+.ln-colors { display: flex; gap: 4px; flex-wrap: wrap; }
+.ln-color { width: 18px; height: 18px; border-radius: 50%; border: 2px solid #fff; box-shadow: 0 0 0 1px var(--line); padding: 0; }
+.ln-color.on { box-shadow: 0 0 0 2px var(--ink); }
+.ln-stops { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; min-height: 24px; }
+.ln-stop { border: 2px solid var(--lc); border-radius: 12px; padding: 1px 8px; font-size: 12px; background: #fff; font-weight: 600; }
+.ln-arrow { color: var(--sub); font-size: 11px; }
+.ln-info { font-size: 12px; color: var(--sub); line-height: 1.5; }
+.ln-info.neg { color: #dc2626; }
+.ln-actions { margin-top: 2px; }
+.ln-commit { margin-left: auto; border: 0; border-radius: 8px; background: var(--accent); color: #fff; font-weight: 700; padding: 6px 14px; }
+.ln-commit:disabled { opacity: .45; cursor: not-allowed; }
+.ln-list { flex: 0 0 280px; max-height: 190px; overflow-y: auto; display: flex; flex-direction: column; gap: 3px; border-left: 1px solid var(--line); padding-left: 10px; }
+.ln-item { display: flex; align-items: center; gap: 6px; font-size: 12px; padding: 2px 4px; border-radius: 6px; }
+.ln-item.on { background: #fff3ee; }
+.ln-item.bad small { color: #dc2626; }
+.ln-item i { width: 12px; height: 12px; border-radius: 3px; flex: 0 0 12px; }
+.ln-item b { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ln-item small { color: var(--sub); white-space: nowrap; }
+.line-chip { display: inline-flex; align-items: center; gap: 4px; border-radius: 10px; padding: 1px 8px; color: #fff; font-size: 11px; font-weight: 700; margin: 1px 2px; }
+.gov-line-row select { font: inherit; font-size: 11px; padding: 1px 2px; }
+.warn-badge { color: #b45309; font-size: 11px; }
+@media (max-width: 760px) { .ln-wrap { flex-direction: column; } .ln-list { flex-basis: auto; border-left: 0; padding-left: 0; width: 100%; } }
+.pol-row { display: grid; grid-template-columns: 130px 1fr 44px 96px; gap: 8px; align-items: center; font-size: 12px; margin: 4px 0; }
+.pol-row input[type=range] { width: 100%; accent-color: var(--accent); }
+.pol-row small { color: var(--sub); text-align: right; }
+/* ---------- 住民の声 ---------- */
+.chirp-btn { position: relative; }
+.chirp-badge { position: absolute; top: -5px; right: -6px; background: var(--accent); color: #fff; border-radius: 9px; font-size: 10px; min-width: 16px; height: 16px; line-height: 16px; padding: 0 4px; font-weight: 700; }
+.chirp-panel { position: fixed; top: calc(var(--top) + 6px); right: 10px; width: 320px; max-height: min(70vh, 560px); background: var(--panel); border: 1px solid var(--line); border-radius: 12px; box-shadow: 0 10px 30px rgba(35,32,46,.18); z-index: 60; display: flex; flex-direction: column; overflow: hidden; }
+.chirp-panel[hidden] { display: none; }
+.chirp-head { display: flex; justify-content: space-between; align-items: center; padding: 10px 12px; border-bottom: 1px solid var(--line); }
+.chirp-close { border: 0; background: none; font-size: 14px; }
+.chirp-list { overflow-y: auto; }
+.chirp { display: flex; gap: 8px; padding: 10px 12px; border-bottom: 1px solid var(--line); }
+.chirp-av { font-size: 22px; line-height: 1; }
+.chirp-body { flex: 1; min-width: 0; }
+.chirp-meta { display: flex; justify-content: space-between; gap: 6px; font-size: 12px; }
+.chirp-meta small, .chirp-like { color: var(--sub); font-size: 11px; }
+.chirp-body p { margin: 3px 0; font-size: 13px; line-height: 1.45; }

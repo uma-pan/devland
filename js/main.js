@@ -34,6 +34,10 @@ import { renderInspector, syncUpgradeFormUI, readUpgradeFormSpec } from './view/
 import { createGovPanelController } from './view/govPanel.js';
 import { createCeremonyController } from './view/ceremony.js';
 import { createVehicleLayer } from './view/vehicles.js';
+import { createTransitLayer } from './view/transitLayer.js';
+import { createLineEditor } from './view/lineEditor.js';
+import { createChirper } from './view/chirper.js';
+import { serveNewStation } from './model/lines.js';
 import { createTimelapseController } from './view/timelapse.js';
 import { createShareController } from './view/share.js';
 import { DIFFICULTIES, DIFFICULTY_KEYS, DEFAULT_DIFFICULTY } from './config/progression.js';
@@ -330,6 +334,7 @@ function refreshBuildings() {
 function refreshGraph() {
   if (!game?.world?.graph) return;
   updateGraphLayers(map, game.world.graph);
+  transitLayer.update(game.world);
   refreshLabels();
 }
 
@@ -498,6 +503,13 @@ $('info').addEventListener('click', (e) => {
     }
     return;
   }
+  const chip = e.target.closest('[data-edit-line]');
+  if (chip && game) {
+    tools.setTool('line');
+    lineEditor.edit(chip.dataset.editLine);
+    refreshToolUI();
+    return;
+  }
   const li = e.target.closest('[data-node]');
   if (!li || !game) return;
   const n = game.world.graph.getNode(li.dataset.node);
@@ -583,8 +595,15 @@ const tools = createToolController({
     const name = INFRA_EDGES[kind]?.name || INFRA_NODES[kind]?.name || kind;
     return `🔒 ${name}は称号「${m.title}」（人口${people(m.pop)}）で解放されます`;
   },
+  onLinePick: (id) => { lineEditor.pick(id); refreshToolUI(); },
   onBuilt: ({ node }) => {
     if (!node) return;
+    if ((node.kind === 'station' || node.kind === 'shinkansen_station') && game?.world?.transit) {
+      const res = serveNewStation(game.world, node.id);
+      if (res.action === 'extended') log(`🚃 ${res.line.name}を${node.name}まで延伸しました`);
+      else if (res.action === 'created') log(`🚃 新系統「${res.line.name}」を設定しました（系統ツール 8 で編集）`);
+      if (res.action === 'extended' || res.action === 'created') onTransitChanged({});
+    }
     const big = node.kind === 'shinkansen_station' || node.kind === 'airport' || node.kind === 'port';
     const kicker = node.kind === 'airport' ? '開港' : node.kind === 'port' ? '開港' : node.kind === 'ic' ? '供用開始' : '開業';
     if (node.kind === 'ic') return;
@@ -641,7 +660,9 @@ function initBottomDock() {
     if (b) tools.setOption('bcat', b.dataset.bcat);
   });
 
+  cardsEl.addEventListener('input', (e) => { lineEditor.handleInput(e); });
   cardsEl.addEventListener('click', (e) => {
+    if (lineEditor.handleClick(e)) { refreshToolUI(); return; }
     const card = e.target.closest('button[data-dock-opt]');
     if (card) tools.setOption(card.dataset.dockOpt, card.dataset.dockVal);
   });
@@ -653,6 +674,7 @@ function initBottomDock() {
 initBottomDock();
 
 function renderDockCardsHTML(tool, opt) {
+  if (tool === 'line') return lineEditor.cardsHTML();
   if (tool === 'road' || tool === 'rail') {
     const kinds = tool === 'road' ? ROAD_EDGE_KINDS : RAIL_EDGE_KINDS;
     const maxCap = tool === 'road' ? 168000 : 210000;
@@ -728,6 +750,7 @@ function renderDockCardsHTML(tool, opt) {
 }
 
 function dockSummaryHTML(tool, opt) {
+  if (tool === 'line') return lineEditor.summaryHTML();
   if (tool === 'road' || tool === 'rail') {
     const k = opt[tool];
     const def = INFRA_EDGES[k];
@@ -824,7 +847,7 @@ function refreshBottomDock(t, opt) {
 
   // PCでは view 以外の全ツールをマップ下部ドロワーに表示。モバイルは建物カタログおよび敷設クイックバーのみ表示
   const showDrawer = mobile
-    ? (t === 'building' || t === 'road' || t === 'rail')
+    ? (t === 'building' || t === 'road' || t === 'rail' || t === 'line')
     : (t !== 'view');
   const compact = t === 'remove' || (mobile && (t === 'road' || t === 'rail'));
   const showSpecBar = showDrawer && !compact && (t === 'road' || t === 'rail');
@@ -864,7 +887,7 @@ function refreshBottomDock(t, opt) {
   syncSpecControls(t, opt, showSpecBar);
 
   if (cardsEl && !compact) {
-    const nextKey = `${isBld ? `building:${opt.bcat}` : t}:${game?.milestoneIdx || 0}:${game?.difficulty || ''}`;
+    const nextKey = `${isBld ? `building:${opt.bcat}` : t}:${game?.milestoneIdx || 0}:${game?.difficulty || ''}${t === 'line' ? `:${lineEditor.sig()}` : ''}`;
     if (renderedDockKey !== nextKey) {
       renderedDockKey = nextKey;
       cardsEl.innerHTML = renderDockCardsHTML(t, opt);
@@ -881,9 +904,15 @@ function refreshBottomDock(t, opt) {
   }
 }
 
+let lastToolForLines = 'view';
 function refreshToolUI() {
   const t = tools.getTool();
   const opt = tools.getOpt();
+  if (t !== lastToolForLines) {
+    if (lastToolForLines === 'line') lineEditor.reset();
+    transitLayer.setEmphasis(t === 'line');
+    lastToolForLines = t;
+  }
   document.querySelectorAll('.tools button').forEach((b) => b.classList.toggle('on', b.dataset.tool === t));
   $('roadOpts').hidden = t !== 'road';
   $('railOpts').hidden = t !== 'rail';
@@ -1116,6 +1145,21 @@ const govPanelBase = createGovPanelController({
     scheduleSave();
   },
   onFocusLocation: focusLocation,
+  onEditLine: (id) => {
+    tools.setTool('line');
+    lineEditor.edit(id);
+    const l = game?.world?.transit?.get(id);
+    const n = l && game.world.graph.getNode(l.stops[0]);
+    if (n) map.easeTo({ center: n.ll, duration: 600 });
+    refreshToolUI();
+  },
+  onTransitChanged: () => onTransitChanged({}),
+  onPolicyChanged: () => {
+    if (!game) return;
+    recomputeDerivedState(game);
+    refreshTop();
+    scheduleSave();
+  },
 });
 // パネル上でホバー・操作中は月次の再描画でボタンが消えないようにする
 let govHoverUntil = 0;
@@ -1127,6 +1171,35 @@ $('moneyBox')?.addEventListener('click', () => govPanel.setOpen(true, 'finance')
 
 const ceremony = createCeremonyController({ rootEl: $('ceremonyRoot') });
 const vehicles = createVehicleLayer(map);
+const transitLayer = createTransitLayer(map);
+const chirper = createChirper({
+  buttonEl: $('chirpBtn'),
+  panelEl: $('chirpPanel'),
+  getGame: () => game,
+  startYear: START_YEAR,
+  onToast: (msg) => log(msg),
+});
+const lineEditor = createLineEditor({
+  getGame: () => game,
+  transitLayer,
+  log,
+  formatYen: yen,
+  formatPeople: people,
+  onTransitChanged: (ev) => onTransitChanged(ev),
+});
+// 系統の新設・変更・廃止：経路と運行量を再計算して路線図・収支を更新
+function onTransitChanged({ created = null } = {}) {
+  if (!game) return;
+  recomputeDerivedState(game);
+  transitLayer.update(game.world, { force: true });
+  refreshTop();
+  if (selected) refreshInfo();
+  if (govPanel.isOpen()) govPanel.render();
+  renderedDockKey = null;
+  refreshToolUI();
+  scheduleSave();
+  if (created) chirper.push({ kind: 'line', line: created });
+}
 $('vehicleBtn')?.addEventListener('click', () => {
   vehicles.setEnabled(!vehicles.isEnabled());
   $('vehicleBtn').classList.toggle('on', vehicles.isEnabled());
@@ -1177,8 +1250,9 @@ function ensureLoop() {
 
 map.on('load', async () => {
   initWorldLayers(map);
+  transitLayer.init();
   setOverlayMode(map, activeOverlay);
-  vehicles.init(() => game?.world?.graph);
+  vehicles.init(() => game?.world?.graph, () => game?.world?.transit);
   const saved = loadSaved();
   game = saved ? await restoreGame(saved) : null;
   if (!game) {
@@ -1359,6 +1433,7 @@ let acc = 0;
 let lastT = performance.now();
 
 function handleSimEvents(events) {
+  chirper.onMonth(events);
   let milestoneHit = false;
   for (const ev of events || []) {
     if (ev.type === 'milestone') {
@@ -1450,6 +1525,9 @@ $('newGameBtn').addEventListener('click', async () => {
   govPanel.setOpen(false);
   if (timelapse.isOpen()) timelapse.setOpen(false);
   vehicles.reset();
+  lineEditor.reset();
+  transitLayer.invalidate();
+  chirper.reset();
   selected = null;
   const diff = await chooseDifficulty();
   game = await createNewGame(ACTIVE_REGION, diff);

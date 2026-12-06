@@ -7,6 +7,7 @@ import { evaluateUpgradeCost, resolveEdgeGrade } from '../model/cost.js';
 import { llToGrid, totalJobs } from '../model/grid.js';
 import { sampleTerrain } from '../terrain.js';
 import { isRevenueEdgeKind, findLineOfEdge } from '../sim/finance.js';
+import { maxTphForTracks } from '../config/transit.js';
 
 const pct = (x) => `${Math.round((x || 0) * 100)}%`;
 
@@ -149,6 +150,32 @@ function renderEdgeFinance(e, line, formatYen) {
   </div>`;
 }
 
+// 運行系統チップ（色・系統名・本数）
+function lineChips(game, ids) {
+  const t = game.world.transit;
+  if (!t || !ids?.length) return '';
+  return ids.map((id) => t.get(id)).filter(Boolean)
+    .map((l) => `<span class="line-chip" style="background:${l.color}" data-edit-line="${esc(l.id)}" title="クリックで系統を編集">${esc(l.name)} ${l.tph}本/時</span>`).join('');
+}
+
+function serviceRows(game, obj, isEdge, formatPeople) {
+  if (obj.serviceTph === undefined) return { rows: '', warn: '' };
+  if (!(obj.serviceTph > 0)) {
+    return {
+      rows: `<dt>運行系統</dt><dd class="minus">なし</dd>`,
+      warn: `<p class="warn-box">${isEdge ? 'この区間' : 'この駅'}を走る運行系統がないため、列車が来ません。下部ドックの「🚃 系統（8）」で駅を順にクリックして系統を作りましょう。</p>`,
+    };
+  }
+  const maxTph = isEdge ? maxTphForTracks(obj.tracks || 2) : 0;
+  return {
+    rows: `<dt>運行系統</dt><dd>${lineChips(game, obj.lineIds)}</dd>
+      <dt>運転本数</dt><dd class="${isEdge && obj.serviceTph > maxTph ? 'minus' : ''}">${obj.serviceTph} 本/時${isEdge ? `（線路容量 ${maxTph}本/時）` : `・平均待ち ${(30 / obj.serviceTph).toFixed(1)}分`}</dd>
+      ${isEdge ? `<dt>列車輸送力</dt><dd>${formatPeople(obj.effCapacity || obj.serviceCapacity || 0)}/日</dd>` : ''}`,
+    warn: isEdge && obj.serviceTph > maxTph ? '<p class="warn-box">線路容量を超える過密ダイヤです。複線化・複々線化するか、本数を減らしてください。</p>'
+      : isEdge && (obj.congestion || 0) > 1.1 ? '<p class="warn-box">列車が満員です。系統の本数を増やすと輸送力が上がります。</p>' : '',
+  };
+}
+
 export function renderInspector({ el, game, selected, formatYen, formatPeople, onClearSelection }) {
   if (!el || !game) return;
   const s = game.stats;
@@ -221,7 +248,9 @@ export function renderInspector({ el, game, selected, formatYen, formatPeople, o
     const deg = g.degree(n.id);
     const transfers = g.getTransferLinks().filter((l) => l.from === n.id || l.to === n.id).length;
     const congPct = Math.round((n.congestion || 0) * 100);
+    const svc = serviceRows(game, n, false, formatPeople);
     el.innerHTML = `${renderEditableHeader(n.name || def.name, 'node', n.id)}<dl>
+      ${svc.rows}
       <dt>所在地</dt><dd>${esc(admin.fullLabel)}</dd>
       <dt>種別</dt><dd>${n.fixed ? '初期ゲートウェイ' : esc(def.name)}</dd>
       <dt>1日利用・取扱量</dt><dd>${formatPeople(n.ridership || 0)}/日</dd>
@@ -230,7 +259,7 @@ export function renderInspector({ el, game, selected, formatYen, formatPeople, o
       <dt>接続路線</dt><dd>${deg} 本（乗換 ${transfers}）</dd>
       <dt>年間維持費</dt><dd>${formatYen(n.upkeep)}</dd>
       ${n.revenue ? `<dt>施設使用料収入</dt><dd class="plus">${formatYen(n.revenue)}/年</dd>` : ''}
-      </dl>${congPct >= 95 ? '<p class="warn-box">拠点の処理容量に近づいています。周辺にバイパス路線や別拠点を分散配置すると混雑が緩和します。</p>' : ''}${n.description ? `<p class="muted small">${esc(n.description)}</p>` : ''}${backBtn}`;
+      </dl>${svc.warn}${congPct >= 95 ? '<p class="warn-box">拠点の処理容量に近づいています。周辺にバイパス路線や別拠点を分散配置すると混雑が緩和します。</p>' : ''}${n.description ? `<p class="muted small">${esc(n.description)}</p>` : ''}${backBtn}`;
     return;
   }
 
@@ -257,7 +286,9 @@ export function renderInspector({ el, game, selected, formatYen, formatPeople, o
     const gOpts = def.allowedGrades || INFRA_GRADE_KEYS;
     const chainIds = g.getConnectedChainEdges ? g.getConnectedChainEdges(e.id) : [e.id];
 
+    const svcE = e.mode === 'rail' ? serviceRows(game, e, true, formatPeople) : { rows: '', warn: '' };
     el.innerHTML = `<h3>${esc(def.name)}（${tLbl}・${gradeDef.name}）</h3><dl>
+      ${svcE.rows}
       ${admin ? `<dt>通過エリア</dt><dd>${esc(admin.pref)} ${esc(admin.muni)}</dd>` : ''}
       <dt>構造</dt><dd>${esc(gradeDef.name)}</dd>
       <dt>区間延長</dt><dd>${e.lengthKm.toFixed(2)} km</dd>
@@ -271,7 +302,7 @@ export function renderInspector({ el, game, selected, formatYen, formatPeople, o
       ${e.tramShared ? `<dt>併用軌道</dt><dd class="minus">路面電車並走（車容量 −${tramDropPct}%）</dd>` : ''}
       <dt>混雑率</dt><dd class="${congPct >= 90 ? 'minus' : ''}">${congPct}%</dd>
       <dt>年間維持費</dt><dd>${formatYen(e.upkeep)}</dd>
-      </dl>
+      </dl>${svcE.warn}
       ${renderEdgeFinance(e, findLineOfEdge(game.lines, e.id), formatYen)}
       <div class="upgrade-box" data-edge-id="${esc(e.id)}">
         <div class="upgrade-title"><span>🔧 路線のアップグレード・構造改良</span></div>

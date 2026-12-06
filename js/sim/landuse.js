@@ -141,7 +141,7 @@ function zoneSuitability(cell, zDef, landValue, pollution) {
   }
 }
 
-export function stepLandUse(world, accessInfo, { freezeDev = false, satisfaction = null } = {}) {
+export function stepLandUse(world, accessInfo, { freezeDev = false, satisfaction = null, policy = null } = {}) {
   const { mesh } = world;
   const tazCtx = computeTazContext(accessInfo.tazMap);
   const demand = computeDemand(world);
@@ -149,6 +149,14 @@ export function stepLandUse(world, accessInfo, { freezeDev = false, satisfaction
   if (Number.isFinite(satisfaction)) {
     demand.R = clamp(demand.R + (satisfaction - 0.6) * 0.45, -1, 1);
   }
+  // 税率が高い用途ほど立地需要が落ち、減税すると呼び込める（CS2 風）
+  if (policy?.tax) {
+    for (const g of ['R', 'C', 'O', 'I']) {
+      const r = policy.tax[g];
+      if (Number.isFinite(r)) demand[g] = clamp(demand[g] - (r - 10) * 0.035, -1, 1);
+    }
+  }
+  const budgetBoost = policy ? ((policy.budget ?? 100) - 100) / 100 : 0;
 
   const BASE_LAND_VALUE = 15000; // 円/m²
 
@@ -185,7 +193,7 @@ export function stepLandUse(world, accessInfo, { freezeDev = false, satisfaction
     parts.commute = clamp(0.2 + 1.3 * cell.access.job, 0, 1);
     parts.traffic = clamp(1 - (cell.congestion || 0) * 0.9, 0, 1);
     parts.environment = clamp(1 - effPollution * 1.7, 0, 1);
-    parts.services = clamp(0.45 + (bFx ? bFx.growthBoost * 1.4 + Math.max(0, bFx.landValueBoost) * 0.5 - Math.max(0, bFx.pollutionDelta) : 0), 0, 1);
+    parts.services = clamp(0.45 + budgetBoost * 0.5 + (bFx ? bFx.growthBoost * 1.4 + Math.max(0, bFx.landValueBoost) * 0.5 - Math.max(0, bFx.pollutionDelta) : 0), 0, 1);
     parts.transit = cell.access.nearestRailNode ? 0.92 : (cell.access.nearestRoadNode ? 0.5 : 0.3);
     cell.happy = clamp(
       (parts.commute * 0.28 + parts.traffic * 0.18 + parts.environment * 0.2 + parts.services * 0.12 + parts.transit * 0.12) / 0.9,

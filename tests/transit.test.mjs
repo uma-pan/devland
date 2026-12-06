@@ -1,0 +1,157 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { setRefLat, toXY, toLL } from '../js/geo.js';
+import { getRegion } from '../js/config/regions.js';
+import { _setTileForTest, _clearTilesForTest, _tileCoordsForTest } from '../js/terrain.js';
+import { createGameState, serializeGame, deserializeGame } from '../js/model/world.js';
+import { stepSimulation, recomputeDerivedState } from '../js/sim/step.js';
+import { computeLineRoute, applyTransitService, autoGenerateLines, serveNewStation, serviceCapacityFor } from '../js/model/lines.js';
+import { computeNetworkState } from '../js/sim/network.js';
+import { lineTrainCost } from '../js/sim/finance.js';
+import { generateChirps } from '../js/sim/chirps.js';
+
+const region = getRegion('hokkaido');
+setRefLat(region.refLat);
+const BASE = [141.635, 42.632];
+const off = (dx, dy) => { const [x, y] = toXY(BASE); return toLL([x + dx, y + dy]); };
+
+function seedFlat(radius = 3) {
+  _clearTilesForTest();
+  const { tx, ty } = _tileCoordsForTest(...BASE);
+  for (let dx = -radius; dx <= radius; dx++) {
+    for (let dy = -radius; dy <= radius; dy++) _setTileForTest(tx + dx, ty + dy, new Float32Array(256 * 256).fill(15));
+  }
+}
+
+// 南北 12km の線路に 南・中・北 の 3 駅
+function railTown() {
+  seedFlat();
+  const game = createGameState(region, { difficulty: 'easy' });
+  const g = game.world.graph;
+  g.addEdgePath([off(0.4, 0.4), off(0.4, 12.4)], 'rail');
+  const s = g.placeFacilityOnEdge(off(0.4, 0.4), 'station', { snapKm: 0.6, name: '南駅' }).node;
+  const m = g.placeFacilityOnEdge(off(0.4, 6.4), 'station', { snapKm: 0.6, name: '中駅' }).node;
+  const n = g.placeFacilityOnEdge(off(0.4, 12.4), 'station', { snapKm: 0.6, name: '北駅' }).node;
+  return { game, g, s, m, n };
+}
+
+test('line route follows rail and stops at every station on the way', () => {
+  const { game, g, s, m, n } = railTown();
+  const line = game.world.transit.add({ stops: [s.id, n.id], tph: 6 });
+  const r = computeLineRoute(g, line);
+  assert.ok(r.valid);
+  assert.ok(Math.abs(r.lengthKm - 12) < 0.6, `length ${r.lengthKm}`);
+  assert.deepEqual(r.stations, [s.id, m.id, n.id]);
+  assert.equal(computeLineRoute(g, { stops: [s.id] }).valid, false, 'needs 2 stops');
+});
+
+test('track without a line has no service and cannot be used by passengers', () => {
+  const { game, g, s, n } = railTown();
+  applyTransitService(game.world);
+  for (const e of g.edges.values()) if (e.mode === 'rail') assert.equal(e.serviceTph, 0);
+  let net = computeNetworkState(g);
+  assert.equal(net.travelTime('rail', s.id, n.id), Infinity, 'no line → no rail trip');
+  game.world.transit.add({ stops: [s.id, n.id], tph: 4 });
+  applyTransitService(game.world);
+  const served = [...g.edges.values()].filter((e) => e.mode === 'rail');
+  assert.ok(served.every((e) => e.serviceTph === 4 && e.lineIds.length === 1));
+  assert.equal(g.getNode(s.id).serviceTph, 4);
+  net = computeNetworkState(g);
+  const t = net.travelTime('rail', s.id, n.id);
+  assert.ok(Number.isFinite(t) && t > 0, `served trip ${t}`);
+});
+
+test('more trains per hour raises capacity and train cost', () => {
+  const { game, g, s, n } = railTown();
+  const line = game.world.transit.add({ stops: [s.id, n.id], tph: 2 });
+  applyTransitService(game.world);
+  const c2 = lineTrainCost(line);
+  const cap2 = [...g.edges.values()].find((e) => e.mode === 'rail').serviceCapacity;
+  game.world.transit.update(line.id, { tph: 10 });
+  applyTransitService(game.world);
+  const c10 = lineTrainCost(line);
+  const cap10 = [...g.edges.values()].find((e) => e.mode === 'rail').serviceCapacity;
+  assert.ok(Math.abs(c10 / c2 - 5) < 0.01, `cost scales with tph: ${c2} → ${c10}`);
+  assert.ok(cap10 > cap2 * 4.9);
+  assert.equal(serviceCapacityFor('rail', 10), cap10);
+});
+
+test('auto lines, new station extension and save/load round-trip', () => {
+  const { game, g, s, n } = railTown();
+  const created = autoGenerateLines(game.world);
+  assert.equal(created.length, 1, 'one line covers the whole corridor');
+  assert.equal(autoGenerateLines(game.world).length, 0, 'idempotent');
+  // 北へ線路を延ばして新駅 → 既存系統が延伸される
+  g.addEdgePath([off(0.4, 12.4), off(0.4, 18.4)], 'rail');
+  const far = g.placeFacilityOnEdge(off(0.4, 18.4), 'station', { snapKm: 0.6, name: '遠駅' }).node;
+  const res = serveNewStation(game.world, far.id);
+  assert.equal(res.action, 'extended');
+  applyTransitService(game.world);
+  assert.ok(g.getNode(far.id).serviceTph > 0);
+  game.world.transit.update(created[0].id, { tph: 12, fare: 1.5, color: '#123456' });
+  const restored = deserializeGame(JSON.parse(JSON.stringify(serializeGame(game))), { sampleTerrain: false });
+  const l = restored.world.transit.all()[0];
+  assert.equal(l.tph, 12);
+  assert.equal(l.fare, 1.5);
+  assert.equal(l.color, '#123456');
+  assert.equal(l.stops.length, game.world.transit.all()[0].stops.length);
+  assert.ok(s && n);
+});
+
+test('higher fares earn more per rider but carry fewer passengers', () => {
+  function run(fare) {
+    const { game, g } = railTown();
+    autoGenerateLines(game.world);
+    game.world.transit.update(game.world.transit.all()[0].id, { fare, tph: 10 });
+    for (const [gx, gy] of game.world.mesh.gridCoordsInRadius(off(0.5, 0.6), 1.0)) game.world.mesh.setZone(gx, gy, 'R_HIGH');
+    for (const [gx, gy] of game.world.mesh.gridCoordsInRadius(off(0.5, 12.4), 0.9)) game.world.mesh.setZone(gx, gy, 'O_HIGH');
+    g.addEdgePath([off(0.2, 0.2), off(0.2, 12.2)], 'arterial');
+    for (let i = 0; i < 18; i++) stepSimulation(game);
+    const rail = [...g.edges.values()].filter((e) => e.mode === 'rail');
+    return rail.reduce((a, e) => a + (e.flowPassenger || 0), 0);
+  }
+  const cheap = run(0.6);
+  const pricey = run(2.0);
+  assert.ok(cheap > pricey, `cheap ${cheap} > pricey ${pricey}`);
+});
+
+test('tax policy: higher rates collect more tax, budget scales service cost', () => {
+  const { game } = railTown();
+  autoGenerateLines(game.world);
+  for (const [gx, gy] of game.world.mesh.gridCoordsInRadius(off(0.5, 0.6), 1.0)) game.world.mesh.setZone(gx, gy, 'R_HIGH');
+  for (const [gx, gy] of game.world.mesh.gridCoordsInRadius(off(0.5, 12.4), 0.9)) game.world.mesh.setZone(gx, gy, 'O_HIGH');
+  for (let i = 0; i < 12; i++) stepSimulation(game);
+  recomputeDerivedState(game);
+  const base = { tax: game.stats.tax, svc: game.stats.serviceCost };
+  game.policy = { tax: { R: 20, C: 20, O: 20, I: 20 }, budget: 150 };
+  recomputeDerivedState(game);
+  assert.ok(game.stats.tax > base.tax * 1.5, `${base.tax} → ${game.stats.tax}`);
+  assert.ok(Math.abs(game.stats.serviceCost / base.svc - 1.5) < 0.05);
+  assert.ok(game.stats.taxBy.R > 0 && game.stats.taxBy.O > 0);
+  const restored = deserializeGame(JSON.parse(JSON.stringify(serializeGame(game))), { sampleTerrain: false });
+  assert.equal(restored.policy.tax.R, 20);
+  assert.equal(restored.policy.budget, 150);
+});
+
+test('chirps react to unserved stations and high taxes, honoring cooldowns', () => {
+  const { game } = railTown();
+  game.stats = { pop: 5000, demand: {} };
+  game.satisfaction = { overall: 0.6, parts: {} };
+  game.policy = { tax: { R: 25, C: 10, O: 10, I: 10 }, budget: 100 };
+  applyTransitService(game.world);
+  const rnd = () => 0.01;
+  const state = { cooldown: {}, seenLines: {} };
+  const topics = new Set();
+  for (let m = 0; m < 6; m++) {
+    game.monthIndex = m;
+    for (const c of generateChirps(game, [], { rnd, state })) {
+      topics.add(c.topic);
+      assert.ok(c.handle && c.text && c.avatar);
+    }
+  }
+  assert.ok(topics.has('unserved') || topics.has('taxR_hi'), [...topics].join(','));
+  const st2 = { cooldown: {}, seenLines: {} };
+  game.monthIndex = 10;
+  const first = generateChirps(game, [{ type: 'milestone', milestone: { id: 'town', title: '町' } }], { rnd, state: st2 });
+  assert.ok(first.some((c) => c.topic === 'ms:town'));
+});

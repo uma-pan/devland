@@ -21,6 +21,9 @@ function vehicleClass(edge) {
 export function createVehicleLayer(map) {
   let enabled = true;
   let getGraph = () => null;
+  let getTransit = () => null;
+  let trains = []; // 運行系統ごとの列車（系統カラーで描画）
+  let lineGeom = new Map(); // lineId -> { sig, xy[], cum[], len, speedKmh }
   let vehicles = [];
   let geomCache = new Map(); // edgeId -> { xy[], cum[], len, ver }
   let lastGraphVer = -1;
@@ -43,7 +46,7 @@ export function createVehicleLayer(map) {
           9, ['match', ['get', 'm'], 's', 2.6, 'r', 2.2, 't', 1.5, 1.2],
           14, ['match', ['get', 'm'], 's', 5.5, 'r', 4.8, 't', 3.2, 2.6],
         ],
-        'circle-color': ['match', ['get', 'm'], 's', '#ec4899', 'r', '#2563eb', 't', '#a16207', '#f97316'],
+        'circle-color': ['case', ['has', 'c'], ['get', 'c'], ['match', ['get', 'm'], 's', '#ec4899', 'r', '#2563eb', 't', '#a16207', '#f97316']],
         'circle-stroke-color': '#ffffff',
         'circle-stroke-width': ['interpolate', ['linear'], ['zoom'], 9, 0.6, 14, 1.4],
         'circle-opacity': ['interpolate', ['linear'], ['zoom'], MIN_ZOOM, 0, MIN_ZOOM + 0.4, 0.95],
@@ -89,6 +92,8 @@ export function createVehicleLayer(map) {
     let total = 0;
     for (const e of graph.edges.values()) {
       const cls = vehicleClass(e);
+      // 系統管理下の線路は系統ごとの列車で描画する
+      if (cls !== 'c' && e.serviceTph !== undefined) continue;
       const flow = (e.flowPassenger || 0) + (cls === 'c' ? (e.flowFreight || 0) * 1.2 : 0);
       if (flow < 50) continue;
       const perKm = cls === 'c' ? Math.min(3.2, flow / 7000) : Math.min(0.9, flow / 25000);
@@ -124,6 +129,55 @@ export function createVehicleLayer(map) {
     vehicles = next;
   }
 
+  // 系統の経路（停車駅順のエッジ列）を1本の折れ線にする
+  function routeGeom(graph, line) {
+    const r = line.route;
+    if (!line.valid || !r?.edgeIds?.length) return null;
+    const sig = `${graph._version}:${r.edgeIds.join(',')}:${r.timeMin}`;
+    const cached = lineGeom.get(line.id);
+    if (cached && cached.sig === sig) return cached;
+    const xy = [];
+    r.edgeIds.forEach((id, i) => {
+      const e = graph.getEdge(id);
+      if (!e?.path) return;
+      const pts = e.from === r.nodeIds[i] ? e.path : [...e.path].reverse();
+      for (let k = xy.length ? 1 : 0; k < pts.length; k++) xy.push(toXY(pts[k]));
+    });
+    if (xy.length < 2) return null;
+    const cum = [0];
+    for (let i = 1; i < xy.length; i++) cum.push(cum[i - 1] + Math.hypot(xy[i][0] - xy[i - 1][0], xy[i][1] - xy[i - 1][1]));
+    const g = { sig, path: null, xy, cum, len: cum[cum.length - 1] || 0.001, speedKmh: Math.max(20, (r.lengthKm / Math.max(1, r.timeMin)) * 60) };
+    lineGeom.set(line.id, g);
+    return g;
+  }
+
+  // 本数 × 往復時間 から編成数を決め、往復サイクル上に等間隔で配置する
+  function rebuildTrains(graph) {
+    const transit = getTransit();
+    if (!transit) { trains = []; return; }
+    const prev = new Map();
+    for (const t of trains) {
+      if (!prev.has(t.lid)) prev.set(t.lid, []);
+      prev.get(t.lid).push(t);
+    }
+    const next = [];
+    for (const line of transit.all()) {
+      const g = routeGeom(graph, line);
+      if (!g) continue;
+      const roundTripMin = (line.route.timeMin || 1) * 2 + 6;
+      const n = Math.max(1, Math.min(36, Math.round((roundTripMin * line.tph) / 60)));
+      const have = prev.get(line.id) || [];
+      const cycle = g.len * 2;
+      const base = have.length ? have[0].p : Math.random() * cycle;
+      if (have.length === n && have[0].cycle === cycle) {
+        for (const t of have) { t.c = line.color; next.push(t); }
+        continue;
+      }
+      for (let i = 0; i < n; i++) next.push({ lid: line.id, p: (base + (i * cycle) / n) % cycle, cycle, c: line.color, m: line.trainKind === 'shinkansen' ? 's' : 'r' });
+    }
+    trains = next;
+  }
+
   function pickNextEdge(graph, cur, nodeId) {
     const curDef = INFRA_EDGES[cur.kind];
     const cands = graph.edgesOf(nodeId).filter((x) => {
@@ -150,7 +204,7 @@ export function createVehicleLayer(map) {
     if (!graph || !src) return;
     const zoom = map.getZoom();
     if (zoom < MIN_ZOOM) {
-      if (vehicles.length) { vehicles = []; src.setData(EMPTY); }
+      if (vehicles.length || trains.length) { vehicles = []; trains = []; src.setData(EMPTY); }
       return;
     }
     if (graph._version !== lastGraphVer || now - lastRebuild > REBUILD_MS) {
@@ -158,6 +212,7 @@ export function createVehicleLayer(map) {
       lastGraphVer = graph._version;
       lastRebuild = now;
       rebuild(graph);
+      rebuildTrains(graph);
     }
 
     const c = map.getCenter();
@@ -197,6 +252,16 @@ export function createVehicleLayer(map) {
       if (ll[0] < w || ll[0] > ea || ll[1] < so || ll[1] > no) continue;
       features.push({ type: 'Feature', properties: { m: v.m }, geometry: { type: 'Point', coordinates: ll } });
     }
+    for (const t of trains) {
+      const g = lineGeom.get(t.lid);
+      if (!g) continue;
+      t.p = (t.p + g.speedKmh * kmPerSecPerKmh * dt) % t.cycle;
+      const fwd = t.p < g.len;
+      const s = fwd ? t.p : t.cycle - t.p;
+      const ll = pointAt(g, s, side * (fwd ? 1 : -1));
+      if (ll[0] < w || ll[0] > ea || ll[1] < so || ll[1] > no) continue;
+      features.push({ type: 'Feature', properties: { m: t.m, c: t.c }, geometry: { type: 'Point', coordinates: ll } });
+    }
     src.setData({ type: 'FeatureCollection', features });
   }
 
@@ -215,18 +280,22 @@ export function createVehicleLayer(map) {
       if (rafId) cancelAnimationFrame(rafId);
       rafId = 0;
       vehicles = [];
+      trains = [];
       map.getSource('vehicles')?.setData(EMPTY);
     }
   }
 
   return {
-    init(graphGetter) {
+    init(graphGetter, transitGetter = () => null) {
       getGraph = graphGetter;
+      getTransit = transitGetter;
       ensureLayers();
       start();
     },
     reset() {
       vehicles = [];
+      trains = [];
+      lineGeom = new Map();
       geomCache = new Map();
       lastGraphVer = -1;
     },

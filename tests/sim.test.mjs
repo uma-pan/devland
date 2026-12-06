@@ -7,6 +7,7 @@ import { createGameState } from '../js/model/world.js';
 import { llToGrid } from '../js/model/grid.js';
 import { computeNetworkState, updateEdgeEffectiveTimes } from '../js/sim/network.js';
 import { computeAccessibility } from '../js/sim/access.js';
+import { autoGenerateLines } from '../js/model/lines.js';
 
 const region = getRegion('hokkaido');
 setRefLat(region.refLat);
@@ -115,6 +116,7 @@ test('100-turn headless simulation grows population, establishes land-value grad
   graph.addEdgePath([offsetLL(BASE, 0.4, 2.0), offsetLL(BASE, 0.4, 12.0)], 'rail');
   graph.placeFacilityOnEdge(offsetLL(BASE, 0.4, 2.0), 'station', { snapKm: 0.5, name: '苫小牧駅' });
   graph.placeFacilityOnEdge(offsetLL(BASE, 0.4, 12.0), 'station', { snapKm: 0.5, name: '新都心駅' });
+  autoGenerateLines(game.world);
 
   // 駅近に商業・オフィス・高密度住宅、やや離れた位置に低密度住宅、港近くに軽工業をゾーニング
   const paintBlock = (center, radiusKm, zone) => {
@@ -167,6 +169,7 @@ test('100-turn OD logit mode share, edge flow assignment, and BPR congestion sta
   graph.addEdgePath([offsetLL(BASE, 0.4, 0.4), offsetLL(BASE, 0.4, 12.4)], 'rail');
   const stSouth = graph.placeFacilityOnEdge(offsetLL(BASE, 0.4, 0.4), 'station', { snapKm: 0.6, name: '南駅' }).node;
   const stNorth = graph.placeFacilityOnEdge(offsetLL(BASE, 0.4, 12.4), 'station', { snapKm: 0.6, name: '北CBD駅' }).node;
+  autoGenerateLines(game.world);
 
   // 南駅周辺に高密度住宅、北CBD駅周辺にオフィス＋商業、港近くに工業をゾーニング
   for (const [gx, gy] of mesh.gridCoordsInRadius(offsetLL(BASE, 0.5, 0.6), 1.0)) mesh.setZone(gx, gy, 'R_HIGH');
