@@ -5,7 +5,7 @@ import { INFRA_EDGES, INFRA_NODES, INFRA_GRADES, MESH_ZONES } from '../config/co
 import { SPECIAL_BUILDINGS, SPECIAL_BUILDING_LIST } from '../config/buildings.js';
 import { suggestFacilityName } from '../config/places.js';
 import { evaluateInfraEdge, evaluateUpgradeCost, resolveEdgeGrade } from '../model/cost.js';
-import { edgeKindsCompatible } from '../model/graph.js';
+import { edgeKindsCompatible, nodeAcceptsKind } from '../model/graph.js';
 import { parseCellKey } from '../model/grid.js';
 import { buildRefGraph, snapToRefGraph, traceRefPath } from '../model/refTrace.js';
 import { REF_ROAD_LAYERS, REF_RAIL_LAYERS } from './mapLayers.js';
@@ -252,12 +252,12 @@ export function createToolController({
     const nHit = g.findNearestNode(ll, rKm, (n) => {
       if (chain?.fromNodeId && n.id === chain.fromNodeId) return false;
       if (n.mode !== mode) return false;
-      if (n.kind === 'ic' && INFRA_EDGES[edgeKind]?.directAccess) return true;
-      const inc = g.edgesOf(n.id);
-      return !inc.length || inc.some((e) => edgeKindsCompatible(e.kind, edgeKind));
+      return nodeAcceptsKind(g, n, edgeKind);
     });
     if (nHit) {
-      const inc = g.edgesOf(nHit.node.id).find((e) => edgeKindsCompatible(e.kind, edgeKind));
+      const incs = g.edgesOf(nHit.node.id).filter((e) => edgeKindsCompatible(e.kind, edgeKind));
+      // ランプは本線（高速）の向きに沿って分岐させる
+      const inc = incs.find((e) => !INFRA_EDGES[e.kind]?.ramp) || incs[0];
       let heading = null;
       if (inc) {
         heading = inc.from === nHit.node.id ? headingAt(inc.path, 0) : headingAt(inc.path, inc.path.length - 1);
@@ -273,6 +273,8 @@ export function createToolController({
     });
     if (eHit) {
       if (nearChainStart && distKm(chain.P, eHit.ll) < rKm * 0.9) return null;
+      const endNode = eHit.atStart ? g.getNode(eHit.edge.from) : eHit.atEnd ? g.getNode(eHit.edge.to) : null;
+      if (endNode && !nodeAcceptsKind(g, endNode, edgeKind)) return null;
       return { ll: eHit.ll, nodeId: null, heading: headingAt(eHit.edge.path, eHit.segIdx), isSnap: true };
     }
     return null;
@@ -559,6 +561,7 @@ export function createToolController({
     }
     const st = stationDistance();
     if (st != null) rows.push(['前の駅から', `${st.toFixed(2)}km${st > 6 && ev.kind !== 'shinkansen' ? ' <small>（駅を置くと乗客を拾えます）</small>' : ''}`]);
+    if (INFRA_EDGES[ev.kind]?.oneway) rows.push(['通行', '➡️ 一方通行（描いている向き）']);
     rows.push(['維持費', `${formatYen(ev.upkeep)}/年`]);
     const hint = prof.overLimit && ev.grade === 'surface'
       ? '<p class="lp-hint">急な坂を勾配上限まで緩めるため、トンネル・橋梁が増えて建設費が上がり、速度も落ちます。迂回するか地下/高架を検討しましょう。</p>'
@@ -779,7 +782,7 @@ export function createToolController({
   function facilityMatchesEdge(facilityKind, edge) {
     const ed = INFRA_EDGES[edge.kind];
     if (!ed) return false;
-    if (facilityKind === 'ic') return ed.mode === 'road' && !ed.directAccess;
+    if (facilityKind === 'ic') return ed.mode === 'road' && !ed.directAccess && !ed.ramp;
     if (facilityKind === 'shinkansen_station') return edge.kind === 'shinkansen';
     return ed.mode === 'rail' && ed.railGroup !== 'shinkansen';
   }
@@ -1165,6 +1168,27 @@ export function createToolController({
     if (!r) return { ok: false };
     log(`${next.icon} ${jt === 'jct' ? 'JCT' : jt === 'ic' ? (n.name || 'IC') : '交差点'}を${next.name}にしました${cost ? `（${formatYen(cost)}）` : ''}`);
     onChanged({ graph: true, top: true, info: true });
+    return { ok: true };
+  }
+
+  // ---------- 一方通行の切り替え・向きの反転（Undo 対応） ----------
+  function setEdgeOneway(edgeId, oneway) {
+    const g = getGame()?.world?.graph;
+    const e = g?.getEdge(edgeId);
+    if (!e || e.mode !== 'road' || !!e.oneway === !!oneway) return { ok: false };
+    const r = commitGraphAction((gr) => gr.setEdgeOneway(edgeId, oneway), 0);
+    if (!r) return { ok: false };
+    log(oneway ? '➡️ 一方通行にしました（矢印の向きだけ通れます）' : '↔️ 双方向通行に戻しました');
+    onChanged({ graph: true, info: true });
+    return { ok: true };
+  }
+  function reverseEdge(edgeId) {
+    const g = getGame()?.world?.graph;
+    if (!g?.getEdge(edgeId)) return { ok: false };
+    const r = commitGraphAction((gr) => gr.reverseEdge(edgeId), 0);
+    if (!r) return { ok: false };
+    log('🔄 通行の向きを反転しました');
+    onChanged({ graph: true, info: true });
     return { ok: true };
   }
 
@@ -1611,6 +1635,8 @@ export function createToolController({
     upgradeEdges,
     upgradeStation,
     setJunctionControl,
+    setEdgeOneway,
+    reverseEdge,
     refreshPlans,
     buildPlans,
     undo,

@@ -529,6 +529,36 @@ export function initWorldLayers(map) {
     },
   });
 
+  // 一方通行（ランプなど）の向きの矢印
+  if (!map.hasImage('ow-arrow')) {
+    // 進行方向（+x）を向いた三角の矢印
+    const S = 32;
+    const cv = document.createElement('canvas');
+    cv.width = S; cv.height = S;
+    const cx = cv.getContext('2d');
+    cx.beginPath(); cx.moveTo(8, 6); cx.lineTo(26, 16); cx.lineTo(8, 26); cx.lineTo(13, 16); cx.closePath();
+    cx.lineJoin = 'round';
+    cx.lineWidth = 4; cx.strokeStyle = '#ffffff'; cx.stroke();
+    cx.fillStyle = '#9a3412'; cx.fill();
+    map.addImage('ow-arrow', cx.getImageData(0, 0, S, S), { pixelRatio: 2 });
+  }
+  map.addLayer({
+    id: 'infra-oneway',
+    type: 'symbol',
+    source: 'infra-edges',
+    minzoom: 12,
+    filter: ['all', ['==', ['get', 'oneway'], true], ['!=', ['get', 'grade'], 'underground']],
+    layout: {
+      'symbol-placement': 'line',
+      'symbol-spacing': 60,
+      'icon-image': 'ow-arrow',
+      'icon-size': ['interpolate', ['linear'], ['zoom'], 12, 0.9, 16, 1.6],
+      'icon-rotation-alignment': 'map',
+      'icon-allow-overlap': true,
+      'icon-ignore-placement': true,
+    },
+  });
+
   map.addLayer({
     id: 'infra-rail-ties',
     type: 'line',
@@ -989,9 +1019,9 @@ function ensureJunctionLayers(map) {
     minzoom: 10,
     paint: {
       'circle-radius': ['interpolate', ['linear'], ['zoom'],
-        10, ['match', ['get', 'ctl'], 'signal', 1.5, 3],
-        14, ['match', ['get', 'ctl'], 'signal', 4, 7]],
-      'circle-color': ['case', ['==', ['get', 'jt'], 'jct'], '#ea580c', ['match', ['get', 'ctl'], 'roundabout', '#22c55e', 'signal', '#475569', 'flyover', '#0ea5e9', 'diamond', '#0284c7', '#f97316']],
+        10, ['match', ['get', 'ctl'], 'signal', 1.5, 'merge', 1.2, 3],
+        14, ['match', ['get', 'ctl'], 'signal', 4, 'merge', 3.5, 7]],
+      'circle-color': ['case', ['==', ['get', 'jt'], 'jct'], '#ea580c', ['==', ['get', 'jt'], 'merge'], '#fdba74', ['match', ['get', 'ctl'], 'roundabout', '#22c55e', 'signal', '#475569', 'flyover', '#0ea5e9', 'diamond', '#0284c7', '#f97316']],
       'circle-stroke-color': '#ffffff',
       'circle-stroke-width': ['interpolate', ['linear'], ['zoom'], 10, 0.8, 14, 2],
       'circle-opacity': ['interpolate', ['linear'], ['zoom'], 10, 0.6, 12, 1],

@@ -108,7 +108,8 @@ export function buildAdjacency(graph, mode = 'multimodal') {
     // 道路：両端の交差点での遅れ（信号・ラウンドアバウト・立体交差、IC のランプ）
     else if (edge.mode === 'road') t += 0.5 * (jDelay(edge.from, edge) + jDelay(edge.to, edge));
     adj.get(edge.from)?.push({ to: edge.to, timeMin: t, edgeId: edge.id, kind: edge.kind, transfer: false });
-    adj.get(edge.to)?.push({ to: edge.from, timeMin: t, edgeId: edge.id, kind: edge.kind, transfer: false });
+    // 一方通行（ランプなど）は from → to のみ
+    if (!edge.oneway) adj.get(edge.to)?.push({ to: edge.from, timeMin: t, edgeId: edge.id, kind: edge.kind, transfer: false });
   }
 
   // IC と近くの一般道を結ぶランプ

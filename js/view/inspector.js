@@ -12,6 +12,19 @@ import { analyzeProfile, profileSVG } from '../model/profile.js';
 import { STATION_LEVELS } from '../sim/stationInfo.js';
 import { JUNCTION_FORMS, junctionType, formOf, formsFor, formCost, formUpkeep, formCapMult, junctionDelayMin, junctionDelayBreakdown, rampLinks } from '../model/junctions.js';
 
+// 一方通行の切り替え・向きの反転（ランプは既定で一方通行）
+function renderOneway(g, e) {
+  const def = INFRA_EDGES[e.kind];
+  return `<div class="st-levels"><div class="upgrade-title"><span>${def.ramp ? '↪️ ランプの向き' : '➡️ 一方通行'}</span></div>
+    <div class="ow-row">
+      <button type="button" class="st-lv${e.oneway ? '' : ' on'}" data-edge-oneway="0" data-edge-id="${esc(e.id)}"${e.oneway ? '' : ' disabled'}><b>↔️ 双方向</b></button>
+      <button type="button" class="st-lv${e.oneway ? ' on' : ''}" data-edge-oneway="1" data-edge-id="${esc(e.id)}"${e.oneway ? ' disabled' : ''}><b>➡️ 一方通行</b></button>
+      ${e.oneway ? `<button type="button" class="st-lv" data-edge-reverse="1" data-edge-id="${esc(e.id)}"><b>🔄 向きを反転</b></button>` : ''}
+    </div>
+    ${e.oneway ? '<p class="muted small">地図の矢印の向きだけ通れます。</p>' : ''}
+    ${def.ramp ? '<p class="muted small">高速本線は上下線をまとめて1本で表しています。本線から別の本線・一般道へ行くランプと、戻るランプを別々に引くと、行き来できるJCT・ICになります。</p>' : ''}</div>`;
+}
+
 // 交差点・JCT・IC の形式の選択ボタン
 function renderJunctionForms(g, n, formatYen) {
   const t = junctionType(g, n);
@@ -52,6 +65,20 @@ function renderJunction(g, n, formatYen, formatPeople, backBtn) {
   const kinds = [...new Set(roads.map((e) => INFRA_EDGES[e.kind].short || INFRA_EDGES[e.kind].name))].join('・');
   const cong = Math.round((n.congestion || 0) * 100);
   const cars = (v) => `${formatPeople(v).replace(/人$/, '')}台`;
+  if (t === 'merge') {
+    const d = junctionDelayBreakdown(g, n);
+    const ramps = roads.filter((e) => INFRA_EDGES[e.kind]?.ramp);
+    const inR = ramps.filter((e) => e.oneway && e.to === n.id).length;
+    const outR = ramps.filter((e) => e.oneway && e.from === n.id).length;
+    const role = inR && !outR ? '合流' : outR && !inR ? '分流' : '分流・合流';
+    return `<h3>${esc(n.name || `ランプの${role}部`)}</h3><dl>
+      <dt>接続</dt><dd>${roads.length}方向（${esc(kinds)}）</dd>
+      <dt>ランプの交通量</dt><dd>${cars(n.rampLoad || 0)}/日（容量 ${cars(n.capacity || 0)}）</dd>
+      <dt>混雑率</dt><dd class="${cong >= 90 ? 'minus' : ''}">${cong}%</dd>
+      ${d.main != null ? `<dt>本線の遅れ</dt><dd>${d.main.toFixed(2)}分/台</dd>` : ''}
+      <dt>ランプの${role}</dt><dd class="${d.side >= 1 ? 'minus' : ''}">${d.side.toFixed(1)}分/台</dd></dl>
+      <p class="muted small">ランプを本線の途中につなぐと分流・合流部になります。${cong >= 90 ? '<span class="minus">合流が混んでいます。ランプを2車線にするか、別の位置にもランプを設けて分散させましょう。</span>' : '合流する交通が多いと、織り込みで本線も遅れます。'}</p>${backBtn}`;
+  }
   if (t !== 'intersection' && t !== 'jct') {
     return `<h3>${esc(n.name || '道路の接続点')}</h3><p class="muted small">道路の折れ点・端点です（3方向以上の道路が集まると交差点・JCTになります）。</p>${backBtn}`;
   }
@@ -71,7 +98,7 @@ function renderJunction(g, n, formatYen, formatPeople, backBtn) {
     ${delayRows(g, n)}
     ${n.upkeep ? `<dt>年間維持費</dt><dd>${formatYen(n.upkeep)}</dd>` : ''}</dl>
     ${renderJunctionForms(g, n, formatYen)}${warn}
-    ${t === 'jct' ? '<p class="muted small">高速・都市高速どうしをつなぐと自動でJCTになります。一般道とは直接つながらないので、ICを置いて一般道をつなぐ（IC から0.8km以内の一般道とは自動でランプ接続）と乗り降りできます。</p>' : ''}${backBtn}`;
+    ${t === 'jct' ? '<p class="muted small">高速・都市高速どうしを直接つなぐと自動でJCTになります。つながずに交差させ、道路ツールの「ランプ」で本線どうしを結べば、自分で設計したJCTを作れます。一般道とはIC（または一般道へ降りるランプ）で乗り降りできます。</p>' : ''}${backBtn}`;
 }
 
 // 区間の縦断図（標高・最急勾配・橋梁/トンネル）
@@ -395,6 +422,7 @@ export function renderInspector({ el, game, selected, formatYen, formatPeople, o
       ${svcE.rows}
       ${admin ? `<dt>通過エリア</dt><dd>${esc(admin.pref)} ${esc(admin.muni)}</dd>` : ''}
       <dt>構造</dt><dd>${esc(gradeDef.name)}</dd>
+      ${e.mode === 'road' ? `<dt>通行</dt><dd>${e.oneway ? '➡️ 一方通行' : '↔️ 双方向'}</dd>` : ''}
       <dt>区間延長</dt><dd>${e.lengthKm.toFixed(2)} km</dd>
       <dt>設定最高速度</dt><dd>${targetSpd} km/h</dd>
       <dt>実効設計速度</dt><dd>${actualSpd} km/h${curveNote}</dd>
@@ -409,6 +437,7 @@ export function renderInspector({ el, game, selected, formatYen, formatPeople, o
       </dl>${svcE.warn}
       ${renderEdgeFinance(e, findLineOfEdge(game.lines, e.id), formatYen)}
       ${renderEdgeProfile(e)}
+      ${e.mode === 'road' ? renderOneway(g, e) : ''}
       <div class="upgrade-box" data-edge-id="${esc(e.id)}">
         <div class="upgrade-title"><span>🔧 路線のアップグレード・構造改良</span></div>
         <div class="upgrade-grid">

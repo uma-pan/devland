@@ -64,12 +64,31 @@ export function edgeKindsCompatible(kindA, kindB) {
   const b = INFRA_EDGES[kindB];
   if (!a || !b) return false;
   if (a.mode === 'road' && b.mode === 'road') {
+    // ランプは高速・一般道のどちらにもつながる
+    if (a.ramp || b.ramp) return true;
     return !!a.directAccess === !!b.directAccess;
   }
   if (a.mode === 'rail' && b.mode === 'rail') {
     return (a.railGroup || 'conventional') === (b.railGroup || 'conventional');
   }
   return false;
+}
+
+// ノード（交差点・分岐）に edgeKind の道路をつなげられるか。
+// ランプの分合流点でも、高速本線と一般道が直接つながる（平面交差）ことはない。一般道は IC にはつなげる
+export function nodeAcceptsKind(graph, node, edgeKind) {
+  const def = INFRA_EDGES[edgeKind];
+  if (!def || !node || node.mode !== def.mode) return false;
+  if (node.kind === 'ic' && def.mode === 'road' && (def.directAccess || def.ramp)) return true;
+  const inc = graph.edgesOf(node.id);
+  if (!inc.length) return true;
+  if (!inc.some((e) => edgeKindsCompatible(e.kind, edgeKind))) return false;
+  if (def.mode === 'road' && !def.ramp) {
+    const isHw = (k) => !INFRA_EDGES[k]?.directAccess && !INFRA_EDGES[k]?.ramp;
+    if (def.directAccess && inc.some((e) => isHw(e.kind))) return false;
+    if (isHw(edgeKind) && inc.some((e) => INFRA_EDGES[e.kind]?.directAccess)) return false;
+  }
+  return true;
 }
 
 export function defaultNodeKindForEdge(edgeKind) {
@@ -227,7 +246,7 @@ export class InfraGraph {
   }
 
   // 内部用：評価済みエッジを直接登録する
-  _insertEdge({ id = null, kind, from, to, path, tracks = null, maxSpeedKmh = null, grade = null, costOverride = null }) {
+  _insertEdge({ id = null, kind, from, to, path, tracks = null, maxSpeedKmh = null, grade = null, costOverride = null, oneway = null }) {
     const ev = evaluateInfraEdge(path, kind, tracks, maxSpeedKmh, grade);
     const eid = id || this._allocEdgeId();
     const xy = path.map(toXY);
@@ -250,6 +269,8 @@ export class InfraGraph {
       tracks: ev.tracks,
       baseCapacity: ev.capacity,
       capacity: ev.capacity,
+      // 一方通行（from → to の向きだけ通れる）。道路のみ
+      oneway: ev.mode === 'road' ? (oneway ?? !!INFRA_EDGES[kind].oneway) : false,
       crossingCount: 0,
       tramShared: false,
       tramSharedFrac: 0,
@@ -295,8 +316,8 @@ export class InfraGraph {
     this.adj.get(edge.from)?.delete(edge.id);
     this.adj.get(edge.to)?.delete(edge.id);
 
-    const e1 = this._insertEdge({ kind: edge.kind, from: edge.from, to: midNode.id, path: pathA, tracks: edge.tracks, maxSpeedKmh: edge.targetSpeedKmh, grade: edge.grade, costOverride: costA });
-    const e2 = this._insertEdge({ kind: edge.kind, from: midNode.id, to: edge.to, path: pathB, tracks: edge.tracks, maxSpeedKmh: edge.targetSpeedKmh, grade: edge.grade, costOverride: costB });
+    const e1 = this._insertEdge({ kind: edge.kind, from: edge.from, to: midNode.id, path: pathA, tracks: edge.tracks, maxSpeedKmh: edge.targetSpeedKmh, grade: edge.grade, costOverride: costA, oneway: edge.oneway });
+    const e2 = this._insertEdge({ kind: edge.kind, from: midNode.id, to: edge.to, path: pathB, tracks: edge.tracks, maxSpeedKmh: edge.targetSpeedKmh, grade: edge.grade, costOverride: costB, oneway: edge.oneway });
     this.recomputeRoadRailInteractions();
 
     return { node: midNode, split: true, removedEdge: edge, newEdges: [e1, e2] };
@@ -315,6 +336,7 @@ export class InfraGraph {
       toSnapKm = snapKm,
       fromNodeId = null,
       toNodeId = null,
+      oneway = null,
     } = {},
   ) {
     if (!INFRA_EDGES[kind]) throw new Error(`Unknown infra edge kind: ${kind}`);
@@ -330,19 +352,15 @@ export class InfraGraph {
 
       if (rKm > 0) {
         // 1. 同一モード（または互換エッジを持つ）近接ノードへスナップ
-        const nearNode = this.findNearestNode(pt, rKm, (n) => {
-          if (n.mode !== mode) return false;
-          // 一般道は IC に直結できる（IC で高速と一般道がつながる）
-          if (n.kind === 'ic' && INFRA_EDGES[kind]?.directAccess) return true;
-          const inc = this.edgesOf(n.id);
-          if (!inc.length) return true;
-          return inc.some((e) => edgeKindsCompatible(e.kind, kind));
-        });
+        // 一般道・ランプは IC に直結できる（IC で高速と一般道がつながる）
+        const nearNode = this.findNearestNode(pt, rKm, (n) => n.mode === mode && nodeAcceptsKind(this, n, kind));
         if (nearNode) return nearNode.node;
 
         // 2. 互換エッジの線上に接触していれば自動分割して分岐ノードを生成
         const nearEdge = this.findNearestEdgePoint(pt, rKm, (e) => edgeKindsCompatible(e.kind, kind));
-        if (nearEdge) {
+        // 端点に当たった場合、その分岐点につなげない組み合わせ（高速本線×一般道）なら新しいノードにする
+        const endNode = nearEdge && (nearEdge.atStart ? this.nodes.get(nearEdge.edge.from) : nearEdge.atEnd ? this.nodes.get(nearEdge.edge.to) : null);
+        if (nearEdge && !(endNode && !nodeAcceptsKind(this, endNode, kind))) {
           const res = this.splitEdgeAt(nearEdge.edge.id, nearEdge.ll, { nodeKind: defaultNodeKindForEdge(kind) });
           if (res.split) {
             splitEvents.push(res);
@@ -370,7 +388,7 @@ export class InfraGraph {
       return null;
     }
 
-    const edge = this._insertEdge({ kind, from: fromNode.id, to: toNode.id, path: cleanPath, tracks, maxSpeedKmh, grade });
+    const edge = this._insertEdge({ kind, from: fromNode.id, to: toNode.id, path: cleanPath, tracks, maxSpeedKmh, grade, oneway });
     this.recomputeRoadRailInteractions();
     return { edge, fromNode, toNode, createdNodes, splitEvents };
   }
@@ -381,7 +399,7 @@ export class InfraGraph {
     if (!nodeDef || !nodeDef.isFacility) throw new Error(`Invalid facility node kind: ${kind}`);
 
     const edgeMatches =
-      kind === 'ic' ? ((e) => INFRA_EDGES[e.kind]?.mode === 'road' && !INFRA_EDGES[e.kind]?.directAccess) :
+      kind === 'ic' ? ((e) => INFRA_EDGES[e.kind]?.mode === 'road' && !INFRA_EDGES[e.kind]?.directAccess && !INFRA_EDGES[e.kind]?.ramp) :
       kind === 'shinkansen_station' ? ((e) => e.kind === 'shinkansen') :
       kind === 'station' ? ((e) => INFRA_EDGES[e.kind]?.mode === 'rail' && INFRA_EDGES[e.kind]?.railGroup !== 'shinkansen') : null;
     if (!edgeMatches) throw new Error(`Facility ${kind} is not placed on an edge`);
@@ -450,6 +468,7 @@ export class InfraGraph {
     if (!evRes.changed) return { changed: false, cost: 0, edge };
 
     const ev = evRes.newEv;
+    if (nextKind !== edge.kind && edge.mode === 'road') edge.oneway = !!INFRA_EDGES[nextKind].oneway;
     edge.kind = nextKind;
     edge.grade = ev.grade;
     edge.tracks = ev.tracks;
@@ -656,6 +675,26 @@ export class InfraGraph {
     return n;
   }
 
+  // 道路の一方通行の切り替え
+  setEdgeOneway(edgeId, oneway) {
+    const e = this.edges.get(edgeId);
+    if (!e || e.mode !== 'road') return null;
+    e.oneway = !!oneway;
+    this._version++;
+    return e;
+  }
+
+  // 道路の向きを反転（一方通行の向きを逆にする）
+  reverseEdge(edgeId) {
+    const e = this.edges.get(edgeId);
+    if (!e) return null;
+    [e.from, e.to] = [e.to, e.from];
+    e.path.reverse();
+    e.xy.reverse();
+    this._version++;
+    return e;
+  }
+
   // 交差点・JCT・IC の形式（信号／ラウンドアバウト／片側高架／トランペット型／タービン型 など）を変更
   setJunctionControl(nodeId, control) {
     const n = this.nodes.get(nodeId);
@@ -740,7 +779,7 @@ export class InfraGraph {
       const def = INFRA_EDGES[e.kind];
       const trackRatio = e.tracks / Math.max(1, def.defaultTracks || 2);
       const dynW = Math.round(def.width * (0.72 + 0.28 * Math.sqrt(trackRatio)) * 100) / 100;
-      const hasDivider = e.mode === 'road' && (e.tracks >= 4 || !def.directAccess);
+      const hasDivider = e.mode === 'road' && !def.ramp && (e.tracks >= 4 || !def.directAccess);
       edgeFeatures.push({
         type: 'Feature',
         properties: {
@@ -752,6 +791,7 @@ export class InfraGraph {
           w: dynW,
           tracks: e.tracks,
           hasDivider,
+          oneway: !!e.oneway,
           tramShared: !!e.tramShared,
           crossingCount: e.crossingCount || 0,
           flow: e.flowPassenger + e.flowFreight,
@@ -823,6 +863,7 @@ export class InfraGraph {
         if (e.grade && def && e.grade !== (def.defaultGrade || 'surface')) {
           out.grd = e.grade;
         }
+        if (def && !!e.oneway !== !!def.oneway) out.ow = e.oneway ? 1 : 0;
         return out;
       }),
     };
@@ -848,6 +889,7 @@ export class InfraGraph {
         maxSpeedKmh: e.spd ?? null,
         grade: e.grd ?? null,
         costOverride: e.cost,
+        oneway: e.ow != null ? !!e.ow : null,
       });
     }
     // 交差点の形式（道路がそろってから容量・維持費を反映）

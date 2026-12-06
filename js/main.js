@@ -477,6 +477,18 @@ $('info').addEventListener('click', (e) => {
     }
     return;
   }
+  const ow = e.target.closest('[data-edge-oneway]');
+  if (ow && game) {
+    const res = tools.setEdgeOneway(ow.dataset.edgeId, ow.dataset.edgeOneway === '1');
+    if (res.ok) refreshInfo({ force: true });
+    return;
+  }
+  const rev = e.target.closest('[data-edge-reverse]');
+  if (rev && game) {
+    const res = tools.reverseEdge(rev.dataset.edgeId);
+    if (res.ok) refreshInfo({ force: true });
+    return;
+  }
   const jc = e.target.closest('[data-junction-control]');
   if (jc && game) {
     const res = tools.setJunctionControl(jc.dataset.nodeId, jc.dataset.junctionControl);
@@ -567,7 +579,7 @@ $('info').addEventListener('submit', (e) => {
 
 // ---------- ツール連携 ----------
 const HINTS = {
-  view: 'セル・建物・駅・路線・港湾・空港をクリックで詳細表示。既存路線をクリックするとアップグレード・高架/地下化、交差点・JCT・ICをクリックすると形式（ラウンドアバウト・片側高架・トランペット型・タービン型など）を変更できます。',
+  view: 'セル・建物・駅・路線・港湾・空港をクリックで詳細表示。既存路線をクリックするとアップグレード・高架/地下化、交差点・JCT・ICをクリックすると形式（ラウンドアバウト・片側高架・トランペット型・タービン型など）を変更できます。道路ツールの「ランプ」で自分だけのJCT・ICも組めます。',
   road: '車線数・最高速度・構造（地上/高架/地下）を設定して敷設。地上鉄道との交差は踏切になり、高架/地下化で解消できます（Q/C・E・R切替）。',
   rail: '路面電車・モノレール〜新幹線まで7種。敷設中は左上に縦断図（勾配・橋梁・トンネル）と踏切・工事費内訳を表示。Bで「駅も置く」、Pで計画モード（下書きしてあとで着工）、Eで地上/高架/地下、Rで現実路線＆駅表示。',
   facility: '在来線・地下鉄・LRT・モノレールに鉄道駅、新幹線に新幹線駅、高速/バイパスにICを配置（重なり以外の間隔制限なし・Rで現実駅表示）。',

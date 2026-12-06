@@ -19,6 +19,7 @@ export const GRADE_LIMIT_PERMIL = {
   avenue: 60,
   highway: 50,
   highway_wide: 50,
+  ramp: 60,
 };
 
 // 平滑化の窓幅（km）：高速な種別ほどゆるやかな縦断線形になる

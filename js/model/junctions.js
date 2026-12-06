@@ -10,6 +10,7 @@ import { toXY, toLL } from '../geo.js';
 const T_INT = 'intersection';
 const T_JCT = 'jct';
 const T_IC = 'ic';
+const T_MERGE = 'merge';
 
 // pick(v, type)：値が {intersection, jct, ic} 形式なら種別ごとの値、そうでなければそのまま
 const pick = (v, t) => (v && typeof v === 'object' && !Array.isArray(v) ? (v[t] ?? 0) : v);
@@ -76,6 +77,12 @@ export const JUNCTION_FORMS = {
     ramp: [0.15, 1.4], through: [0, 0], capMult: 0.4, cost: 0, upkeep: -2.0e7,
     desc: 'ETC専用の簡易IC。料金所がなく維持費も安いが、ランプが狭く容量は小さい。交通量の少ないICに。',
   },
+  // ランプの分流・合流部（自動。選択はできない）
+  merge: {
+    id: 'merge', name: '分流・合流部', icon: '↪️', types: [T_MERGE], legs: 0, fullGrade: true, fixed: true,
+    ramp: [0.1, 0.5], through: [0.02, 0.2], capMult: 0.7, cost: 0, upkeep: 0,
+    desc: '本線とランプの分かれ目・合流点。合流する交通が多いと本線にも遅れが出ます（織り込み）。',
+  },
 };
 // 旧セーブの「立体交差」はクローバー型として扱う
 const ALIASES = { interchange: 'cloverleaf' };
@@ -93,7 +100,7 @@ function roadEdges(graph, nodeId) {
   return graph.edgesOf(nodeId).filter((e) => INFRA_EDGES[e.kind]?.mode === 'road');
 }
 
-// ノードの道路上の役割：'intersection'（一般道が3方向以上）/ 'jct'（高速・バイパス同士の分岐）/ 'ic' / 'none'
+// ノードの道路上の役割：'intersection'（一般道が3方向以上）/ 'jct'（高速・バイパス同士の分岐）/ 'merge'（ランプの分合流）/ 'ic' / 'none'
 export function junctionType(graph, node) {
   if (!node) return 'none';
   if (node.kind === 'ic') return T_IC;
@@ -101,7 +108,10 @@ export function junctionType(graph, node) {
   const es = roadEdges(graph, node.id);
   if (es.length < 3) return 'none';
   const direct = es.some((e) => INFRA_EDGES[e.kind]?.directAccess);
-  return direct ? T_INT : T_JCT;
+  if (direct) return T_INT;
+  // ランプが本線から分かれる・合流する点（プレイヤーが組んだ JCT・IC の部品）
+  if (es.some((e) => INFRA_EDGES[e.kind]?.ramp)) return T_MERGE;
+  return T_JCT;
 }
 
 // 交差点に集まる道路の方向（単位ベクトル）
@@ -154,7 +164,7 @@ export function junctionGeometry(graph, node) {
   if (arms.length >= 2) {
     const all = arms.map((_, i) => i);
     // IC は高速・バイパス側を主道路にする
-    const p = bestPair(arms, all, node.kind === 'ic' ? (a) => !a.direct : null);
+    const p = bestPair(arms, all, node.kind === 'ic' ? (a) => !a.direct && !INFRA_EDGES[a.edge.kind]?.ramp : (a) => !INFRA_EDGES[a.edge.kind]?.ramp);
     if (p) {
       main = [p.i, p.j];
       const rest = all.filter((i) => i !== p.i && i !== p.j);
@@ -179,6 +189,7 @@ function legsOk(form, legs) {
 // その地点で選べる形式
 export function formsFor(graph, node) {
   const t = junctionType(graph, node);
+  if (t === T_MERGE) return ['merge'];
   if (t !== T_INT && t !== T_JCT && t !== T_IC) return [];
   const legs = t === T_IC ? 0 : junctionGeometry(graph, node).legs;
   return JUNCTION_FORM_IDS.filter((id) => {
@@ -190,6 +201,7 @@ export function formsFor(graph, node) {
 export function defaultForm(graph, node) {
   const t = junctionType(graph, node);
   if (t === T_IC) return 'trumpet';
+  if (t === T_MERGE) return 'merge';
   if (t === T_JCT) return junctionGeometry(graph, node).legs >= 4 ? 'cloverleaf' : 'trumpet';
   return 'signal';
 }
@@ -212,7 +224,7 @@ export function controlOf(node, graph = null) {
 // 道路ごとの「ランプ・平面部を通る割合」：平面交差は全車、立体なら主道路を抜ける車の一部（右左折）だけ
 function rampShare(form, role) {
   if (form.atGrade) return 1;
-  if (role === 'main') return 0.25;
+  if (role === 'main') return form.id === 'merge' ? 0.1 : 0.25;
   if (role === 'second') return form.fullGrade ? 0.25 : 1;
   return 1;
 }

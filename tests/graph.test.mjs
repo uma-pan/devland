@@ -167,9 +167,11 @@ test('arcThenStraight forms wide sweeping curves without sharp kinks when drawin
 });
 
 test('4 customizable road classes scale capacity, cost, divider, and serialize custom lanes/speeds', async () => {
-  const { ROAD_EDGE_KINDS } = await import('../js/config/constants.js');
+  const { ROAD_EDGE_KINDS: ALL_ROADS, INFRA_EDGES: DEFS } = await import('../js/config/constants.js');
   const { edgeKindsCompatible } = await import('../js/model/graph.js');
   seedFlatLand(...ORIGIN, 20);
+  // ランプ（連絡路）を除く4つの道路クラス
+  const ROAD_EDGE_KINDS = ALL_ROADS.filter((k) => !DEFS[k].ramp);
   assert.equal(ROAD_EDGE_KINDS.length, 4);
 
   const straight = [ORIGIN, offsetLL(ORIGIN, 2.5, 0), offsetLL(ORIGIN, 5, 0)];

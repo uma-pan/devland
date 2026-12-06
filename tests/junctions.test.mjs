@@ -139,3 +139,54 @@ test('IC forms: smart IC is cheap to run but small', () => {
   assert.equal(formOf(g2, g2.getNode(ic.id)), 'smart');
   assert.ok(junctionFeatures(g2).shapes.features.length > 0);
 });
+
+test('custom JCT from one-way ramps between two crossing highways', async () => {
+  const { buildAdjacency, runDijkstra } = await import('../js/sim/network.js');
+  const g = new InfraGraph();
+  // 高速Aは東西、高速Bは南北。交差点ではつながない（立体交差）
+  const A = g.addEdgePath([off(-5, 0), off(5, 0)], 'highway');
+  const B = g.addEdgePath([off(0, -5), off(0, 5)], 'highway');
+  const reach = (from, to) => Number.isFinite(runDijkstra(buildAdjacency(g, 'road'), from, 999).dist.get(to) ?? Infinity);
+  assert.equal(reach(A.fromNode.id, B.toNode.id), false, 'crossing highways are not connected');
+  // 高速Aの途中（東 1km）から高速Bの途中（北 1km）へランプ（一方通行）
+  const r = g.addEdgePath([off(1, 0), off(0.6, 0.6), off(0, 1)], 'ramp');
+  assert.ok(r.edge.oneway);
+  assert.equal(r.splitEvents.length, 2, 'the ramp branches off both highways mid-way');
+  assert.equal(junctionType(g, r.fromNode), 'merge');
+  assert.deepEqual(formsFor(g, r.fromNode), ['merge']);
+  assert.ok(reach(A.fromNode.id, B.toNode.id), 'A → B through the ramp');
+  assert.equal(reach(B.toNode.id, A.fromNode.id), false, 'one-way: B → A is not possible yet');
+  // 戻りのランプ（B → A）を引くと行き来できる
+  g.addEdgePath([off(0, -1), off(-0.6, -0.6), off(-1, 0)], 'ramp');
+  assert.ok(reach(B.toNode.id, A.fromNode.id));
+  // 向きを反転すると通れる向きが逆になる
+  g.reverseEdge(r.edge.id);
+  const ge = g.getEdge(r.edge.id);
+  assert.equal(ge.from, r.toNode.id);
+  // 一方通行・向きは保存される
+  const g2 = new InfraGraph();
+  g2.deserialize(g.serialize());
+  assert.equal(g2.getEdge(r.edge.id).oneway, true);
+  assert.equal(g2.getEdge(r.edge.id).from, r.toNode.id);
+  g2.setEdgeOneway(r.edge.id, false);
+  const g3 = new InfraGraph();
+  g3.deserialize(g2.serialize());
+  assert.equal(g3.getEdge(r.edge.id).oneway, false);
+});
+
+test('ramps connect a highway to a general road, but general roads never join the highway directly', () => {
+  const g = new InfraGraph();
+  g.addEdgePath([off(-5, 0), off(5, 0)], 'highway');
+  const town = g.addEdgePath([off(-3, -3), off(3, -3)], 'arterial');
+  // 高速から一般道へ降りるランプ
+  const r = g.addEdgePath([off(2, 0), off(2, -3)], 'ramp');
+  assert.equal(junctionType(g, r.fromNode), 'merge');
+  assert.equal(junctionType(g, r.toNode), 'intersection', 'ramp terminal on the general road');
+  // 一般道を分合流部に引いても高速にはつながらない（新しいノードになる）
+  const bad = g.addEdgePath([off(2, 2), off(2, 0)], 'arterial', { toSnapKm: 0.1 });
+  assert.notEqual(bad.toNode.id, r.fromNode.id);
+  // 高速を一般道の交差点（ランプの端）につなぐこともできない
+  const bad2 = g.addEdgePath([off(2, -6), off(2, -3)], 'highway', { toSnapKm: 0.1 });
+  assert.notEqual(bad2.toNode.id, r.toNode.id);
+  assert.ok(town.edge);
+});

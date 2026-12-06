@@ -145,6 +145,29 @@ export const INFRA_EDGES = {
     tag: '2〜8車線・70〜120km/h・IC',
     desc: '都市間を結ぶ高速自動車国道。暫定2車線70km/hから8車線120km/h大動脈まで自在に設定可能。',
   },
+  ramp: {
+    name: '高速ランプ',
+    short: 'ランプ',
+    mode: 'road',
+    maxSpeedKmh: 50,
+    speedOptions: [40, 50, 60, 80],
+    defaultTracks: 1,
+    trackOptions: [1, 2],
+    rCapKm: 0.5, // 本線からなめらかに分かれる（ループは数回クリックで描ける）
+    capacityPerTrack: 20000, // 1車線 2万 / 2車線 4万/日
+    perKm: 4.0e8,
+    upkeepRate: 0.023,
+    color: '#fb923c',
+    width: 2.4,
+    directAccess: false,
+    ramp: true, // 高速・一般道のどちらにもつなげる
+    oneway: true, // 既定で一方通行（描いた向き）
+    curveFactor: 1.0,
+    icon: '↪️',
+    accent: '#f97316',
+    tag: '1〜2車線・一方通行・40〜80km/h',
+    desc: '高速道路どうし・高速と一般道を結ぶ連絡路。描いた向きの一方通行で、本線の途中から分岐・合流できます。ランプを組み合わせて自分だけのJCT・ICを作れます。',
+  },
   // 旧セーブ互換用エイリアス（UIからは arterial / highway の車線設定へ統合）
   avenue: {
     name: '大通り（6車線）',
@@ -369,7 +392,7 @@ export const INFRA_GRADES = {
 };
 export const INFRA_GRADE_KEYS = ['surface', 'elevated', 'underground'];
 
-export const ROAD_EDGE_KINDS = ['local_road', 'arterial', 'bypass', 'highway'];
+export const ROAD_EDGE_KINDS = ['local_road', 'arterial', 'bypass', 'highway', 'ramp'];
 export const RAIL_EDGE_KINDS = ['tram', 'monorail', 'local_rail', 'rail', 'commuter_rail', 'subway', 'shinkansen'];
 
 // 現代インフラのノード種別定義
