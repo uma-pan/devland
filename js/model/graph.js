@@ -1,7 +1,7 @@
 // マルチモーダルインフラグラフ（骨格層）：Node / Edge 管理、スナップ、自動分割結合、乗換リンク、GeoJSON・永続化
 import { toXY, toLL, distKm, pathLengthKm } from '../geo.js';
 import { INFRA_EDGES, INFRA_NODES, TRANSFER_RULES } from '../config/constants.js';
-import { evaluateInfraEdge } from './cost.js';
+import { evaluateInfraEdge, evaluateUpgradeCost } from './cost.js';
 
 function segProject(p, a, b) {
   const dx = b[0] - a[0];
@@ -10,6 +10,32 @@ function segProject(p, a, b) {
   const t = l2 > 0 ? Math.max(0, Math.min(1, ((p[0] - a[0]) * dx + (p[1] - a[1]) * dy) / l2)) : 0;
   const proj = [a[0] + dx * t, a[1] + dy * t];
   return { proj, t, dist: Math.hypot(p[0] - proj[0], p[1] - proj[1]) };
+}
+
+function segIntersect2D(a, b, c, d) {
+  const rX = b[0] - a[0], rY = b[1] - a[1];
+  const sX = d[0] - c[0], sY = d[1] - c[1];
+  const denom = rX * sY - rY * sX;
+  if (Math.abs(denom) < 1e-10) return null;
+  const qpX = c[0] - a[0], qpY = c[1] - a[1];
+  const t = (qpX * sY - qpY * sX) / denom;
+  const u = (qpX * rY - qpY * rX) / denom;
+  if (t > 0.005 && t < 0.995 && u > 0.005 && u < 0.995) {
+    return [a[0] + t * rX, a[1] + t * rY];
+  }
+  return null;
+}
+
+function polylineBBox(xy) {
+  let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
+  for (let i = 0; i < xy.length; i++) {
+    const p = xy[i];
+    if (p[0] < x0) x0 = p[0];
+    if (p[0] > x1) x1 = p[0];
+    if (p[1] < y0) y0 = p[1];
+    if (p[1] > y1) y1 = p[1];
+  }
+  return [x0, y0, x1, y1];
 }
 
 // 折れ線を指定区間 (segIdx, t) で2本に正確に分割する
@@ -30,7 +56,7 @@ function splitPolyline(path, xy, segIdx, t, midLL) {
 
 // 異なるエッジ種別同士が分岐・直通結合できるか
 // 一般幹線同士(directAccess=true)は直接交差点接続、高規格・高速同士(directAccess=false)はJCT接続
-// 在来系鉄道同士(railGroup='conventional')は相互直通可能、新幹線は別軌間のため駅乗換リンクで接続
+// 在来系鉄道同士(railGroup='conventional')は相互直通可能、モノレール・新幹線は別系統（駅乗換リンクで接続）
 export function edgeKindsCompatible(kindA, kindB) {
   if (kindA === kindB) return true;
   const a = INFRA_EDGES[kindA];
@@ -62,6 +88,8 @@ export class InfraGraph {
     this._version = 0;
     this._transferCache = null;
     this._transferCacheVer = -1;
+    this._crossings = [];
+    this._interactionVer = -1;
   }
 
   clear() {
@@ -196,24 +224,32 @@ export class InfraGraph {
   }
 
   // 内部用：評価済みエッジを直接登録する
-  _insertEdge({ id = null, kind, from, to, path, tracks = null, maxSpeedKmh = null, costOverride = null }) {
-    const ev = evaluateInfraEdge(path, kind, tracks, maxSpeedKmh);
+  _insertEdge({ id = null, kind, from, to, path, tracks = null, maxSpeedKmh = null, grade = null, costOverride = null }) {
+    const ev = evaluateInfraEdge(path, kind, tracks, maxSpeedKmh, grade);
     const eid = id || this._allocEdgeId();
+    const xy = path.map(toXY);
     const edge = {
       id: eid,
       kind,
       mode: ev.mode,
+      grade: ev.grade,
       from,
       to,
       path: path.map((pt) => [pt[0], pt[1]]),
-      xy: path.map(toXY),
+      xy,
+      bboxXY: polylineBBox(xy),
       lengthKm: ev.lengthKm,
       targetSpeedKmh: ev.targetSpeedKmh,
       designSpeedKmh: ev.designSpeedKmh,
       curvePenaltyKmh: ev.curvePenaltyKmh,
+      baseFreeFlowTimeMin: ev.freeFlowTimeMin,
       freeFlowTimeMin: ev.freeFlowTimeMin,
       tracks: ev.tracks,
+      baseCapacity: ev.capacity,
       capacity: ev.capacity,
+      crossingCount: 0,
+      tramShared: false,
+      tramSharedFrac: 0,
       cost: costOverride != null ? costOverride : ev.cost,
       upkeep: costOverride != null ? Math.round(costOverride * INFRA_EDGES[kind].upkeepRate) : ev.upkeep,
       // 計算派生値（保存不要）
@@ -256,8 +292,9 @@ export class InfraGraph {
     this.adj.get(edge.from)?.delete(edge.id);
     this.adj.get(edge.to)?.delete(edge.id);
 
-    const e1 = this._insertEdge({ kind: edge.kind, from: edge.from, to: midNode.id, path: pathA, tracks: edge.tracks, maxSpeedKmh: edge.targetSpeedKmh, costOverride: costA });
-    const e2 = this._insertEdge({ kind: edge.kind, from: midNode.id, to: edge.to, path: pathB, tracks: edge.tracks, maxSpeedKmh: edge.targetSpeedKmh, costOverride: costB });
+    const e1 = this._insertEdge({ kind: edge.kind, from: edge.from, to: midNode.id, path: pathA, tracks: edge.tracks, maxSpeedKmh: edge.targetSpeedKmh, grade: edge.grade, costOverride: costA });
+    const e2 = this._insertEdge({ kind: edge.kind, from: midNode.id, to: edge.to, path: pathB, tracks: edge.tracks, maxSpeedKmh: edge.targetSpeedKmh, grade: edge.grade, costOverride: costB });
+    this.recomputeRoadRailInteractions();
 
     return { node: midNode, split: true, removedEdge: edge, newEdges: [e1, e2] };
   }
@@ -269,6 +306,7 @@ export class InfraGraph {
     {
       tracks = null,
       maxSpeedKmh = null,
+      grade = null,
       snapKm = 0.08,
       fromSnapKm = snapKm,
       toSnapKm = snapKm,
@@ -327,7 +365,8 @@ export class InfraGraph {
       return null;
     }
 
-    const edge = this._insertEdge({ kind, from: fromNode.id, to: toNode.id, path: cleanPath, tracks, maxSpeedKmh });
+    const edge = this._insertEdge({ kind, from: fromNode.id, to: toNode.id, path: cleanPath, tracks, maxSpeedKmh, grade });
+    this.recomputeRoadRailInteractions();
     return { edge, fromNode, toNode, createdNodes, splitEvents };
   }
 
@@ -342,8 +381,9 @@ export class InfraGraph {
       kind === 'station' ? ((e) => INFRA_EDGES[e.kind]?.mode === 'rail' && INFRA_EDGES[e.kind]?.railGroup !== 'shinkansen') : null;
     if (!edgeMatches) throw new Error(`Facility ${kind} is not placed on an edge`);
 
-    // 近くに既存の同種施設がないかチェック
-    const dup = this.findNearestNode(ll, 0.4, (n) => n.kind === kind);
+    // 物理的に丸被りする距離（駅/IC: 45m, 新幹線駅: 80m）だけ除外し、路面電車・都市鉄道の短い駅間を許容
+    const minSepKm = kind === 'shinkansen_station' ? 0.08 : 0.045;
+    const dup = this.findNearestNode(ll, minSepKm, (n) => n.kind === kind);
     if (dup) return { ok: false, reason: 'duplicate', existing: dup.node };
 
     const hit = this.findNearestEdgePoint(ll, snapKm, edgeMatches);
@@ -386,7 +426,189 @@ export class InfraGraph {
       }
     }
     this._version++;
+    this.recomputeRoadRailInteractions();
     return edge;
+  }
+
+  // 既存エッジのアップグレード／改良（種別・車線/線数・最高速度・地上/高架/地下）
+  upgradeEdge(edgeId, { kind = null, tracks = null, maxSpeedKmh = null, grade = null } = {}) {
+    const edge = this.edges.get(edgeId);
+    if (!edge) return null;
+    const nextKind = kind && INFRA_EDGES[kind] ? kind : edge.kind;
+    if (INFRA_EDGES[nextKind].mode !== edge.mode) return null;
+    const evRes = evaluateUpgradeCost(edge, {
+      kind: nextKind,
+      tracks: tracks != null ? Number(tracks) : edge.tracks,
+      maxSpeedKmh: maxSpeedKmh != null ? Number(maxSpeedKmh) : edge.targetSpeedKmh,
+      grade: grade || edge.grade,
+    });
+    if (!evRes.changed) return { changed: false, cost: 0, edge };
+
+    const ev = evRes.newEv;
+    edge.kind = nextKind;
+    edge.grade = ev.grade;
+    edge.tracks = ev.tracks;
+    edge.targetSpeedKmh = ev.targetSpeedKmh;
+    edge.designSpeedKmh = ev.designSpeedKmh;
+    edge.curvePenaltyKmh = ev.curvePenaltyKmh;
+    edge.baseFreeFlowTimeMin = ev.freeFlowTimeMin;
+    edge.freeFlowTimeMin = ev.freeFlowTimeMin;
+    edge.baseCapacity = ev.capacity;
+    edge.capacity = ev.capacity;
+    edge.cost = ev.cost;
+    edge.upkeep = ev.upkeep;
+    edge.effectiveTimeMin = ev.freeFlowTimeMin;
+    this._version++;
+    this.recomputeRoadRailInteractions();
+    return { changed: true, cost: evRes.cost, edge };
+  }
+
+  // 同一種別・同一構造で連続する区間（分岐のない一本道）のエッジID一覧を取得（一括アップグレード用）
+  getConnectedChainEdges(edgeId) {
+    const start = this.edges.get(edgeId);
+    if (!start) return [];
+    const visited = new Set([start.id]);
+    const queue = [start];
+    while (queue.length) {
+      const cur = queue.pop();
+      for (const nid of [cur.from, cur.to]) {
+        const inc = this.edgesOf(nid);
+        if (inc.length !== 2) continue;
+        for (const nb of inc) {
+          if (visited.has(nb.id)) continue;
+          if (nb.kind === start.kind && nb.grade === start.grade && nb.tracks === start.tracks) {
+            visited.add(nb.id);
+            queue.push(nb);
+          }
+        }
+      }
+    }
+    return [...visited];
+  }
+
+  // 地上鉄道×地上道路の踏切検出と、路面電車（併用軌道）並走による道路容量低下を一括再計算
+  // ※ 鉄道同士の交差干渉は行わず、高架・地下およびモノレールは踏切も道路容量低下も発生しない
+  recomputeRoadRailInteractions() {
+    if (this._interactionVer === this._version) return this._crossings;
+
+    const surfaceRoads = [];
+    const surfaceRails = [];
+    const surfaceTrams = [];
+
+    for (const e of this.edges.values()) {
+      e.crossingCount = 0;
+      e.tramShared = false;
+      e.tramSharedFrac = 0;
+      e.capacity = e.baseCapacity ?? e.capacity;
+      e.freeFlowTimeMin = e.baseFreeFlowTimeMin ?? e.freeFlowTimeMin;
+      if (!e.bboxXY) e.bboxXY = polylineBBox(e.xy);
+
+      if (e.mode === 'road' && e.grade === 'surface') {
+        surfaceRoads.push(e);
+      } else if (e.mode === 'rail' && e.grade === 'surface') {
+        if (e.kind === 'tram') surfaceTrams.push(e);
+        else if (e.kind !== 'monorail') surfaceRails.push(e);
+      }
+    }
+
+    const crossings = [];
+    const addCrossing = (pt, roadEdge, railEdge) => {
+      for (let i = 0; i < crossings.length; i++) {
+        const c = crossings[i];
+        if (Math.hypot(c.xy[0] - pt[0], c.xy[1] - pt[1]) < 0.03) return;
+      }
+      crossings.push({ xy: pt, ll: toLL(pt), roadEdgeId: roadEdge.id, railEdgeId: railEdge.id });
+      roadEdge.crossingCount++;
+      railEdge.crossingCount++;
+    };
+
+    // 1. 地上鉄道（一般在来線・ローカル線・複々線等）× 地上道路 → 踏切
+    for (let i = 0; i < surfaceRoads.length; i++) {
+      const r = surfaceRoads[i];
+      const rb = r.bboxXY;
+      for (let j = 0; j < surfaceRails.length; j++) {
+        const t = surfaceRails[j];
+        const tb = t.bboxXY;
+        if (rb[2] < tb[0] || rb[0] > tb[2] || rb[3] < tb[1] || rb[1] > tb[3]) continue;
+        for (let a = 0; a < r.xy.length - 1; a++) {
+          for (let b = 0; b < t.xy.length - 1; b++) {
+            const hit = segIntersect2D(r.xy[a], r.xy[a + 1], t.xy[b], t.xy[b + 1]);
+            if (hit) addCrossing(hit, r, t);
+          }
+        }
+      }
+    }
+
+    // 2. 地上路面電車（併用軌道）と重なる地上道路 → 車の輸送能力を低下（モノレールは対象外）
+    const TRAM_OVERLAP_KM = 0.035;
+    if (surfaceTrams.length > 0) {
+      for (let i = 0; i < surfaceRoads.length; i++) {
+        const r = surfaceRoads[i];
+        const rb = r.bboxXY;
+        const candTrams = [];
+        for (let j = 0; j < surfaceTrams.length; j++) {
+          const tr = surfaceTrams[j];
+          const tb = tr.bboxXY;
+          if (rb[2] + TRAM_OVERLAP_KM < tb[0] || rb[0] - TRAM_OVERLAP_KM > tb[2] ||
+              rb[3] + TRAM_OVERLAP_KM < tb[1] || rb[1] - TRAM_OVERLAP_KM > tb[3]) continue;
+          candTrams.push(tr);
+        }
+        if (!candTrams.length) continue;
+
+        // 道路延長に沿って等間隔サンプリングし、路面電車が並走している割合を測定
+        const steps = Math.max(4, Math.min(28, Math.ceil(r.lengthKm / 0.06)));
+        let totalSamples = 0;
+        let sharedSamples = 0;
+        for (let s = 0; s < r.xy.length - 1; s++) {
+          const p0 = r.xy[s], p1 = r.xy[s + 1];
+          const segLen = Math.hypot(p1[0] - p0[0], p1[1] - p0[1]);
+          const sub = Math.max(1, Math.round((segLen / Math.max(0.01, r.lengthKm)) * steps));
+          for (let k = 0; k < sub; k++) {
+            const u = (k + 0.5) / sub;
+            const pt = [p0[0] + (p1[0] - p0[0]) * u, p0[1] + (p1[1] - p0[1]) * u];
+            totalSamples++;
+            let near = false;
+            for (let ti = 0; ti < candTrams.length && !near; ti++) {
+              const txy = candTrams[ti].xy;
+              for (let m = 0; m < txy.length - 1; m++) {
+                if (segProject(pt, txy[m], txy[m + 1]).dist <= TRAM_OVERLAP_KM) {
+                  near = true;
+                  break;
+                }
+              }
+            }
+            if (near) sharedSamples++;
+          }
+        }
+        const frac = totalSamples > 0 ? sharedSamples / totalSamples : 0;
+        if (frac >= 0.15) {
+          r.tramShared = true;
+          r.tramSharedFrac = frac;
+        }
+      }
+    }
+
+    // 3. 踏切・併用軌道の影響を輸送容量および自由流所要時間へ反映
+    for (const e of this.edges.values()) {
+      const baseCap = e.baseCapacity ?? e.capacity;
+      const baseT0 = e.baseFreeFlowTimeMin ?? e.freeFlowTimeMin;
+      if (e.mode === 'road') {
+        const tramMult = e.tramShared ? Math.max(0.68, 1 - 0.28 * e.tramSharedFrac) : 1.0;
+        const crossMult = e.crossingCount > 0 ? Math.max(0.65, 1 - 0.06 * e.crossingCount) : 1.0;
+        e.capacity = Math.round(baseCap * tramMult * crossMult);
+        e.freeFlowTimeMin = baseT0 + e.crossingCount * 0.35;
+      } else if (e.mode === 'rail' && e.crossingCount > 0) {
+        e.freeFlowTimeMin = baseT0 + e.crossingCount * 0.08;
+      }
+    }
+
+    this._crossings = crossings;
+    this._interactionVer = this._version;
+    return crossings;
+  }
+
+  getCrossings() {
+    return this.recomputeRoadRailInteractions();
   }
 
   // 異モード・新幹線↔在来線間の自動乗換リンク（Virtual Transfer Edge）を動的生成する（トポロジー不変の間はキャッシュ）
@@ -435,6 +657,7 @@ export class InfraGraph {
 
   // MapLibre 描画用 GeoJSON
   toGeoJSON() {
+    const crossings = this.recomputeRoadRailInteractions();
     const edgeFeatures = [];
     for (const e of this.edges.values()) {
       const def = INFRA_EDGES[e.kind];
@@ -447,10 +670,13 @@ export class InfraGraph {
           id: e.id,
           kind: e.kind,
           mode: e.mode,
+          grade: e.grade || def.defaultGrade || 'surface',
           color: def.color,
           w: dynW,
           tracks: e.tracks,
           hasDivider,
+          tramShared: !!e.tramShared,
+          crossingCount: e.crossingCount || 0,
           flow: e.flowPassenger + e.flowFreight,
           congestion: e.congestion,
         },
@@ -475,9 +701,16 @@ export class InfraGraph {
       });
     }
 
+    const crossingFeatures = crossings.map((c, idx) => ({
+      type: 'Feature',
+      properties: { id: `x-${idx}`, roadEdgeId: c.roadEdgeId, railEdgeId: c.railEdgeId },
+      geometry: { type: 'Point', coordinates: c.ll },
+    }));
+
     return {
       edges: { type: 'FeatureCollection', features: edgeFeatures },
       nodes: { type: 'FeatureCollection', features: nodeFeatures },
+      crossings: { type: 'FeatureCollection', features: crossingFeatures },
     };
   }
 
@@ -509,6 +742,9 @@ export class InfraGraph {
         if (e.targetSpeedKmh && def && e.targetSpeedKmh !== def.maxSpeedKmh) {
           out.spd = e.targetSpeedKmh;
         }
+        if (e.grade && def && e.grade !== (def.defaultGrade || 'surface')) {
+          out.grd = e.grade;
+        }
         return out;
       }),
     };
@@ -532,8 +768,10 @@ export class InfraGraph {
         path: e.path,
         tracks: e.tracks,
         maxSpeedKmh: e.spd ?? null,
+        grade: e.grd ?? null,
         costOverride: e.cost,
       });
     }
+    this.recomputeRoadRailInteractions();
   }
 }

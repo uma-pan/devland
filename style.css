@@ -284,6 +284,7 @@ ol.rank li:hover span { color: #2b2fb3; text-decoration: underline; }
   padding: 4px 10px; border-radius: 8px; font-size: 11.5px; font-weight: 700;
   white-space: nowrap; transition: background .12s, color .12s, border-color .12s;
 }
+.trace-toggle-btn[hidden] { display: none; }
 .trace-toggle-btn:hover { border-color: #7dd3fc; color: #0369a1; }
 .trace-toggle-btn.on {
   background: #e0f2fe; border-color: #38bdf8; color: #0369a1;
@@ -305,7 +306,7 @@ ol.rank li:hover span { color: #2b2fb3; text-decoration: underline; }
 .bdock-close:hover { background: var(--ink); color: #fff; border-color: var(--ink); }
 
 .dd-spec-bar {
-  display: flex; align-items: center; gap: 14px; flex-wrap: wrap;
+  display: flex; align-items: center; gap: 12px; flex-wrap: wrap;
   padding: 5px 10px; border-radius: 9px; background: var(--bg); border: 1px solid var(--line);
 }
 .dd-spec-bar[hidden] { display: none; }
@@ -329,7 +330,7 @@ ol.rank li:hover span { color: #2b2fb3; text-decoration: underline; }
   overflow: hidden; transition: transform .12s, box-shadow .12s, border-color .12s;
 }
 .bdock-card.zone-card { flex: 1 0 108px; max-width: 136px; padding: 9px 9px 8px; }
-.bdock-card.road-card { flex: 1 0 144px; max-width: 186px; }
+.bdock-card.road-card { flex: 1 0 130px; max-width: 186px; }
 .bdock-card::before {
   content: ''; position: absolute; inset: 0 0 auto 0; height: 4px;
   background: var(--card-accent, #3b82f6);
@@ -447,6 +448,54 @@ body.dock-drawer-compact #loading { bottom: 132px; }
   border-radius: 6px; padding: 5px 7px; font-size: 11.5px;
 }
 .rename-cancel:hover { background: #fee2e2; color: #b91c1c; border-color: #fecaca; }
+
+/* インスペクタ内 既存路線アップグレード・改良パネル */
+.upgrade-box {
+  margin: 10px 0 6px; padding: 9px 10px; border-radius: 9px;
+  background: var(--bg); border: 1px solid var(--line);
+}
+.upgrade-title {
+  font-size: 11.5px; font-weight: 700; color: var(--ink); margin-bottom: 6px;
+  display: flex; align-items: center; justify-content: space-between;
+}
+.upgrade-grid {
+  display: grid; grid-template-columns: 58px 1fr; gap: 5px 6px; align-items: center;
+}
+.upgrade-grid label {
+  font-size: 11px; color: var(--sub); font-weight: 600;
+}
+.upgrade-grid select {
+  width: 100%; border: 1px solid var(--line); border-radius: 6px;
+  background: #fff; color: var(--ink); font-size: 11.5px; padding: 4px 6px;
+}
+.upgrade-cost {
+  margin: 7px 0 6px; font-size: 11px; color: var(--sub); font-variant-numeric: tabular-nums;
+}
+.upgrade-cost b { color: var(--ink); }
+.upgrade-actions {
+  display: flex; flex-direction: column; gap: 5px;
+}
+.upgrade-btn {
+  width: 100%; border: 0; border-radius: 7px; padding: 6px 8px;
+  font-size: 11.5px; font-weight: 700; background: var(--ink); color: #fff;
+  transition: background .12s, opacity .12s;
+}
+.upgrade-btn:hover:not(:disabled) { background: #373247; }
+.upgrade-btn.secondary {
+  background: #fff; color: var(--ink); border: 1px solid var(--line);
+}
+.upgrade-btn.secondary:hover:not(:disabled) { background: #f3f1fb; border-color: #c8c2d8; }
+.upgrade-btn:disabled { opacity: .45; cursor: not-allowed; }
+
+/* 現実駅位置ガイドの軽量 DOM ラベル */
+.ref-st-lbl {
+  pointer-events: none; white-space: nowrap;
+  font: 600 10px/1.15 -apple-system, BlinkMacSystemFont, "Hiragino Sans", sans-serif;
+  color: #3730a3; background: rgba(238, 242, 255, .86);
+  border: 1px solid rgba(99, 102, 241, .45);
+  border-radius: 999px; padding: 1px 6px;
+  box-shadow: 0 1px 3px rgba(30, 27, 75, .14);
+}
 
 /* 都道府県・市区町村別 統計テーブル */
 .admin-table-wrap { max-height: 220px; overflow: auto; }

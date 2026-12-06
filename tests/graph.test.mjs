@@ -89,10 +89,14 @@ test('placeFacilityOnEdge creates stations on rail and ICs on highway, and keeps
   assert.equal(stRes.node.name, '札幌駅');
   assert.equal(g.edges.size, 2); // rail was split into 2 edges at station
 
-  // Reject duplicate station too close
-  const dup = g.placeFacilityOnEdge(offsetLL(ORIGIN, 4.1, 0.4), 'station', { snapKm: 0.8, name: '重複駅' });
+  // Allow close station spacing (e.g. 150m for trams/urban rail)
+  const closeSt = g.placeFacilityOnEdge(offsetLL(ORIGIN, 4.15, 0.4), 'station', { snapKm: 0.8, name: '近接電停' });
+  assert.equal(closeSt.ok, true);
+
+  // Reject physically overlapping station (<45m)
+  const dup = g.placeFacilityOnEdge(offsetLL(ORIGIN, 4.02, 0.4), 'station', { snapKm: 0.8, name: '重複駅' });
   assert.equal(dup.ok, false);
-  assert.equal(dup.reason, 'duplicate');
+  assert.ok(dup.reason === 'duplicate' || dup.reason === 'occupied');
 
   // Fixed gateway port cannot be removed without force
   const port = g.addNode({ id: 'gw-1', kind: 'port', ll: offsetLL(ORIGIN, 4, 0.7), name: '小樽港', fixed: true });
@@ -237,23 +241,32 @@ test('4 customizable road classes scale capacity, cost, divider, and serialize c
   assert.equal(g.placeFacilityOnEdge(offsetLL(ORIGIN, 3, 7), 'ic', { snapKm: 0.6, name: '大動脈IC' }).ok, true);
 });
 
-test('6 rail varieties support conventional cross-connection, station placement, and subway hill mitigation', async () => {
+test('7 rail varieties including monorail support cross-connection, station placement, and subway hill mitigation', async () => {
   const { RAIL_EDGE_KINDS } = await import('../js/config/constants.js');
   const { edgeKindsCompatible } = await import('../js/model/graph.js');
   seedFlatLand(...ORIGIN, 20);
-  assert.equal(RAIL_EDGE_KINDS.length, 6);
+  assert.equal(RAIL_EDGE_KINDS.length, 7);
+  assert.ok(RAIL_EDGE_KINDS.includes('monorail'));
 
-  // 在来系5種（tram / local_rail / rail / commuter_rail / subway）は相互直結でき、新幹線とは別軌間
+  // 在来系5種（tram / local_rail / rail / commuter_rail / subway）は相互直結でき、モノレール・新幹線とは別軌間
   assert.equal(edgeKindsCompatible('tram', 'local_rail'), true);
   assert.equal(edgeKindsCompatible('local_rail', 'rail'), true);
   assert.equal(edgeKindsCompatible('rail', 'commuter_rail'), true);
   assert.equal(edgeKindsCompatible('commuter_rail', 'subway'), true);
+  assert.equal(edgeKindsCompatible('monorail', 'monorail'), true);
+  assert.equal(edgeKindsCompatible('monorail', 'rail'), false);
   assert.equal(edgeKindsCompatible('rail', 'shinkansen'), false);
   assert.equal(edgeKindsCompatible('subway', 'shinkansen'), false);
 
   const g = new InfraGraph();
   g.addEdgePath([ORIGIN, offsetLL(ORIGIN, 5, 0)], 'tram');
   assert.equal(g.placeFacilityOnEdge(offsetLL(ORIGIN, 2.5, 0), 'station', { snapKm: 0.6, name: '電停' }).ok, true);
+
+  g.addEdgePath([offsetLL(ORIGIN, 0, 0.2), offsetLL(ORIGIN, 5, 0.2)], 'monorail');
+  const monoSt = g.placeFacilityOnEdge(offsetLL(ORIGIN, 2.5, 0.2), 'station', { snapKm: 0.6, name: 'モノレール駅' });
+  assert.equal(monoSt.ok, true);
+  // 近接する在来/電停駅とモノレール駅は徒歩乗換で接続されること
+  assert.ok(g.getTransferLinks().some((l) => l.from === monoSt.node.id || l.to === monoSt.node.id));
 
   g.addEdgePath([offsetLL(ORIGIN, 0, 2), offsetLL(ORIGIN, 5, 2)], 'subway');
   assert.equal(g.placeFacilityOnEdge(offsetLL(ORIGIN, 2.5, 2), 'station', { snapKm: 0.6, name: '地下鉄駅' }).ok, true);
@@ -341,5 +354,97 @@ test('zoomed-in precision drawing allows close parallel roads, short segments, a
   assert.ok(hit);
   assert.equal(hit.atStart, false, '25m away from start node should not collapse to atStart when zoomed in');
 });
+
+test('surface rail x surface road creates level crossings while elevated/underground and rail x rail do not', () => {
+  seedFlatLand(...ORIGIN, 20);
+  const g = new InfraGraph();
+
+  // 東西の地上国道と南北の地上在来線が交差 -> 踏切 1 箇所
+  const roadRes = g.addEdgePath([ORIGIN, offsetLL(ORIGIN, 4, 0)], 'arterial', { grade: 'surface' });
+  const baseCap = roadRes.edge.baseCapacity;
+  const baseTime = roadRes.edge.baseFreeFlowTimeMin;
+  const railRes = g.addEdgePath([offsetLL(ORIGIN, 2, -2), offsetLL(ORIGIN, 2, 2)], 'rail', { grade: 'surface' });
+
+  const crossings = g.getCrossings();
+  assert.equal(crossings.length, 1, 'surface rail crossing surface road should create 1 level crossing');
+  assert.equal(roadRes.edge.crossingCount, 1);
+  assert.equal(railRes.edge.crossingCount, 1);
+  assert.ok(roadRes.edge.capacity < baseCap, 'level crossing should reduce road capacity');
+  assert.ok(roadRes.edge.freeFlowTimeMin > baseTime, 'level crossing should add waiting delay to road');
+  assert.equal(g.toGeoJSON().crossings.features.length, 1);
+
+  // 鉄道同士の交差では踏切ができないこと
+  g.addEdgePath([offsetLL(ORIGIN, 0, 1), offsetLL(ORIGIN, 4, 1)], 'local_rail', { grade: 'surface' });
+  assert.equal(g.getCrossings().length, 1, 'rail x rail intersection must not create a level crossing');
+
+  // 高架・地下の鉄道と地上道路の交差では踏切ができないこと
+  g.addEdgePath([offsetLL(ORIGIN, 1, -2), offsetLL(ORIGIN, 1, 2)], 'rail', { grade: 'elevated' });
+  g.addEdgePath([offsetLL(ORIGIN, 3, -2), offsetLL(ORIGIN, 3, 2)], 'subway', { grade: 'underground' });
+  assert.equal(g.getCrossings().length, 1, 'elevated/underground rail must not create level crossings');
+});
+
+test('surface tram tracing a road reduces road car capacity while elevated monorail preserves 100% road capacity', () => {
+  seedFlatLand(...ORIGIN, 20);
+  const g = new InfraGraph();
+
+  const roadA = g.addEdgePath([ORIGIN, offsetLL(ORIGIN, 4, 0)], 'arterial', { tracks: 4, grade: 'surface' }).edge;
+  const roadB = g.addEdgePath([offsetLL(ORIGIN, 0, 2), offsetLL(ORIGIN, 4, 2)], 'arterial', { tracks: 4, grade: 'surface' }).edge;
+  const baseCapA = roadA.baseCapacity;
+  const baseCapB = roadB.baseCapacity;
+
+  // 路面電車（地上）が roadA の上をなぞる -> 併用軌道で車容量が低下
+  g.addEdgePath([ORIGIN, offsetLL(ORIGIN, 4, 0)], 'tram', { grade: 'surface' });
+  // モノレール（高架）が roadB の上をなぞる -> 車容量は維持される
+  g.addEdgePath([offsetLL(ORIGIN, 0, 2), offsetLL(ORIGIN, 4, 2)], 'monorail', { grade: 'elevated' });
+
+  g.recomputeRoadRailInteractions();
+  assert.equal(roadA.tramShared, true);
+  assert.ok(roadA.capacity < baseCapA * 0.85, `tram-shared road capacity (${roadA.capacity}) should drop below base (${baseCapA})`);
+  assert.equal(roadB.tramShared, false);
+  assert.equal(roadB.capacity, baseCapB, `monorail-traced road capacity (${roadB.capacity}) must remain at full base (${baseCapB})`);
+  assert.equal(g.getCrossings().length, 0, 'tram and monorail tracing roads should not generate railway barrier crossings');
+});
+
+test('upgradeEdge and getConnectedChainEdges upgrade lanes/speed/grade, remove crossings, and persist grade in v3 saves', () => {
+  seedFlatLand(...ORIGIN, 20);
+  const g = new InfraGraph();
+
+  // 2区間の連続した地上道路と、それに交差する地上鉄道を作成
+  const r1 = g.addEdgePath([ORIGIN, offsetLL(ORIGIN, 2, 0)], 'arterial', { tracks: 2, maxSpeedKmh: 60, grade: 'surface' });
+  const r2 = g.addEdgePath([offsetLL(ORIGIN, 2, 0), offsetLL(ORIGIN, 4, 0)], 'arterial', { tracks: 2, maxSpeedKmh: 60, grade: 'surface' });
+  const rail = g.addEdgePath([offsetLL(ORIGIN, 1, -2), offsetLL(ORIGIN, 1, 2)], 'rail', { tracks: 2, maxSpeedKmh: 120, grade: 'surface' });
+
+  assert.equal(g.getCrossings().length, 1);
+
+  // 連続区間検出
+  const chainIds = g.getConnectedChainEdges(r1.edge.id);
+  assert.equal(chainIds.length, 2);
+  assert.ok(chainIds.includes(r1.edge.id) && chainIds.includes(r2.edge.id));
+
+  // 既存道路を 6車線・80km/h へアップグレード
+  for (const id of chainIds) {
+    assert.ok(g.upgradeEdge(id, { kind: 'arterial', tracks: 6, maxSpeedKmh: 80, grade: 'surface' }));
+  }
+  assert.equal(r1.edge.tracks, 6);
+  assert.equal(r1.edge.targetSpeedKmh, 80);
+  assert.equal(r2.edge.tracks, 6);
+
+  // 既存鉄道を高架化へアップグレード -> 踏切が解消されること！
+  assert.ok(g.upgradeEdge(rail.edge.id, { kind: 'rail', tracks: 4, maxSpeedKmh: 130, grade: 'elevated' }));
+  assert.equal(rail.edge.grade, 'elevated');
+  assert.equal(rail.edge.tracks, 4);
+  assert.equal(g.getCrossings().length, 0, 'upgrading rail to elevated should eliminate level crossing');
+  assert.equal(r1.edge.crossingCount, 0);
+
+  // v3 セーブ往復で grade ('elevated') とカスタム線数・速度が保持されること
+  const g2 = new InfraGraph();
+  g2.deserialize(g.serialize());
+  const restoredRail = g2.getEdge(rail.edge.id);
+  assert.equal(restoredRail.grade, 'elevated');
+  assert.equal(restoredRail.tracks, 4);
+  assert.equal(restoredRail.targetSpeedKmh, 130);
+  assert.equal(g2.getCrossings().length, 0);
+});
+
 
 

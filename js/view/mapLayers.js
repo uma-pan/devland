@@ -160,32 +160,55 @@ export function initMeshLayers(map, beforeLayerId = undefined) {
 
 export const REF_ROAD_LAYERS = ['ref-pref-road', 'ref-national-road', 'ref-expressway'];
 export const REF_RAIL_LAYERS = ['ref-rail'];
-export const REF_GUIDE_LAYERS = [...REF_ROAD_LAYERS, ...REF_RAIL_LAYERS];
+export const REF_STATION_LAYERS = ['ref-rail-stations'];
+export const REF_GUIDE_LAYERS = [...REF_ROAD_LAYERS, ...REF_RAIL_LAYERS, ...REF_STATION_LAYERS];
 
-// 現実路線ガイドのオンデマンド表示（null: 全非表示 / 'road': 国道中心 / 'highway': 高速中心 / 'rail': 鉄道のみ）
+// 現実路線・駅ガイドのオンデマンド表示
+// null: 全非表示 / 'road': 国道中心 / 'highway': 高速中心 / 'rail': 鉄道＋現実駅 / 'rail_road': 鉄道＋現実駅＋道路（LRT・モノレール用） / 'stations': 現実駅＋鉄道（駅配置用）
 export function setRefGuideMode(map, mode = null) {
-  const show = (id, on, opacity) => {
+  const showLine = (id, on, opacity) => {
     if (!map.getLayer(id)) return;
     map.setLayoutProperty(id, 'visibility', on ? 'visible' : 'none');
     if (on && opacity != null) map.setPaintProperty(id, 'line-opacity', opacity);
   };
+  const showCircle = (id, on) => {
+    if (!map.getLayer(id)) return;
+    map.setLayoutProperty(id, 'visibility', on ? 'visible' : 'none');
+  };
   if (mode === 'road') {
-    show('ref-national-road', true, 0.58);
-    show('ref-pref-road', true, 0.36);
-    show('ref-expressway', false);
-    show('ref-rail', false);
+    showLine('ref-national-road', true, 0.58);
+    showLine('ref-pref-road', true, 0.36);
+    showLine('ref-expressway', false);
+    showLine('ref-rail', false);
+    showCircle('ref-rail-stations', false);
   } else if (mode === 'highway') {
-    show('ref-expressway', true, 0.64);
-    show('ref-national-road', true, 0.30);
-    show('ref-pref-road', false);
-    show('ref-rail', false);
+    showLine('ref-expressway', true, 0.64);
+    showLine('ref-national-road', true, 0.30);
+    showLine('ref-pref-road', false);
+    showLine('ref-rail', false);
+    showCircle('ref-rail-stations', false);
   } else if (mode === 'rail') {
-    show('ref-rail', true, 0.64);
-    show('ref-national-road', false);
-    show('ref-pref-road', false);
-    show('ref-expressway', false);
+    showLine('ref-rail', true, 0.64);
+    showCircle('ref-rail-stations', true);
+    showLine('ref-national-road', false);
+    showLine('ref-pref-road', false);
+    showLine('ref-expressway', false);
+  } else if (mode === 'rail_road') {
+    showLine('ref-rail', true, 0.56);
+    showCircle('ref-rail-stations', true);
+    showLine('ref-national-road', true, 0.52);
+    showLine('ref-pref-road', true, 0.32);
+    showLine('ref-expressway', false);
+  } else if (mode === 'stations') {
+    showLine('ref-rail', true, 0.42);
+    showCircle('ref-rail-stations', true);
+    showLine('ref-national-road', false);
+    showLine('ref-pref-road', false);
+    showLine('ref-expressway', false);
   } else {
-    for (const id of REF_GUIDE_LAYERS) show(id, false);
+    for (const id of REF_GUIDE_LAYERS) {
+      if (map.getLayer(id)) map.setLayoutProperty(id, 'visibility', 'none');
+    }
   }
 }
 
@@ -237,7 +260,7 @@ export function initWorldLayers(map) {
 
   initMeshLayers(map);
 
-  for (const id of ['local-streets', 'buildings-3d', 'special-buildings-3d', 'hub-buildings-3d', 'infra-edges', 'infra-nodes', 'draft', 'brush', 'snap']) {
+  for (const id of ['local-streets', 'buildings-3d', 'special-buildings-3d', 'hub-buildings-3d', 'infra-edges', 'infra-nodes', 'infra-crossings', 'draft', 'brush', 'snap']) {
     if (!map.getSource(id)) {
       const opts = (id === 'buildings-3d' || id === 'local-streets')
         ? { type: 'geojson', data: EMPTY, buffer: 48, tolerance: 0.5 }
@@ -389,13 +412,73 @@ export function initWorldLayers(map) {
         },
       });
     }
+    if (!map.getLayer('ref-rail-stations')) {
+      map.addLayer({
+        id: 'ref-rail-stations',
+        type: 'circle',
+        source: 'gsivt',
+        'source-layer': 'Anno',
+        minzoom: 9,
+        filter: ['==', ['get', 'vt_code'], 422],
+        layout: { visibility: 'none' },
+        paint: {
+          'circle-radius': ['interpolate', ['linear'], ['zoom'], 9, 2.5, 13, 5.2, 16, 6.5],
+          'circle-color': '#ffffff',
+          'circle-stroke-color': '#4338ca',
+          'circle-stroke-width': 2.0,
+          'circle-opacity': 0.92,
+        },
+      });
+    }
   }
 
-  // 骨格インフラはビル群の間を鮮明に視認できるよう buildings-3d の上に描画
+  // 地下トンネル路線（破線＋半透明で地上・高架と明確に区別）
+  map.addLayer({
+    id: 'infra-underground-casing',
+    type: 'line',
+    source: 'infra-edges',
+    filter: ['==', ['get', 'grade'], 'underground'],
+    layout: { 'line-cap': 'round', 'line-join': 'round' },
+    paint: {
+      'line-color': 'rgba(255,255,255,0.55)',
+      'line-width': NORMAL_CASING_WIDTH,
+    },
+  });
+
+  map.addLayer({
+    id: 'infra-underground',
+    type: 'line',
+    source: 'infra-edges',
+    filter: ['==', ['get', 'grade'], 'underground'],
+    layout: { 'line-cap': 'butt', 'line-join': 'round' },
+    paint: {
+      'line-color': NORMAL_EDGE_COLOR,
+      'line-width': NORMAL_EDGE_WIDTH,
+      'line-dasharray': [3, 2],
+      'line-opacity': 0.72,
+    },
+  });
+
+  // 高架橋デッキ（高架路線・モノレール・新幹線の下に立体高架の影とコンクリ桁を描画）
+  map.addLayer({
+    id: 'infra-elevated-deck',
+    type: 'line',
+    source: 'infra-edges',
+    filter: ['==', ['get', 'grade'], 'elevated'],
+    layout: { 'line-cap': 'round', 'line-join': 'round' },
+    paint: {
+      'line-color': 'rgba(71, 85, 105, 0.55)',
+      'line-width': ['interpolate', ['linear'], ['zoom'], 7, ['+', ['*', ['get', 'w'], 0.45], 2.2], 14, ['+', ['*', ['get', 'w'], 2.2], 6.4]],
+      'line-translate': [1.5, 2.0],
+    },
+  });
+
+  // 骨格インフラ（地上・高架）はビル群の間を鮮明に視認できるよう buildings-3d の上に描画
   map.addLayer({
     id: 'infra-casing',
     type: 'line',
     source: 'infra-edges',
+    filter: ['!=', ['get', 'grade'], 'underground'],
     layout: { 'line-cap': 'round', 'line-join': 'round' },
     paint: {
       'line-color': '#ffffff',
@@ -407,6 +490,7 @@ export function initWorldLayers(map) {
     id: 'infra-edges',
     type: 'line',
     source: 'infra-edges',
+    filter: ['!=', ['get', 'grade'], 'underground'],
     layout: { 'line-cap': 'round', 'line-join': 'round' },
     paint: {
       'line-color': NORMAL_EDGE_COLOR,
@@ -420,7 +504,7 @@ export function initWorldLayers(map) {
     type: 'line',
     source: 'infra-edges',
     minzoom: 9.5,
-    filter: ['==', ['get', 'hasDivider'], true],
+    filter: ['all', ['==', ['get', 'hasDivider'], true], ['!=', ['get', 'grade'], 'underground']],
     layout: { 'line-cap': 'round', 'line-join': 'round' },
     paint: {
       'line-color': 'rgba(255,255,255,0.74)',
@@ -435,11 +519,36 @@ export function initWorldLayers(map) {
     id: 'infra-rail-ties',
     type: 'line',
     source: 'infra-edges',
-    filter: ['==', ['get', 'mode'], 'rail'],
+    filter: ['all', ['==', ['get', 'mode'], 'rail'], ['!=', ['get', 'grade'], 'underground']],
     paint: {
       'line-color': '#ffffff',
       'line-width': ['interpolate', ['linear'], ['zoom'], 8, 0.6, 14, 1.8],
       'line-dasharray': [1, 2],
+    },
+  });
+
+  // 地上鉄道×地上道路の踏切マーカー（黄×黒の警戒バッジ：高架化・地下化で消滅）
+  map.addLayer({
+    id: 'infra-crossings-bg',
+    type: 'circle',
+    source: 'infra-crossings',
+    minzoom: 9.5,
+    paint: {
+      'circle-radius': ['interpolate', ['linear'], ['zoom'], 9.5, 4.2, 14, 7.2],
+      'circle-color': '#facc15',
+      'circle-stroke-color': '#18181b',
+      'circle-stroke-width': 2.0,
+    },
+  });
+
+  map.addLayer({
+    id: 'infra-crossings-dot',
+    type: 'circle',
+    source: 'infra-crossings',
+    minzoom: 11,
+    paint: {
+      'circle-radius': ['interpolate', ['linear'], ['zoom'], 11, 1.6, 14, 2.6],
+      'circle-color': '#18181b',
     },
   });
 
@@ -494,6 +603,13 @@ function applyPaintState(map) {
   map.setPaintProperty('infra-edges', 'line-color', NORMAL_EDGE_COLOR);
   map.setPaintProperty('infra-edges', 'line-width', NORMAL_EDGE_WIDTH);
   map.setPaintProperty('infra-casing', 'line-width', NORMAL_CASING_WIDTH);
+  if (map.getLayer('infra-underground')) {
+    map.setPaintProperty('infra-underground', 'line-color', NORMAL_EDGE_COLOR);
+    map.setPaintProperty('infra-underground', 'line-width', NORMAL_EDGE_WIDTH);
+  }
+  if (map.getLayer('infra-underground-casing')) {
+    map.setPaintProperty('infra-underground-casing', 'line-width', NORMAL_CASING_WIDTH);
+  }
   map.setLayoutProperty('infra-rail-ties', 'visibility', 'visible');
   if (map.getLayer('infra-road-divider')) map.setLayoutProperty('infra-road-divider', 'visibility', 'visible');
 
@@ -551,12 +667,20 @@ function applyPaintState(map) {
         7, ['+', 3.5, ['min', 7, ['/', ['get', 'flow'], 12000]]],
         14, ['+', 6.5, ['min', 14, ['/', ['get', 'flow'], 6000]]],
       ];
-      map.setPaintProperty('infra-edges', 'line-color', [
+      const congColor = [
         'interpolate', ['linear'], ['get', 'congestion'],
         0.0, '#22c55e', 0.6, '#eab308', 0.9, '#f97316', 1.2, '#dc2626',
-      ]);
+      ];
+      map.setPaintProperty('infra-edges', 'line-color', congColor);
       map.setPaintProperty('infra-edges', 'line-width', flowWidth);
       map.setPaintProperty('infra-casing', 'line-width', flowCasing);
+      if (map.getLayer('infra-underground')) {
+        map.setPaintProperty('infra-underground', 'line-color', congColor);
+        map.setPaintProperty('infra-underground', 'line-width', flowWidth);
+      }
+      if (map.getLayer('infra-underground-casing')) {
+        map.setPaintProperty('infra-underground-casing', 'line-width', flowCasing);
+      }
       map.setLayoutProperty('infra-rail-ties', 'visibility', 'none');
       if (map.getLayer('infra-road-divider')) map.setLayoutProperty('infra-road-divider', 'visibility', 'none');
       break;
@@ -780,8 +904,9 @@ export function updateSpecialBuildingsLayer(map, buildings) {
 
 export function updateGraphLayers(map, graph) {
   if (!graph) return;
-  const { edges, nodes } = graph.toGeoJSON();
+  const { edges, nodes, crossings } = graph.toGeoJSON();
   map.getSource('infra-edges')?.setData(edges);
   map.getSource('infra-nodes')?.setData(nodes);
+  map.getSource('infra-crossings')?.setData(crossings);
   map.getSource('hub-buildings-3d')?.setData(buildHubBuildingsGeoJSON(graph));
 }

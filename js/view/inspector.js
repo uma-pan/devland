@@ -1,8 +1,9 @@
 // サイドバー詳細インスペクタ（地域サマリー・施設ノード・路線エッジ・特別建物・250mセル・未開発地点＋名称変更）
 import { getRegion } from '../config/regions.js';
-import { INFRA_EDGES, INFRA_NODES, MESH_ZONES } from '../config/constants.js';
+import { INFRA_EDGES, INFRA_NODES, INFRA_GRADES, INFRA_GRADE_KEYS, ROAD_EDGE_KINDS, RAIL_EDGE_KINDS, MESH_ZONES } from '../config/constants.js';
 import { SPECIAL_BUILDINGS } from '../config/buildings.js';
 import { resolveAdminAt, aggregateAdminStats } from '../config/places.js';
+import { evaluateUpgradeCost, resolveEdgeGrade } from '../model/cost.js';
 import { llToGrid, totalJobs } from '../model/grid.js';
 import { sampleTerrain } from '../terrain.js';
 
@@ -14,6 +15,103 @@ function esc(s) {
     .replace(/</g, '&lt;')
     .replace(/>/g, '&gt;')
     .replace(/"/g, '&quot;');
+}
+
+function trackLabel(mode, tracks) {
+  if (mode === 'rail') {
+    if (tracks === 1) return '単線';
+    if (tracks === 2) return '複線';
+    if (tracks === 4) return '複々線';
+    return `${tracks}線`;
+  }
+  return `${tracks}車線`;
+}
+
+export function upgradeCandidateKinds(edge) {
+  const def = INFRA_EDGES[edge.kind];
+  if (!def) return [edge.kind];
+  if (def.mode === 'road') {
+    return ROAD_EDGE_KINDS.includes(edge.kind) ? ROAD_EDGE_KINDS : [edge.kind, ...ROAD_EDGE_KINDS];
+  }
+  const list = RAIL_EDGE_KINDS.filter((k) => INFRA_EDGES[k]?.railGroup === def.railGroup);
+  return list.length ? list : [edge.kind];
+}
+
+export function readUpgradeFormSpec(box) {
+  return {
+    kind: box.querySelector('[data-up="kind"]')?.value,
+    tracks: Number(box.querySelector('[data-up="tracks"]')?.value),
+    maxSpeedKmh: Number(box.querySelector('[data-up="speed"]')?.value),
+    grade: box.querySelector('[data-up="grade"]')?.value,
+  };
+}
+
+export function syncUpgradeFormUI(box, game, formatYen, { kindChanged = false } = {}) {
+  if (!box || !game) return;
+  const g = game.world.graph;
+  const edgeId = box.dataset.edgeId;
+  const edge = g.getEdge(edgeId);
+  if (!edge) return;
+
+  const kindSel = box.querySelector('[data-up="kind"]');
+  const trackSel = box.querySelector('[data-up="tracks"]');
+  const speedSel = box.querySelector('[data-up="speed"]');
+  const gradeSel = box.querySelector('[data-up="grade"]');
+  const nextKind = kindSel?.value || edge.kind;
+  const nextDef = INFRA_EDGES[nextKind] || INFRA_EDGES[edge.kind];
+
+  if (kindChanged && trackSel && speedSel && gradeSel) {
+    const tOpts = nextDef.trackOptions || [nextDef.defaultTracks];
+    const sOpts = nextDef.speedOptions || [nextDef.maxSpeedKmh];
+    const gOpts = nextDef.allowedGrades || INFRA_GRADE_KEYS;
+    const defT = tOpts.includes(edge.tracks) ? edge.tracks : nextDef.defaultTracks;
+    const defS = sOpts.includes(Math.round(edge.targetSpeedKmh || edge.designSpeedKmh))
+      ? Math.round(edge.targetSpeedKmh || edge.designSpeedKmh)
+      : nextDef.maxSpeedKmh;
+    const defG = resolveEdgeGrade(nextDef, edge.grade);
+    trackSel.innerHTML = tOpts.map((v) => `<option value="${v}"${v === defT ? ' selected' : ''}>${trackLabel(nextDef.mode, v)}</option>`).join('');
+    speedSel.innerHTML = sOpts.map((v) => `<option value="${v}"${v === defS ? ' selected' : ''}>${v} km/h</option>`).join('');
+    gradeSel.innerHTML = gOpts.map((v) => `<option value="${v}"${v === defG ? ' selected' : ''}>${INFRA_GRADES[v]?.name || v}</option>`).join('');
+  }
+
+  const spec = readUpgradeFormSpec(box);
+  const oneEv = evaluateUpgradeCost(edge, spec);
+  const chainIds = g.getConnectedChainEdges(edgeId);
+  let chainCost = 0;
+  let chainChanged = 0;
+  for (const id of chainIds) {
+    const ce = g.getEdge(id);
+    if (!ce) continue;
+    const cev = evaluateUpgradeCost(ce, spec);
+    if (cev.changed) {
+      chainChanged++;
+      chainCost += cev.cost;
+    }
+  }
+
+  const costEl = box.querySelector('[data-up-cost]');
+  const btnOne = box.querySelector('[data-upgrade-one]');
+  const btnChain = box.querySelector('[data-upgrade-chain]');
+  if (costEl) {
+    if (!oneEv.changed && chainChanged === 0) {
+      costEl.innerHTML = '現在の仕様と同じです（変更すると改良費を表示）';
+    } else {
+      const cap = oneEv.newEv.capacity;
+      const capStr = cap >= 10000 ? `${(cap / 10000).toFixed(1)}万/日` : `${cap.toLocaleString()}/日`;
+      costEl.innerHTML = `改良後容量 <b>${capStr}</b>・この区間 <b>${formatYen(oneEv.cost)}</b>${chainIds.length > 1 ? `／連続${chainIds.length}区間 <b>${formatYen(chainCost)}</b>` : ''}`;
+    }
+  }
+  if (btnOne) {
+    btnOne.disabled = !oneEv.changed || oneEv.cost > game.money;
+    btnOne.textContent = oneEv.changed ? `この区間を改良（${formatYen(oneEv.cost)}）` : 'この区間を改良';
+  }
+  if (btnChain) {
+    btnChain.hidden = chainIds.length <= 1;
+    btnChain.disabled = chainChanged === 0 || chainCost > game.money;
+    btnChain.textContent = chainChanged > 0
+      ? `連続区間まとめて改良（${chainChanged}区間・${formatYen(chainCost)}）`
+      : `連続区間まとめて改良（${chainIds.length}区間）`;
+  }
 }
 
 function renderEditableHeader(title, kind, id) {
@@ -45,6 +143,7 @@ export function renderInspector({ el, game, selected, formatYen, formatPeople, o
     }
     const hubs = [...g.nodes.values()].filter((n) => n.kind === 'port' || n.kind === 'airport');
     const bCount = buildings ? buildings.size : 0;
+    const crossingTotal = g.getCrossings ? g.getCrossings().length : 0;
     const { municipalities } = aggregateAdminStats(mesh, g);
     const topMunis = municipalities.slice(0, 6);
     el.innerHTML = `<h3>${esc(region.name)}</h3><dl>
@@ -53,6 +152,7 @@ export function renderInspector({ el, game, selected, formatYen, formatPeople, o
       <dt>地域GDP</dt><dd>${formatYen(s.gdp || 0)}</dd>
       <dt>道路骨格</dt><dd>${roadKm.toFixed(1)} km</dd>
       <dt>鉄道骨格</dt><dd>${railKm.toFixed(1)} km</dd>
+      ${crossingTotal > 0 ? `<dt>踏切</dt><dd>${crossingTotal} 箇所</dd>` : ''}
       <dt>用途地域</dt><dd>${mesh.size.toLocaleString()} セル</dd>
       <dt>特別建物</dt><dd>${bCount.toLocaleString()} 棟</dd>
       </dl><p class="muted small" style="margin:10px 0 4px">広域拠点（港湾・空港）</p>
@@ -118,14 +218,25 @@ export function renderInspector({ el, game, selected, formatYen, formatPeople, o
     const mid = e.path[Math.floor(e.path.length / 2)];
     const admin = mid ? resolveAdminAt(mid[0], mid[1]) : null;
     const congPct = Math.round((e.congestion || 0) * 100);
-    const trackLabel = e.mode === 'rail'
-      ? (e.tracks === 1 ? '単線' : e.tracks === 2 ? '複線' : e.tracks === 4 ? '複々線' : `${e.tracks}線`)
-      : `${e.tracks}車線`;
+    const tLbl = trackLabel(e.mode, e.tracks);
+    const curGradeKey = resolveEdgeGrade(def, e.grade);
+    const gradeDef = INFRA_GRADES[curGradeKey] || INFRA_GRADES.surface;
     const targetSpd = Math.round(e.targetSpeedKmh || def.maxSpeedKmh);
     const actualSpd = Math.round(e.designSpeedKmh);
     const curveNote = targetSpd - actualSpd >= 4 ? ` <small class="minus">（カーブ減速 −${targetSpd - actualSpd}）</small>` : '';
-    el.innerHTML = `<h3>${esc(def.name)}（${trackLabel}）</h3><dl>
+    const tramDropPct = e.tramShared && e.baseCapacity > 0
+      ? Math.max(1, Math.round((1 - e.capacity / e.baseCapacity) * 100))
+      : 0;
+
+    const kindOpts = upgradeCandidateKinds(e);
+    const tOpts = def.trackOptions || [def.defaultTracks];
+    const sOpts = def.speedOptions || [def.maxSpeedKmh];
+    const gOpts = def.allowedGrades || INFRA_GRADE_KEYS;
+    const chainIds = g.getConnectedChainEdges ? g.getConnectedChainEdges(e.id) : [e.id];
+
+    el.innerHTML = `<h3>${esc(def.name)}（${tLbl}・${gradeDef.name}）</h3><dl>
       ${admin ? `<dt>通過エリア</dt><dd>${esc(admin.pref)} ${esc(admin.muni)}</dd>` : ''}
+      <dt>構造</dt><dd>${esc(gradeDef.name)}</dd>
       <dt>区間延長</dt><dd>${e.lengthKm.toFixed(2)} km</dd>
       <dt>設定最高速度</dt><dd>${targetSpd} km/h</dd>
       <dt>実効設計速度</dt><dd>${actualSpd} km/h${curveNote}</dd>
@@ -133,9 +244,31 @@ export function renderInspector({ el, game, selected, formatYen, formatPeople, o
       <dt>旅客断面交通量</dt><dd>${formatPeople(e.flowPassenger || 0)}/日</dd>
       <dt>貨物断面交通量</dt><dd>${formatPeople(e.flowFreight || 0)}/日</dd>
       <dt>輸送容量</dt><dd>${formatPeople(e.capacity)}/日</dd>
+      ${e.crossingCount > 0 ? `<dt>踏切</dt><dd class="minus">${e.crossingCount} 箇所（高架/地下化で解消可）</dd>` : ''}
+      ${e.tramShared ? `<dt>併用軌道</dt><dd class="minus">路面電車並走（車容量 −${tramDropPct}%）</dd>` : ''}
       <dt>混雑率</dt><dd class="${congPct >= 90 ? 'minus' : ''}">${congPct}%</dd>
       <dt>年間維持費</dt><dd>${formatYen(e.upkeep)}</dd>
-      </dl>${congPct >= 90 ? '<p class="warn-box">混雑により所要時間が増大しています。車線・線数の多い並行路線やバイパスの整備が有効です。</p>' : ''}${backBtn}`;
+      </dl>
+      <div class="upgrade-box" data-edge-id="${esc(e.id)}">
+        <div class="upgrade-title"><span>🔧 路線のアップグレード・構造改良</span></div>
+        <div class="upgrade-grid">
+          <label>種別</label>
+          <select data-up="kind">${kindOpts.map((k) => `<option value="${k}"${k === e.kind ? ' selected' : ''}>${esc(INFRA_EDGES[k].name)}</option>`).join('')}</select>
+          <label>${e.mode === 'rail' ? '線数' : '車線数'}</label>
+          <select data-up="tracks">${tOpts.map((v) => `<option value="${v}"${v === e.tracks ? ' selected' : ''}>${trackLabel(e.mode, v)}</option>`).join('')}</select>
+          <label>最高速度</label>
+          <select data-up="speed">${sOpts.map((v) => `<option value="${v}"${v === targetSpd ? ' selected' : ''}>${v} km/h</option>`).join('')}</select>
+          <label>構造</label>
+          <select data-up="grade">${gOpts.map((v) => `<option value="${v}"${v === curGradeKey ? ' selected' : ''}>${esc(INFRA_GRADES[v]?.name || v)}</option>`).join('')}</select>
+        </div>
+        <div class="upgrade-cost" data-up-cost>現在の仕様と同じです（変更すると改良費を表示）</div>
+        <div class="upgrade-actions">
+          <button type="button" class="upgrade-btn" data-upgrade-one="1" disabled>この区間を改良</button>
+          <button type="button" class="upgrade-btn secondary" data-upgrade-chain="1"${chainIds.length <= 1 ? ' hidden' : ''} disabled>連続区間まとめて改良（${chainIds.length}区間）</button>
+        </div>
+      </div>
+      ${congPct >= 90 ? '<p class="warn-box">混雑により所要時間が増大しています。上の改良パネルから車線・線数の増設や高規格化が行えます。</p>' : ''}${backBtn}`;
+    syncUpgradeFormUI(el.querySelector('.upgrade-box'), game, formatYen);
     return;
   }
 

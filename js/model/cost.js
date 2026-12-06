@@ -1,13 +1,22 @@
 // 現代広域インフラ（道路・鉄道）の設計速度・カーブ減速・建設費・維持費・輸送容量の評価
 import { pathLengthKm, analyzePathCurvature } from '../geo.js';
 import { elevation, slope } from '../terrain.js';
-import { INFRA_EDGES } from '../config/constants.js';
+import { INFRA_EDGES, INFRA_GRADES } from '../config/constants.js';
 
-export function evaluateInfraEdge(path, kind, tracks = null, maxSpeedKmh = null) {
+export function resolveEdgeGrade(def, grade = null) {
+  const allowed = def?.allowedGrades || ['surface', 'elevated', 'underground'];
+  if (grade && INFRA_GRADES[grade] && allowed.includes(grade)) return grade;
+  return def?.defaultGrade || 'surface';
+}
+
+export function evaluateInfraEdge(path, kind, tracks = null, maxSpeedKmh = null, grade = null) {
   const def = INFRA_EDGES[kind];
   if (!def) throw new Error(`Unknown infra edge kind: ${kind}`);
   const tCount = Math.max(1, Number(tracks) || def.defaultTracks);
   const targetSpeedKmh = Math.max(20, Number(maxSpeedKmh) || def.maxSpeedKmh);
+  const gKey = resolveEdgeGrade(def, grade);
+  const gradeDef = INFRA_GRADES[gKey];
+  const baseGradeDef = INFRA_GRADES[def.defaultGrade || 'surface'] || INFRA_GRADES.surface;
   const curv = analyzePathCurvature(path);
   const lengthKm = curv.totalLenKm || pathLengthKm(path);
   const radiusKm = curv.minRadiusKm;
@@ -74,20 +83,21 @@ export function evaluateInfraEdge(path, kind, tracks = null, maxSpeedKmh = null)
   const sinuosityDegPerKm = curv.sinuosityRadPerKm * (180 / Math.PI);
 
   const n = Math.max(1, known);
-  const hillScale = def.hillScale ?? 1.0;
+  const hillScale = Math.min(def.hillScale ?? 1.0, gradeDef.hillScale);
   const adds = {
     hill: Math.min(3.5, (dev / 18 + avgSlope * 6) * hillScale),
     water: (water / n) * 4.5,
   };
   const mult = 1 + adds.hill + adds.water;
 
-  // 車線数・線数と設計最高速度による単価スケーリング
+  // 車線数・線数・設計最高速度・構造（地上/高架/地下）による単価スケーリング
   const trackRatio = tCount / def.defaultTracks;
   const trackScale = 0.4 + 0.6 * trackRatio;
   const speedRatio = targetSpeedKmh / def.maxSpeedKmh;
   const speedScale = 0.72 + 0.28 * Math.pow(Math.max(0.5, speedRatio), 1.4);
+  const gradeCostScale = gradeDef.costMult / baseGradeDef.costMult;
 
-  const cost = Math.round(def.perKm * lengthKm * mult * trackScale * speedScale);
+  const cost = Math.round(def.perKm * lengthKm * mult * trackScale * speedScale * gradeCostScale);
   const upkeep = Math.round(cost * def.upkeepRate);
   const capacity = Math.round(def.capacityPerTrack * tCount);
   const freeFlowTimeMin = lengthKm > 0 ? (lengthKm / designSpeedKmh) * 60 : 0;
@@ -95,6 +105,7 @@ export function evaluateInfraEdge(path, kind, tracks = null, maxSpeedKmh = null)
   return {
     kind,
     mode: def.mode,
+    grade: gKey,
     tracks: tCount,
     targetSpeedKmh,
     lengthKm,
@@ -109,5 +120,35 @@ export function evaluateInfraEdge(path, kind, tracks = null, maxSpeedKmh = null)
     cost,
     upkeep,
     terrainKnown: known > 0,
+  };
+}
+
+// 既存エッジのアップグレード／改良（種別・車線/線数・最高速度・地上/高架/地下変更）の費用を計算
+export function evaluateUpgradeCost(edge, { kind = edge.kind, tracks = edge.tracks, maxSpeedKmh = edge.targetSpeedKmh, grade = edge.grade } = {}) {
+  const def = INFRA_EDGES[kind];
+  if (!def) throw new Error(`Unknown infra edge kind: ${kind}`);
+  const nextGrade = resolveEdgeGrade(def, grade);
+  const curGrade = edge.grade || INFRA_EDGES[edge.kind]?.defaultGrade || 'surface';
+  const curSpeed = edge.targetSpeedKmh || INFRA_EDGES[edge.kind]?.maxSpeedKmh || def.maxSpeedKmh;
+  const newEv = evaluateInfraEdge(edge.path, kind, tracks, maxSpeedKmh, nextGrade);
+
+  const changed =
+    kind !== edge.kind ||
+    Number(tracks) !== Number(edge.tracks) ||
+    Number(newEv.targetSpeedKmh) !== Number(curSpeed) ||
+    nextGrade !== curGrade;
+
+  if (!changed) return { changed: false, cost: 0, newEv };
+
+  const gradeChanged = nextGrade !== curGrade;
+  const oldCost = edge.cost || 0;
+  const upgradeCost = gradeChanged
+    ? Math.max(Math.round(newEv.cost * 0.55), Math.round(newEv.cost - oldCost * 0.35))
+    : Math.max(Math.round(newEv.cost * 0.2), Math.round(newEv.cost - oldCost * 0.72));
+
+  return {
+    changed: true,
+    cost: Math.max(1e6, upgradeCost),
+    newEv,
   };
 }

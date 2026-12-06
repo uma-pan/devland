@@ -1,10 +1,10 @@
 // 現代インフラ敷設・駅/IC/港/空港配置・250mメッシュゾーニング・撤去・Undo/Redo
 import { distKm, arcThenStraight, headingAt, toXY, toLL } from '../geo.js';
 import { elevation, sampleTerrain, ensureAround, ensurePath } from '../terrain.js';
-import { INFRA_EDGES, INFRA_NODES, MESH_ZONES } from '../config/constants.js';
+import { INFRA_EDGES, INFRA_NODES, INFRA_GRADES, MESH_ZONES } from '../config/constants.js';
 import { SPECIAL_BUILDINGS, SPECIAL_BUILDING_LIST } from '../config/buildings.js';
 import { suggestFacilityName } from '../config/places.js';
-import { evaluateInfraEdge } from '../model/cost.js';
+import { evaluateInfraEdge, evaluateUpgradeCost, resolveEdgeGrade } from '../model/cost.js';
 import { edgeKindsCompatible } from '../model/graph.js';
 import { parseCellKey } from '../model/grid.js';
 import { buildRefGraph, snapToRefGraph, traceRefPath } from '../model/refTrace.js';
@@ -60,9 +60,11 @@ export function createToolController({
     road: 'arterial',
     roadTracks: INFRA_EDGES.arterial.defaultTracks,
     roadSpeed: INFRA_EDGES.arterial.maxSpeedKmh,
+    roadGrade: resolveEdgeGrade(INFRA_EDGES.arterial),
     rail: 'rail',
     railTracks: INFRA_EDGES.rail.defaultTracks,
     railSpeed: INFRA_EDGES.rail.maxSpeedKmh,
+    railGrade: resolveEdgeGrade(INFRA_EDGES.rail),
     facility: 'station',
     hub: 'port',
     zone: 'R_LOW',
@@ -147,6 +149,7 @@ export function createToolController({
   const curEdgeKind = () => (tool === 'rail' ? opt.rail : opt.road);
   const curTracks = () => (tool === 'rail' ? opt.railTracks : opt.roadTracks);
   const curMaxSpeed = () => (tool === 'rail' ? opt.railSpeed : opt.roadSpeed);
+  const curGrade = () => (tool === 'rail' ? opt.railGrade : opt.roadGrade);
   const tipEl = () => document.getElementById('tip');
   const mapEl = () => document.getElementById('map');
 
@@ -252,10 +255,39 @@ export function createToolController({
     return null;
   }
 
+  // ---------- 既存プレイヤー道路のローカルグラフ化（路面電車・モノレールの道路なぞり用） ----------
+  const playerRoadCache = { version: -1, graph: null };
+  function getPlayerRoadTraceGraph() {
+    const g = getGame()?.world?.graph;
+    if (!g) return null;
+    if (playerRoadCache.graph && playerRoadCache.version === g._version) {
+      return playerRoadCache.graph;
+    }
+    const feats = [];
+    for (const e of g.edges.values()) {
+      if (e.mode !== 'road' || e.path.length < 2) continue;
+      if (e.grade === 'underground') continue;
+      feats.push({
+        geometry: { type: 'LineString', coordinates: e.path },
+        properties: { refLabel: `既存${INFRA_EDGES[e.kind]?.name || '道路'}` },
+      });
+    }
+    playerRoadCache.version = g._version;
+    playerRoadCache.graph = buildRefGraph(feats, { mergeKm: 0.015 });
+    return playerRoadCache.graph;
+  }
+
   // ---------- 現実の国道・高速・鉄道のローカルグラフ化＆スナップ ----------
   const refCache = { mode: null, graph: null, dirty: true, lastBuildAt: 0 };
   map.on('moveend', () => { refCache.dirty = true; });
   map.on('sourcedata', (e) => { if (e.sourceId === 'gsivt' && e.isSourceLoaded) refCache.dirty = true; });
+
+  function refModeForKind(edgeKind) {
+    const def = INFRA_EDGES[edgeKind];
+    if (!def) return 'road';
+    if (def.mode === 'rail') return def.canTraceRoad ? 'rail_road' : 'rail';
+    return 'road';
+  }
 
   function getRefGraph(mode) {
     const now = performance.now();
@@ -263,7 +295,9 @@ export function createToolController({
     if (!refCache.dirty && !emptyRetry && refCache.mode === mode && refCache.graph) {
       return refCache.graph;
     }
-    const candidateLayers = mode === 'rail' ? REF_RAIL_LAYERS : REF_ROAD_LAYERS;
+    const candidateLayers = mode === 'rail_road'
+      ? [...REF_RAIL_LAYERS, ...REF_ROAD_LAYERS]
+      : (mode === 'rail' ? REF_RAIL_LAYERS : REF_ROAD_LAYERS);
     const activeLayers = candidateLayers.filter((id) => map.getLayer?.(id) && map.getLayoutProperty?.(id, 'visibility') !== 'none');
     let feats = [];
     if (activeLayers.length && typeof map.queryRenderedFeatures === 'function') {
@@ -286,8 +320,29 @@ export function createToolController({
     if (altHeld) return null;
     const existing = snapEdgeOrNode(lngLat, edgeKind);
     if (existing) return existing;
-    if (!opt.trace || shiftHeld) return null;
-    const rg = getRefGraph(INFRA_EDGES[edgeKind].mode);
+    if (shiftHeld) return null;
+
+    // 路面電車・モノレールはプレイヤーが敷設した既存道路にも自動吸着してなぞれる
+    if (INFRA_EDGES[edgeKind]?.canTraceRoad) {
+      const prg = getPlayerRoadTraceGraph();
+      if (prg && prg.size > 0) {
+        const prKm = snapKmAt(lngLat, 16, { minKm: 0.008, maxKm: 1.2 });
+        const prHit = snapToRefGraph(prg, [lngLat.lng, lngLat.lat], prKm);
+        if (prHit) {
+          return {
+            ll: prHit.ll,
+            nodeId: null,
+            heading: prHit.heading,
+            isSnap: false,
+            isRoadTraceSnap: true,
+            refLabel: prHit.label,
+          };
+        }
+      }
+    }
+
+    if (!opt.trace) return null;
+    const rg = getRefGraph(refModeForKind(edgeKind));
     const rKm = snapKmAt(lngLat, 16, { minKm: 0.006, maxKm: 1.5 });
     const rHit = snapToRefGraph(rg, [lngLat.lng, lngLat.lat], rKm);
     if (!rHit) return null;
@@ -307,7 +362,7 @@ export function createToolController({
     return suggestFacilityName({ ll, kind, usedNames, map });
   }
 
-  // ---------- 骨格敷設（円弧＋直線 / 現実路線なぞり） ----------
+  // ---------- 骨格敷設（円弧＋直線 / 既存道路なぞり / 現実路線なぞり） ----------
   function showChainPoint(ll) {
     setSnapPoint(ll);
   }
@@ -338,7 +393,8 @@ export function createToolController({
 
   function chainPiece(T) {
     const edgeKind = curEdgeKind();
-    const R = INFRA_EDGES[edgeKind].rCapKm;
+    const def = INFRA_EDGES[edgeKind];
+    const R = def.rCapKm;
     const h = currentHeading(T);
     if (shiftHeld) {
       const a = toXY(chain.P), b = toXY(T);
@@ -350,8 +406,17 @@ export function createToolController({
       const ang = Math.round(Math.atan2(b[1] - a[1], b[0] - a[0]) / (Math.PI / 12)) * (Math.PI / 12);
       return arcThenStraight(chain.P, null, toLL([a[0] + Math.cos(ang) * L, a[1] + Math.sin(ang) * L]), R);
     }
+    if (!altHeld && def.canTraceRoad) {
+      const prg = getPlayerRoadTraceGraph();
+      if (prg && prg.size > 0) {
+        const maxSnapKm = snapKmAt(T, 18, { minKm: 0.01, maxKm: 1.4 });
+        const simplifyKm = Math.max(0.003, Math.min(0.04, localKmPerPx(T) * 1.1));
+        const roadTraced = traceRefPath(prg, chain.P, T, { maxSnapKm, simplifyKm });
+        if (roadTraced) return { ...roadTraced, roadTraced: true };
+      }
+    }
     if (opt.trace && !altHeld) {
-      const rg = getRefGraph(INFRA_EDGES[edgeKind].mode);
+      const rg = getRefGraph(refModeForKind(edgeKind));
       const maxSnapKm = snapKmAt(T, 20, { minKm: 0.01, maxKm: 2.0 });
       const simplifyKm = Math.max(0.004, Math.min(0.06, localKmPerPx(T) * 1.4));
       const traced = traceRefPath(rg, chain.P, T, { maxSnapKm, simplifyKm });
@@ -404,15 +469,24 @@ export function createToolController({
     if (!tip || !game) return;
     if (!chain || !preview) { tip.hidden = true; return; }
     const ev = preview.ev;
+    const def = INFRA_EDGES[ev.kind];
+    const gradeDef = INFRA_GRADES[ev.grade] || INFRA_GRADES.surface;
+    const multiGrade = (def?.allowedGrades?.length || 0) > 1;
     let modeLabel;
     if (shiftHeld) modeLabel = '直線ロック (Shift)';
-    else if (opt.trace && preview.traced) {
+    else if (preview.roadTraced) {
+      const roadEffect = ev.kind === 'tram' && ev.grade === 'surface'
+        ? '併用軌道：道路車容量減'
+        : '道路上高架：車容量維持';
+      modeLabel = `道路なぞり中（${preview.refLabel || '既存道路'}・${roadEffect}）`;
+    } else if (opt.trace && preview.traced) {
       modeLabel = `現実なぞり中（${preview.refLabel || '現実路線'}）[RでOFF]`;
     } else {
       const curveText = opt.curve === 'straight' ? '直線' : 'なめらか';
+      const gradeHint = multiGrade ? '・Eで高架/地下' : '';
       modeLabel = opt.trace
-        ? `${curveText}＋現実なぞりON [Q/C切替・RでOFF]`
-        : `${curveText} [Q/C切替・Rで現実なぞり・AltでスナップOFF]`;
+        ? `${curveText}＋現実なぞりON [Q/C切替・RでOFF${gradeHint}]`
+        : `${curveText} [Q/C切替・Rで現実なぞり${gradeHint}・AltでスナップOFF]`;
     }
     if (altHeld) modeLabel += '・スナップOFF';
     const capStr = ev.capacity >= 10000 ? `${(ev.capacity / 10000).toFixed(1)}万/日` : `${ev.capacity.toLocaleString()}/日`;
@@ -423,7 +497,7 @@ export function createToolController({
     const speedLine = pen >= 4
       ? `実効 ${Math.round(ev.designSpeedKmh)} km/h <span class="warn">（カーブ減速 −${pen}）</span>`
       : `最高 ${Math.round(ev.designSpeedKmh)} km/h`;
-    tip.innerHTML = `<b>${ev.lengthKm.toFixed(2)} km（${trackStr}）　${formatYen(ev.cost)}</b>　倍率 ${ev.mult.toFixed(2)}x<br>
+    tip.innerHTML = `<b>${ev.lengthKm.toFixed(2)} km（${trackStr}・${gradeDef.name}）　${formatYen(ev.cost)}</b>　倍率 ${ev.mult.toFixed(2)}x<br>
       ${speedLine}・容量 ${capStr}・所要 ${ev.freeFlowTimeMin.toFixed(1)}分<br>
       ${modeLabel}<br>
       <span class="adds"><span>起伏 +${ev.adds.hill.toFixed(2)}</span><span>海上 +${ev.adds.water.toFixed(2)}</span></span>
@@ -446,7 +520,7 @@ export function createToolController({
       setSnapPoint(hit ? hit.ll : (chain ? chain.P : null));
       if (!chain) return;
       const g = chainPiece(T);
-      preview = { ...g, ev: evaluateInfraEdge(g.path, curEdgeKind(), curTracks(), curMaxSpeed()) };
+      preview = { ...g, ev: evaluateInfraEdge(g.path, curEdgeKind(), curTracks(), curMaxSpeed(), curGrade()) };
       refreshDraft();
       showTip(lastMouse.point);
     }
@@ -461,9 +535,10 @@ export function createToolController({
       const kind = curEdgeKind();
       const tracks = curTracks();
       const maxSpeedKmh = curMaxSpeed();
+      const grade = curGrade();
       const geom = chainPiece(T);
       await ensurePath(geom.path, 0.25);
-      const ev = evaluateInfraEdge(geom.path, kind, tracks, maxSpeedKmh);
+      const ev = evaluateInfraEdge(geom.path, kind, tracks, maxSpeedKmh, grade);
       if (ev.lengthKm < 0.012) return;
       if (ev.cost > game.money) {
         log(`資金が足りません（${formatYen(ev.cost)}）`);
@@ -476,6 +551,7 @@ export function createToolController({
         (g) => g.addEdgePath(geom.path, kind, {
           tracks,
           maxSpeedKmh,
+          grade,
           fromSnapKm,
           toSnapKm,
           fromNodeId: chain.fromNodeId,
@@ -511,7 +587,7 @@ export function createToolController({
   function facilityTargetLabel(kind) {
     if (kind === 'ic') return '高速道路・バイパス';
     if (kind === 'shinkansen_station') return INFRA_EDGES.shinkansen.name;
-    return '在来線・地下鉄・LRT';
+    return '在来線・地下鉄・LRT・モノレール';
   }
 
   function placeFacility(lngLat) {
@@ -716,6 +792,39 @@ export function createToolController({
     }
   }
 
+  // ---------- 既存路線のアップグレード・構造変更（Undo/Redo 完全対応） ----------
+  function upgradeEdges(edgeIds, spec) {
+    const game = getGame();
+    const g = game?.world?.graph;
+    if (!g || !Array.isArray(edgeIds) || !edgeIds.length) return { ok: false, reason: 'invalid' };
+    let totalCost = 0;
+    const targets = [];
+    for (const id of edgeIds) {
+      const e = g.getEdge(id);
+      if (!e) continue;
+      const ev = evaluateUpgradeCost(e, spec);
+      if (ev.changed) {
+        targets.push(id);
+        totalCost += ev.cost;
+      }
+    }
+    if (!targets.length) return { ok: false, reason: 'unchanged' };
+    if (totalCost > game.money) {
+      log(`資金が足りません（改良費 ${formatYen(totalCost)}）`);
+      return { ok: false, reason: 'money', cost: totalCost };
+    }
+    const updatedCount = commitGraphAction((gr) => {
+      let n = 0;
+      for (const id of targets) {
+        if (gr.upgradeEdge(id, spec)) n++;
+      }
+      return n > 0 ? n : null;
+    }, totalCost);
+    if (!updatedCount) return { ok: false, reason: 'failed' };
+    onChanged({ graph: true, top: true, info: true });
+    return { ok: true, count: updatedCount, cost: totalCost };
+  }
+
   // ---------- ツール切替・状態 ----------
   function setTool(t) {
     const game = getGame();
@@ -731,6 +840,10 @@ export function createToolController({
   function setOption(key, val) {
     if (key === 'roadTracks' || key === 'roadSpeed' || key === 'railTracks' || key === 'railSpeed') {
       opt[key] = Number(val);
+    } else if (key === 'roadGrade') {
+      opt.roadGrade = resolveEdgeGrade(INFRA_EDGES[opt.road], val);
+    } else if (key === 'railGrade') {
+      opt.railGrade = resolveEdgeGrade(INFRA_EDGES[opt.rail], val);
     } else if (key === 'trace') {
       opt.trace = Boolean(val);
       refCache.dirty = true;
@@ -740,10 +853,12 @@ export function createToolController({
     if (key === 'road' && INFRA_EDGES[val]) {
       opt.roadTracks = INFRA_EDGES[val].defaultTracks;
       opt.roadSpeed = INFRA_EDGES[val].maxSpeedKmh;
+      opt.roadGrade = resolveEdgeGrade(INFRA_EDGES[val]);
       refCache.dirty = true;
     } else if (key === 'rail' && INFRA_EDGES[val]) {
       opt.railTracks = INFRA_EDGES[val].defaultTracks;
       opt.railSpeed = INFRA_EDGES[val].maxSpeedKmh;
+      opt.railGrade = resolveEdgeGrade(INFRA_EDGES[val]);
       refCache.dirty = true;
     } else if (key === 'curve') {
       refCache.dirty = true;
@@ -910,7 +1025,7 @@ export function createToolController({
       lastMouse = { T, lngLat: e.lngLat, point: e.point };
       if (chain) {
         const g = chainPiece(T);
-        preview = { ...g, ev: evaluateInfraEdge(g.path, curEdgeKind(), curTracks(), curMaxSpeed()) };
+        preview = { ...g, ev: evaluateInfraEdge(g.path, curEdgeKind(), curTracks(), curMaxSpeed(), curGrade()) };
         refreshDraft();
         showTip(e.point);
       }
@@ -935,7 +1050,7 @@ export function createToolController({
       const now = performance.now();
       if (!map.isMoving() && now - lastHoverCheck >= 100) {
         lastHoverCheck = now;
-        const f = map.queryRenderedFeatures(e.point, { layers: ['infra-nodes', 'hub-buildings-3d', 'special-buildings-3d', 'infra-edges', 'buildings-3d', 'mesh-fill'] });
+        const f = map.queryRenderedFeatures(e.point, { layers: ['infra-nodes', 'hub-buildings-3d', 'special-buildings-3d', 'infra-edges', 'infra-underground', 'buildings-3d', 'mesh-fill'] });
         map.getCanvas().style.cursor = f.length ? 'pointer' : '';
       }
     }
@@ -992,7 +1107,7 @@ export function createToolController({
       if (sbFeat && sbFeat.properties.id) { onInspect({ kind: 'building', id: sbFeat.properties.id }); return; }
       const nearBld = game.world.buildings?.findNearest(ll, snapKmAt(e.lngLat, 14, { minKm: 0.012, maxKm: 0.8 }));
       if (nearBld) { onInspect({ kind: 'building', id: nearBld.building.id }); return; }
-      const edgeFeat = map.queryRenderedFeatures(e.point, { layers: ['infra-edges'] })[0];
+      const edgeFeat = map.queryRenderedFeatures(e.point, { layers: ['infra-edges', 'infra-underground'] })[0];
       if (edgeFeat) { onInspect({ kind: 'edge', id: edgeFeat.properties.id }); return; }
       const nearEdge = game.world.graph.findNearestEdgePoint(ll, snapKmAt(e.lngLat, 10, { minKm: 0.006, maxKm: 1.0 }));
       if (nearEdge) { onInspect({ kind: 'edge', id: nearEdge.edge.id }); return; }
@@ -1038,7 +1153,7 @@ export function createToolController({
   window.addEventListener('keydown', (e) => {
     if (e.key === 'Shift' && !shiftHeld) { shiftHeld = true; redrawPreview(); }
     if (e.key === 'Alt' && !altHeld) { altHeld = true; redrawPreview(); }
-    if (e.target.closest('input, textarea')) return;
+    if (e.target.closest('input, textarea, select')) return;
     if ((e.ctrlKey || e.metaKey) && (e.key === 'z' || e.key === 'Z')) {
       e.preventDefault();
       if (e.shiftKey) redo(); else undo();
@@ -1069,7 +1184,17 @@ export function createToolController({
       opt.curve = opt.curve === 'smooth' ? 'straight' : 'smooth';
       onUIUpdate();
       redrawPreview();
-    } else if ((tool === 'road' || tool === 'rail') && lk === 'r') {
+    } else if ((tool === 'road' || tool === 'rail') && lk === 'e') {
+      const def = INFRA_EDGES[curEdgeKind()];
+      const allowed = def?.allowedGrades || ['surface', 'elevated', 'underground'];
+      if (allowed.length > 1) {
+        const gKey = tool === 'rail' ? 'railGrade' : 'roadGrade';
+        const idx = allowed.indexOf(opt[gKey]);
+        opt[gKey] = allowed[(idx + 1) % allowed.length];
+        onUIUpdate();
+        redrawPreview();
+      }
+    } else if ((tool === 'road' || tool === 'rail' || tool === 'facility') && lk === 'r') {
       opt.trace = !opt.trace;
       refCache.dirty = true;
       onUIUpdate();
@@ -1086,6 +1211,7 @@ export function createToolController({
     canRedo: () => future.length > 0,
     setTool,
     setOption,
+    upgradeEdges,
     undo,
     redo,
     clearHistory,

@@ -3,8 +3,9 @@ import { registerBasemap, BASE_SOURCES, BASE_LAYERS } from './basemap.js';
 import { setRefLat } from './geo.js';
 import { ensureAround, ensurePath, ensureTerrain } from './terrain.js';
 import { getRegion, DEFAULT_REGION_ID } from './config/regions.js';
-import { START_YEAR, INFRA_EDGES, INFRA_NODES, MESH_ZONES, ROAD_EDGE_KINDS, RAIL_EDGE_KINDS } from './config/constants.js';
+import { START_YEAR, INFRA_EDGES, INFRA_NODES, INFRA_GRADES, INFRA_GRADE_KEYS, MESH_ZONES, ROAD_EDGE_KINDS, RAIL_EDGE_KINDS } from './config/constants.js';
 import { BUILDING_CATEGORIES, SPECIAL_BUILDINGS, SPECIAL_BUILDING_LIST } from './config/buildings.js';
+import { resolveEdgeGrade } from './model/cost.js';
 import {
   SAVE_KEY,
   createGameState,
@@ -15,6 +16,7 @@ import { parseCellKey } from './model/grid.js';
 import { stepSimulation, recomputeDerivedState } from './sim/step.js';
 import {
   OVERLAY_MODES,
+  REF_STATION_LAYERS,
   initWorldLayers,
   setOverlayMode,
   setZoningHighlight,
@@ -28,7 +30,7 @@ import {
 } from './view/mapLayers.js';
 import { createToolController } from './view/tools.js';
 import { createDashboardController } from './view/dashboard.js';
-import { renderInspector } from './view/inspector.js';
+import { renderInspector, syncUpgradeFormUI, readUpgradeFormSpec } from './view/inspector.js';
 
 const ACTIVE_REGION = getRegion(DEFAULT_REGION_ID);
 setRefLat(ACTIVE_REGION.refLat);
@@ -210,6 +212,77 @@ function refreshLabels() {
   }
 }
 
+// 現実の駅位置ガイド（国土地理院ベクトルタイル Anno vt_code=422 の駅名ラベル）
+const refStationMarkers = new Map(); // key -> { marker, text, lon, lat }
+let refStationTimer = null;
+function clearRefStationMarkers() {
+  if (!refStationMarkers.size) return;
+  for (const entry of refStationMarkers.values()) entry.marker.remove();
+  refStationMarkers.clear();
+}
+
+function refreshRefStationMarkers() {
+  const showStations = lastRefGuideMode === 'rail' || lastRefGuideMode === 'rail_road' || lastRefGuideMode === 'stations';
+  if (!showStations || map.getZoom() < 10.6) {
+    clearRefStationMarkers();
+    return;
+  }
+  const activeLayers = REF_STATION_LAYERS.filter((id) => map.getLayer?.(id) && map.getLayoutProperty?.(id, 'visibility') !== 'none');
+  if (!activeLayers.length) {
+    clearRefStationMarkers();
+    return;
+  }
+  let feats = [];
+  try {
+    feats = map.queryRenderedFeatures({ layers: activeLayers });
+  } catch (e) {
+    feats = [];
+  }
+  const center = map.getCenter();
+  const seen = new Map();
+  for (let i = 0; i < feats.length; i++) {
+    const f = feats[i];
+    if (f.geometry?.type !== 'Point') continue;
+    const coords = f.geometry.coordinates;
+    const rawName = String(f.properties?.knj || f.properties?.vt_text || '').trim();
+    if (!rawName) continue;
+    const key = rawName;
+    if (seen.has(key)) continue;
+    const d2 = (coords[0] - center.lng) ** 2 + (coords[1] - center.lat) ** 2;
+    seen.set(key, { id: key, name: rawName, ll: coords, d2 });
+  }
+  const list = [...seen.values()].sort((a, b) => a.d2 - b.d2).slice(0, 42);
+  const alive = new Set(list.map((it) => it.id));
+  for (const [id, entry] of refStationMarkers) {
+    if (!alive.has(id)) {
+      entry.marker.remove();
+      refStationMarkers.delete(id);
+    }
+  }
+  for (const it of list) {
+    const existing = refStationMarkers.get(it.id);
+    if (!existing) {
+      const el = document.createElement('div');
+      el.className = 'ref-st-lbl';
+      el.textContent = it.name;
+      const marker = new maplibregl.Marker({ element: el, offset: [0, -13] }).setLngLat(it.ll).addTo(map);
+      refStationMarkers.set(it.id, { marker, text: it.name, lon: it.ll[0], lat: it.ll[1] });
+    } else if (existing.lon !== it.ll[0] || existing.lat !== it.ll[1]) {
+      existing.marker.setLngLat(it.ll);
+      existing.lon = it.ll[0];
+      existing.lat = it.ll[1];
+    }
+  }
+}
+
+function scheduleRefStationRefresh(delay = 140) {
+  if (refStationTimer) clearTimeout(refStationTimer);
+  refStationTimer = setTimeout(() => {
+    refStationTimer = null;
+    refreshRefStationMarkers();
+  }, delay);
+}
+
 function refreshBuildings() {
   if (!game?.world?.buildings) return;
   updateSpecialBuildingsLayer(map, game.world.buildings);
@@ -297,7 +370,7 @@ syncLayoutMetrics();
 // ---------- インスペクタ ----------
 let selected = null;
 function refreshInfo({ force = false } = {}) {
-  if (!force && document.activeElement?.classList?.contains('rename-input')) return;
+  if (!force && document.activeElement?.closest?.('.rename-form, .upgrade-box')) return;
   renderInspector({
     el: $('info'),
     game,
@@ -312,10 +385,34 @@ function refreshInfo({ force = false } = {}) {
   updateSheetSummary();
 }
 
+$('info').addEventListener('change', (e) => {
+  const sel = e.target.closest('.upgrade-box [data-up]');
+  if (!sel || !game) return;
+  const box = sel.closest('.upgrade-box');
+  syncUpgradeFormUI(box, game, yen, { kindChanged: sel.dataset.up === 'kind' });
+});
+
 $('info').addEventListener('click', (e) => {
   if (e.target.closest('[data-back]')) {
     selected = null;
     refreshInfo({ force: true });
+    return;
+  }
+  const upOne = e.target.closest('[data-upgrade-one]');
+  const upChain = e.target.closest('[data-upgrade-chain]');
+  if ((upOne || upChain) && game) {
+    const box = (upOne || upChain).closest('.upgrade-box');
+    const edgeId = box?.dataset?.edgeId;
+    if (!box || !edgeId) return;
+    const spec = readUpgradeFormSpec(box);
+    const ids = upChain ? game.world.graph.getConnectedChainEdges(edgeId) : [edgeId];
+    const res = tools.upgradeEdges(ids, spec);
+    if (res.ok) {
+      const def = INFRA_EDGES[spec.kind];
+      const grd = INFRA_GRADES[resolveEdgeGrade(def, spec.grade)]?.name || '地上';
+      log(`${def.name}（${trackLabel(def.mode, spec.tracks)}・${spec.maxSpeedKmh}km/h・${grd}）へ ${res.count}区間を改良しました（${yen(res.cost)}）`);
+      refreshInfo({ force: true });
+    }
     return;
   }
   if (e.target.closest('[data-rename-open]')) {
@@ -389,10 +486,10 @@ $('info').addEventListener('submit', (e) => {
 
 // ---------- ツール連携 ----------
 const HINTS = {
-  view: 'セル・建物・駅・路線・港湾・空港をクリックで詳細表示。WASDで移動、右ドラッグで回転・傾き、Tで2.5D/2D切替。',
-  road: '車線数と最高速度を自由に設定して敷設。「現実なぞり」を選ぶと現実の国道・高速がうっすら表示され沿線トレースできます（Q/C切替）。',
-  rail: '路面電車〜新幹線まで6種＋線数・最高速度を自由に設定。「現実なぞり」で現実の鉄道路線が表示されます（Q/C切替）。',
-  facility: '在来線・地下鉄・LRTに鉄道駅、新幹線に新幹線駅、高速道路・バイパスに高速ICを配置します。',
+  view: 'セル・建物・駅・路線・港湾・空港をクリックで詳細表示。既存路線をクリックするとアップグレード・高架/地下化ができます。',
+  road: '車線数・最高速度・構造（地上/高架/地下）を設定して敷設。地上鉄道との交差は踏切になり、高架/地下化で解消できます（Q/C・E・R切替）。',
+  rail: '路面電車・モノレール〜新幹線まで7種。路面電車/モノレールは道路上をなぞり敷設可能（Eで地上/高架/地下・Rで現実路線＆駅表示）。',
+  facility: '在来線・地下鉄・LRT・モノレールに鉄道駅、新幹線に新幹線駅、高速/バイパスにICを配置（重なり以外の間隔制限なし・Rで現実駅表示）。',
   hub: '海岸沿いに港湾、平坦な陸地に空港を配置します。',
   zone: 'ドラッグで日本式用途地域を指定します（WASD / 中ボタンドラッグ / 2本指で移動）。',
   building: 'マップ下部の建物カタログから選び、平坦な陸地をクリックして建設します（Escで閉じる）。',
@@ -439,12 +536,15 @@ function edgeCap(def, tracks = null) {
   return (tracks || def.defaultTracks) * def.capacityPerTrack;
 }
 
-function edgeUnitCost(def, tracks = null, speedKmh = null) {
+function edgeUnitCost(def, tracks = null, speedKmh = null, grade = null) {
   const t = tracks || def.defaultTracks;
   const s = speedKmh || def.maxSpeedKmh;
+  const gKey = resolveEdgeGrade(def, grade);
+  const baseG = resolveEdgeGrade(def, def.defaultGrade || 'surface');
+  const gradeMult = (INFRA_GRADES[gKey]?.costMult || 1) / (INFRA_GRADES[baseG]?.costMult || 1);
   const trackScale = 0.4 + 0.6 * (t / def.defaultTracks);
   const speedScale = 0.72 + 0.28 * Math.pow(Math.max(0.5, s / def.maxSpeedKmh), 1.4);
-  return Math.round(def.perKm * trackScale * speedScale);
+  return Math.round(def.perKm * trackScale * speedScale * gradeMult);
 }
 
 function trackLabel(mode, tracks) {
@@ -567,7 +667,9 @@ function dockSummaryHTML(tool, opt) {
     if (!def) return '';
     const tracks = tool === 'rail' ? opt.railTracks : opt.roadTracks;
     const speed = tool === 'rail' ? opt.railSpeed : opt.roadSpeed;
-    return `<b>${def.icon || ''} ${def.name}（${trackLabel(def.mode, tracks)}・${speed}km/h）</b>${def.desc || ''}`;
+    const grade = tool === 'rail' ? opt.railGrade : opt.roadGrade;
+    const gradeName = INFRA_GRADES[resolveEdgeGrade(def, grade)]?.name || '地上';
+    return `<b>${def.icon || ''} ${def.name}（${trackLabel(def.mode, tracks)}・${speed}km/h・${gradeName}）</b>${def.desc || ''}`;
   }
   if (tool === 'facility' || tool === 'hub') {
     const def = INFRA_NODES[opt[tool]];
@@ -604,35 +706,47 @@ function syncSpecControls(t, opt, showSpecBar) {
   const isRail = t === 'rail';
   const tracksKey = isRail ? 'railTracks' : 'roadTracks';
   const speedKey = isRail ? 'railSpeed' : 'roadSpeed';
+  const gradeKey = isRail ? 'railGrade' : 'roadGrade';
   const tracksVal = opt[tracksKey];
   const speedVal = opt[speedKey];
+  const gradeVal = resolveEdgeGrade(def, opt[gradeKey]);
   const trackOpts = def.trackOptions || [def.defaultTracks];
   const speedOpts = def.speedOptions || [def.maxSpeedKmh];
+  const gradeOpts = def.allowedGrades || INFRA_GRADE_KEYS;
 
   const specKey = `${t}:${kind}`;
   if (renderedSpecKey !== specKey) {
     renderedSpecKey = specKey;
     const trackHTML = trackOpts.map((v) => `<button type="button" data-v="${v}">${trackLabel(def.mode, v)}</button>`).join('');
     const speedHTML = speedOpts.map((v) => `<button type="button" data-v="${v}">${v}</button>`).join('');
+    const gradeHTML = gradeOpts.map((v) => `<button type="button" data-v="${v}">${INFRA_GRADES[v]?.name || v}</button>`).join('');
 
     const ddTrackSeg = $('ddTrackSeg');
     const ddSpeedSeg = $('ddSpeedSeg');
+    const ddGradeSeg = $('ddGradeSeg');
     if ($('ddTrackLabel')) $('ddTrackLabel').textContent = isRail ? '線数' : '車線数';
     if (ddTrackSeg) { ddTrackSeg.dataset.opt = tracksKey; ddTrackSeg.innerHTML = trackHTML; }
     if (ddSpeedSeg) { ddSpeedSeg.dataset.opt = speedKey; ddSpeedSeg.innerHTML = speedHTML; }
+    if (ddGradeSeg) { ddGradeSeg.dataset.opt = gradeKey; ddGradeSeg.innerHTML = gradeHTML; }
 
-    // モバイルボトムシートの車線/線数・速度ボタンも同期
+    // モバイルボトムシートの車線/線数・速度・構造ボタンも同期
     const mTrackEl = $(isRail ? 'mRailTracks' : 'mRoadTracks');
     const mSpeedEl = $(isRail ? 'mRailSpeed' : 'mRoadSpeed');
+    const mGradeEl = $(isRail ? 'mRailGrade' : 'mRoadGrade');
     if (mTrackEl) mTrackEl.innerHTML = trackHTML;
     if (mSpeedEl) mSpeedEl.innerHTML = speedHTML;
+    if (mGradeEl) mGradeEl.innerHTML = gradeHTML;
   }
 
-  const unitCost = edgeUnitCost(def, tracksVal, speedVal);
+  const unitCost = edgeUnitCost(def, tracksVal, speedVal, gradeVal);
   const cap = edgeCap(def, tracksVal);
+  const gradeName = INFRA_GRADES[gradeVal]?.name || '地上';
   const metaEl = $('ddSpecMeta');
   if (metaEl) {
-    metaEl.innerHTML = `単価 <b>${yen(unitCost)}/km</b>・輸送容量 <b>${fmtCap(cap)}</b>・最高 <b>${speedVal}km/h</b>（カーブ多いと減速）`;
+    const extraNote = def.canTraceRoad
+      ? (kind === 'tram' && gradeVal === 'surface' ? '・道路なぞり可(車容量減)' : '・道路なぞり可(車容量維持)')
+      : (gradeVal !== 'surface' ? '・踏切なし' : '');
+    metaEl.innerHTML = `単価 <b>${yen(unitCost)}/km</b>・容量 <b>${fmtCap(cap)}</b>・<b>${speedVal}km/h</b>・<b>${gradeName}</b>${extraNote}`;
   }
 }
 
@@ -662,6 +776,7 @@ function refreshBottomDock(t, opt) {
   const cardsEl = $('ddCards');
   const sumEl = $('ddSummary');
   const curveWrap = $('ddCurveWrap');
+  const traceBtn = $('ddTraceBtn');
   const brushWrap = $('ddBrushWrap');
 
   const isBld = t === 'building';
@@ -676,6 +791,7 @@ function refreshBottomDock(t, opt) {
     }
   }
   if (curveWrap) curveWrap.hidden = !(t === 'road' || t === 'rail');
+  if (traceBtn) traceBtn.hidden = !(t === 'road' || t === 'rail' || (t === 'facility' && opt.facility !== 'ic'));
   if (brushWrap) brushWrap.hidden = !(t === 'zone' && !mobile);
 
   syncSpecControls(t, opt, showSpecBar);
@@ -715,19 +831,22 @@ function refreshToolUI() {
   // CS2 風統一ボトムドック更新（ここで動的スペックボタンも生成される）
   refreshBottomDock(t, opt);
 
-  // 全 .seg ボタンの選択状態を同期（動的生成された車線/速度ボタン含む）
+  // 全 .seg ボタンの選択状態を同期（動的生成された車線/速度/構造ボタン含む）
   document.querySelectorAll('.seg button[data-v]').forEach((b) => {
     const key = b.parentElement?.dataset?.opt;
     if (!key) return;
     b.classList.toggle('on', String(opt[key]) === String(b.dataset.v));
   });
 
-  // 独立した「現実なぞり ON/OFF」トグルボタンの状態を同期
+  // 独立した「現実なぞり / 現実駅表示 ON/OFF」トグルボタンの状態を同期
+  const isStationOnly = t === 'facility';
   document.querySelectorAll('[data-toggle-trace]').forEach((b) => {
     const on = !!opt.trace;
     b.classList.toggle('on', on);
     b.setAttribute('aria-pressed', String(on));
-    b.textContent = on ? '現実なぞり ON' : '現実なぞり OFF';
+    b.textContent = isStationOnly
+      ? (on ? '現実駅表示 ON' : '現実駅表示 OFF')
+      : (on ? '現実なぞり ON' : '現実なぞり OFF');
   });
 
   document.querySelectorAll('#zoneOpts [data-opt="zone"] button').forEach((b) => {
@@ -746,16 +865,22 @@ function refreshToolUI() {
 
   setZoningHighlight(map, t === 'zone');
 
-  // 現実路線ガイドは「現実なぞり ON」中のみ、対象種別（道路→国道/高速、鉄道→鉄道）だけゾーニング上に表示
+  // 現実路線・現実駅ガイドは「現実なぞり/現実駅表示 ON」中のみゾーニング上に表示
   let guideMode = null;
   if (opt.trace) {
     if (t === 'road') guideMode = (opt.road === 'highway' || opt.road === 'highway_wide') ? 'highway' : 'road';
-    else if (t === 'rail') guideMode = 'rail';
+    else if (t === 'rail') guideMode = INFRA_EDGES[opt.rail]?.canTraceRoad ? 'rail_road' : 'rail';
+    else if (t === 'facility' && opt.facility !== 'ic') guideMode = 'stations';
   }
   if (guideMode !== lastRefGuideMode) {
     lastRefGuideMode = guideMode;
     setRefGuideMode(map, guideMode);
     tools.invalidateRefCache?.();
+    if (guideMode === 'rail' || guideMode === 'rail_road' || guideMode === 'stations') {
+      scheduleRefStationRefresh(120);
+    } else {
+      clearRefStationMarkers();
+    }
   }
 
   let hintText = HINTS[t] || '';
@@ -769,12 +894,16 @@ function refreshToolUI() {
     const def = INFRA_EDGES[opt[t]];
     const tracks = t === 'rail' ? opt.railTracks : opt.roadTracks;
     const speed = t === 'rail' ? opt.railSpeed : opt.roadSpeed;
-    const unitCost = def ? edgeUnitCost(def, tracks, speed) : 0;
+    const grade = t === 'rail' ? opt.railGrade : opt.roadGrade;
+    const gradeName = def ? (INFRA_GRADES[resolveEdgeGrade(def, grade)]?.name || '地上') : '地上';
+    const unitCost = def ? edgeUnitCost(def, tracks, speed, grade) : 0;
     const cap = def ? edgeCap(def, tracks) : 0;
     const modeNote = opt.trace
-      ? (t === 'rail' ? '【現実なぞりON】現実の鉄道路線に沿って自動トレース（RでOFF）。' : '【現実なぞりON】現実の国道・高速に沿って自動トレース（RでOFF）。')
+      ? (t === 'rail'
+        ? (def?.canTraceRoad ? '【現実なぞりON】現実の鉄道・道路・駅位置を表示してトレース（RでOFF）。' : '【現実なぞりON】現実の鉄道路線・駅位置を表示してトレース（RでOFF）。')
+        : '【現実なぞりON】現実の国道・高速に沿って自動トレース（RでOFF）。')
       : '';
-    if (def) hintText = `${modeNote}${def.name}（${trackLabel(def.mode, tracks)}・${speed}km/h・${yen(unitCost)}/km・容量${fmtCap(cap)}）：${def.desc}`;
+    if (def) hintText = `${modeNote}${def.name}（${trackLabel(def.mode, tracks)}・${speed}km/h・${gradeName}・${yen(unitCost)}/km・容量${fmtCap(cap)}）：${def.desc}`;
   }
   $('toolHint').textContent = hintText;
   if ($('pcHint')) $('pcHint').textContent = hintText;
@@ -943,6 +1072,7 @@ async function handleCameraSettle() {
     lastStreetLod = streetLodFor(z);
   }
   const z = map.getZoom();
+  refreshRefStationMarkers();
   if (z < 9) return;
   const b = map.getBounds();
   await ensureTerrain({ west: b.getWest(), east: b.getEast(), south: b.getSouth(), north: b.getNorth() }, 60);
@@ -952,6 +1082,11 @@ async function handleCameraSettle() {
 map.on('moveend', () => {
   if (isWasdPanning) return;
   handleCameraSettle();
+});
+map.on('sourcedata', (e) => {
+  if (e.sourceId === 'gsivt' && e.isSourceLoaded && (lastRefGuideMode === 'rail' || lastRefGuideMode === 'rail_road' || lastRefGuideMode === 'stations')) {
+    scheduleRefStationRefresh(180);
+  }
 });
 
 // ---------- WASD / 矢印キーによる滑らかな連続パン ----------
@@ -1014,7 +1149,7 @@ function stepWasdPan(now) {
 }
 
 window.addEventListener('keydown', (e) => {
-  if (e.target.closest('input, textarea') || e.ctrlKey || e.metaKey || e.altKey) return;
+  if (e.target.closest('input, textarea, select') || e.ctrlKey || e.metaKey || e.altKey) return;
   panFast = e.shiftKey;
   if (PAN_KEY_MAP[e.code]) {
     if (e.code.startsWith('Arrow')) e.preventDefault();
@@ -1065,7 +1200,7 @@ function setSpeed(s) {
 }
 document.querySelectorAll('#speed button').forEach((b) => b.addEventListener('click', () => setSpeed(Number(b.dataset.speed))));
 window.addEventListener('keydown', (e) => {
-  if (e.target.closest('input, textarea') || e.ctrlKey || e.metaKey || e.altKey) return;
+  if (e.target.closest('input, textarea, select') || e.ctrlKey || e.metaKey || e.altKey) return;
   if (e.key === ' ') { setSpeed(speed ? 0 : 1); e.preventDefault(); }
   else if (e.key === 't' || e.key === 'T') {
     toggleTiltView();
@@ -1142,6 +1277,7 @@ $('newGameBtn').addEventListener('click', async () => {
   try { localStorage.removeItem(SAVE_KEY); } catch (e) { /* なし */ }
   for (const entry of labelMarkers.values()) entry.marker.remove();
   labelMarkers.clear();
+  clearRefStationMarkers();
   tools.clearHistory();
   dashboard.setOpen(false);
   selected = null;

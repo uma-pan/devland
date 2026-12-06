@@ -189,7 +189,7 @@ export const INFRA_EDGES = {
     desc: '超高規格高速道路。',
   },
 
-  // ---------- 鉄道（6バリエーション＋線数・設計最高速度カスタマイズ） ----------
+  // ---------- 鉄道（7バリエーション＋線数・設計最高速度・地上/高架/地下カスタマイズ） ----------
   tram: {
     name: '路面電車・LRT',
     short: '路面電車・LRT',
@@ -199,6 +199,9 @@ export const INFRA_EDGES = {
     speedOptions: [40, 50, 60, 70],
     defaultTracks: 2,
     trackOptions: [1, 2],
+    defaultGrade: 'surface',
+    canTraceRoad: true,
+    roadCapacityPenalty: 0.28, // 道路上の併用軌道は車の輸送能力がやや低下
     rCapKm: 12,
     capacityPerTrack: 13000, // 複線 2.6万/日
     perKm: 2.0e8,
@@ -209,8 +212,35 @@ export const INFRA_EDGES = {
     curveFactor: 1.55, // 急カーブでも減速しにくい
     icon: '🚋',
     accent: '#059669',
-    tag: '50km/h・2.6万/日・急カーブ強',
-    desc: '安価で急カーブにも強い次世代路面電車。市街地内の細かな移動を支えます。',
+    tag: '50km/h・道路なぞり可・急カーブ強',
+    desc: '道路をなぞって併用軌道を敷設できる路面電車。急カーブに強い反面、並走道路の車容量がやや下がります。',
+  },
+  monorail: {
+    name: 'モノレール',
+    short: 'モノレール',
+    mode: 'rail',
+    railGroup: 'monorail',
+    maxSpeedKmh: 80,
+    speedOptions: [60, 70, 80, 90],
+    defaultTracks: 2,
+    trackOptions: [1, 2],
+    defaultGrade: 'elevated',
+    allowedGrades: ['elevated'],
+    canTraceRoad: true,
+    roadCapacityPenalty: 0, // 高架で道路上空を通るため車の輸送能力を下げない
+    rCapKm: 14,
+    capacityPerTrack: 28000, // 複線 5.6万/日
+    perKm: 5.2e8,
+    upkeepRate: 0.026,
+    color: '#0d9488',
+    width: 2.6,
+    directAccess: false,
+    curveFactor: 1.45,
+    hillScale: 0.55,
+    icon: '🚝',
+    accent: '#0d9488',
+    tag: '高架・80km/h・道路なぞり可',
+    desc: '道路の上空を高架走行する都市モノレール。道路をなぞって敷設でき、車の輸送能力も踏切影響もありません。',
   },
   local_rail: {
     name: 'ローカル線（単線）',
@@ -221,6 +251,7 @@ export const INFRA_EDGES = {
     speedOptions: [65, 85, 100, 110],
     defaultTracks: 1,
     trackOptions: [1, 2],
+    defaultGrade: 'surface',
     rCapKm: 22,
     capacityPerTrack: 24000, // 単線 2.4万 / 複線 4.8万/日
     perKm: 2.6e8,
@@ -232,7 +263,7 @@ export const INFRA_EDGES = {
     icon: '🚃',
     accent: '#475569',
     tag: '85km/h・単線2.4万/日',
-    desc: '建設費・維持費を抑えた地方幹線・支線。需要増加に応じて複線化も可能です。',
+    desc: '建設費・維持費を抑えた地方幹線・支線。需要増加に応じて複線化や高架化も可能です。',
   },
   rail: {
     name: '在来幹線（複線）',
@@ -243,6 +274,7 @@ export const INFRA_EDGES = {
     speedOptions: [90, 110, 120, 130, 160],
     defaultTracks: 2,
     trackOptions: [1, 2, 4],
+    defaultGrade: 'surface',
     rCapKm: 30,
     capacityPerTrack: 45000, // 複線 9.0万 / 複々線 18万/日
     perKm: 6.0e8,
@@ -254,7 +286,7 @@ export const INFRA_EDGES = {
     icon: '🚆',
     accent: '#312e81',
     tag: '120km/h・複線9.0万/日',
-    desc: '都市間特急・通勤輸送の主力となる標準在来線。160km/h高規格線にも対応します。',
+    desc: '都市間特急・通勤輸送の主力となる標準在来線。高架化・地下化で踏切を解消できます。',
   },
   commuter_rail: {
     name: '都市複々線・急行線',
@@ -265,6 +297,7 @@ export const INFRA_EDGES = {
     speedOptions: [100, 120, 130, 140],
     defaultTracks: 4,
     trackOptions: [2, 4, 6],
+    defaultGrade: 'surface',
     rCapKm: 34,
     capacityPerTrack: 52000, // 複々線 20.8万/日
     perKm: 1.35e9,
@@ -287,6 +320,7 @@ export const INFRA_EDGES = {
     speedOptions: [70, 80, 90, 100],
     defaultTracks: 2,
     trackOptions: [2, 4],
+    defaultGrade: 'underground',
     rCapKm: 20,
     capacityPerTrack: 58000, // 複線 11.6万/日
     perKm: 1.1e9,
@@ -298,8 +332,8 @@ export const INFRA_EDGES = {
     hillScale: 0.25, // シールド工法により起伏コストを大幅軽減
     icon: '🚇',
     accent: '#0284c7',
-    tag: '90km/h・11.6万/日・起伏耐性',
-    desc: '高容量の都市地下鉄道。シールド工法により丘陵や起伏による建設費増を抑えます。',
+    tag: '地下・90km/h・11.6万/日',
+    desc: '踏切なしで都心直下を貫く高容量地下鉄道。シールド工法により丘陵や起伏の建設費増を抑えます。',
   },
   shinkansen: {
     name: '新幹線',
@@ -310,6 +344,8 @@ export const INFRA_EDGES = {
     speedOptions: [260, 300, 320, 360],
     defaultTracks: 2,
     trackOptions: [2, 4],
+    defaultGrade: 'elevated',
+    allowedGrades: ['elevated', 'underground'],
     rCapKm: 60,
     capacityPerTrack: 70000, // 複線 14万/日
     perKm: 2.5e9,
@@ -320,20 +356,28 @@ export const INFRA_EDGES = {
     curveFactor: 0.85, // 高速走行には大きな曲線半径が必要
     icon: '🚅',
     accent: '#db2777',
-    tag: '300km/h・14万/日・超高速',
-    desc: '広域拠点を超高速で結ぶフル規格新幹線。大カーブや直線区間で真価を発揮します。',
+    tag: '高架・300km/h・14万/日',
+    desc: '完全立体交差で広域拠点を結ぶフル規格新幹線。大カーブや直線区間で真価を発揮します。',
   },
 };
 
+// 構造種別（地上・高架・地下）
+export const INFRA_GRADES = {
+  surface:     { id: 'surface',     name: '地上', short: '地上', costMult: 1.0,  hillScale: 1.0 },
+  elevated:    { id: 'elevated',    name: '高架', short: '高架', costMult: 1.65, hillScale: 0.52 },
+  underground: { id: 'underground', name: '地下', short: '地下', costMult: 2.45, hillScale: 0.22 },
+};
+export const INFRA_GRADE_KEYS = ['surface', 'elevated', 'underground'];
+
 export const ROAD_EDGE_KINDS = ['local_road', 'arterial', 'bypass', 'highway'];
-export const RAIL_EDGE_KINDS = ['tram', 'local_rail', 'rail', 'commuter_rail', 'subway', 'shinkansen'];
+export const RAIL_EDGE_KINDS = ['tram', 'monorail', 'local_rail', 'rail', 'commuter_rail', 'subway', 'shinkansen'];
 
 // 現代インフラのノード種別定義
 export const INFRA_NODES = {
   junction:           { name: '交差点・分岐', mode: 'road', cost: 0,      upkeep: 0,      capacity: 60000,  catchmentKm: 0.8, isFacility: false },
   rail_junction:      { name: '分岐点',       mode: 'rail', cost: 0,      upkeep: 0,      capacity: 120000, catchmentKm: 0,   isFacility: false },
   ic:                 { name: '高速IC',       mode: 'road', cost: 1.2e9,  upkeep: 3.0e7,  capacity: 50000,  catchmentKm: 2.5, isFacility: true, icon: '🔁', accent: '#ea580c', tag: '容量5万/日・高速/バイパス上', desc: '高速道路・都市バイパスと一般幹線道路を結ぶインターチェンジ。' },
-  station:            { name: '鉄道駅',       mode: 'rail', cost: 1.5e9,  upkeep: 5.0e7,  capacity: 60000,  catchmentKm: 1.5, isFacility: true, icon: '🚉', accent: '#312e81', tag: '容量6万/日・在来/地下鉄/LRT', desc: '在来線・ローカル線・地下鉄・LRT上に設置する駅。半径1.5km圏内の到達性と地価を押し上げます。' },
+  station:            { name: '鉄道駅',       mode: 'rail', cost: 1.5e9,  upkeep: 5.0e7,  capacity: 60000,  catchmentKm: 1.5, isFacility: true, icon: '🚉', accent: '#312e81', tag: '容量6万/日・在来/地下鉄/LRT/モノ', desc: '在来線・ローカル線・地下鉄・LRT・モノレール上に設置する駅。駅間距離制限ほぼなしで柔軟に配置可能。' },
   shinkansen_station: { name: '新幹線駅',     mode: 'rail', cost: 8.0e9,  upkeep: 2.0e8,  capacity: 100000, catchmentKm: 2.5, isFacility: true, icon: '🚅', accent: '#db2777', tag: '容量10万/日・新幹線上', desc: '新幹線上に設置する広域ハブ駅。在来線や幹線と自動乗換で連携します。' },
   port:               { name: '港湾',         mode: 'sea',  cost: 5.0e9,  upkeep: 1.2e8,  capacity: 80000,  catchmentKm: 3.0, isFacility: true, icon: '⚓', accent: '#1d4ed8', tag: '容量8万/日・海岸沿い', desc: '海上物流と広域交易のゲートウェイ。工業・商業の貨物輸送を強力に支えます。' },
   airport:            { name: '空港',         mode: 'air',  cost: 1.5e10, upkeep: 3.5e8,  capacity: 120000, catchmentKm: 4.0, isFacility: true, icon: '✈️', accent: '#0284c7', tag: '容量12万/日・平坦地', desc: '全国・海外と結ぶ航空拠点。業務・観光需要と周辺地価を大きく引き上げます。' },
@@ -341,10 +385,11 @@ export const INFRA_NODES = {
 
 // 異モード間・幹線間の自動乗換リンク設定（半径 km と乗換抵抗 分）
 export const TRANSFER_RULES = [
-  { kindsA: ['station'],            kindsB: ['junction', 'ic'],                  maxKm: 0.8, timeMin: 5 },
-  { kindsA: ['shinkansen_station'], kindsB: ['station'],                         maxKm: 0.8, timeMin: 7 },
-  { kindsA: ['shinkansen_station'], kindsB: ['junction', 'ic'],                  maxKm: 1.0, timeMin: 8 },
-  { kindsA: ['port'],               kindsB: ['junction', 'ic', 'station'],       maxKm: 1.2, timeMin: 10 },
+  { kindsA: ['station'],            kindsB: ['station'],                         maxKm: 0.35, timeMin: 4 },
+  { kindsA: ['station'],            kindsB: ['junction', 'ic'],                  maxKm: 0.8,  timeMin: 5 },
+  { kindsA: ['shinkansen_station'], kindsB: ['station'],                         maxKm: 0.8,  timeMin: 7 },
+  { kindsA: ['shinkansen_station'], kindsB: ['junction', 'ic'],                  maxKm: 1.0,  timeMin: 8 },
+  { kindsA: ['port'],               kindsB: ['junction', 'ic', 'station'],       maxKm: 1.2,  timeMin: 10 },
   { kindsA: ['airport'],            kindsB: ['station', 'shinkansen_station', 'ic', 'junction'], maxKm: 1.5, timeMin: 12 },
 ];
 

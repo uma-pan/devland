@@ -64,6 +64,7 @@
         </div>
         <div class="row"><label>車線</label><div id="mRoadTracks" class="seg" data-opt="roadTracks"></div></div>
         <div class="row"><label>速度</label><div id="mRoadSpeed" class="seg" data-opt="roadSpeed"></div></div>
+        <div class="row"><label>構造</label><div id="mRoadGrade" class="seg" data-opt="roadGrade"></div></div>
         <div class="row"><label>曲線</label>
           <div class="seg" data-opt="curve"><button data-v="smooth">なめらか</button><button data-v="straight">直線</button></div>
         </div>
@@ -75,6 +76,7 @@
       <div id="railOpts" hidden>
         <div class="seg roads" data-opt="rail">
           <button data-v="tram">LRT</button>
+          <button data-v="monorail">モノレール</button>
           <button data-v="local_rail">ローカル</button>
           <button data-v="rail">在来幹線</button>
           <button data-v="commuter_rail">複々線</button>
@@ -83,6 +85,7 @@
         </div>
         <div class="row"><label>線数</label><div id="mRailTracks" class="seg" data-opt="railTracks"></div></div>
         <div class="row"><label>速度</label><div id="mRailSpeed" class="seg" data-opt="railSpeed"></div></div>
+        <div class="row"><label>構造</label><div id="mRailGrade" class="seg" data-opt="railGrade"></div></div>
         <div class="row"><label>曲線</label>
           <div class="seg" data-opt="curve"><button data-v="smooth">なめらか</button><button data-v="straight">直線</button></div>
         </div>
@@ -94,6 +97,9 @@
       <div id="facilityOpts" hidden>
         <div class="seg" data-opt="facility">
           <button data-v="station">鉄道駅</button><button data-v="shinkansen_station">新幹線駅</button><button data-v="ic">高速IC</button>
+        </div>
+        <div class="row"><label>ガイド</label>
+          <button type="button" class="trace-toggle-btn" data-toggle-trace>現実駅位置 OFF</button>
         </div>
       </div>
 
@@ -153,9 +159,9 @@
               <button data-v="straight" title="直線（Q / C で切替・Shift押下で一時直線）">直線</button>
             </div>
             <span class="dq-key" title="Q / C / Tab キーで なめらか⇔直線 を瞬時切替">Q / C</span>
-            <button id="ddTraceBtn" class="trace-toggle-btn" type="button" data-toggle-trace title="押すと現実の国道/鉄道がうっすら表示され沿線トレースできます（R で ON/OFF）">現実なぞり OFF</button>
             <button id="chainFinishBtn" class="chain-finish" type="button" hidden>敷設を終了 ✓</button>
           </div>
+          <button id="ddTraceBtn" class="trace-toggle-btn" type="button" data-toggle-trace hidden title="押すと現実の国道/鉄道・現実駅位置がうっすら表示されます（R で ON/OFF）">現実なぞり OFF</button>
           <div id="ddBrushWrap" class="dd-brush-wrap" hidden>
             <span class="dd-lbl">筆</span>
             <div class="seg dq-brush" data-opt="brush">
@@ -173,6 +179,10 @@
         <div class="dd-spec-group">
           <span class="dd-lbl">最高速度</span>
           <div id="ddSpeedSeg" class="seg dd-spec-seg"></div>
+        </div>
+        <div class="dd-spec-group">
+          <span class="dd-lbl">構造</span>
+          <div id="ddGradeSeg" class="seg dd-spec-seg" title="E キーで地上・高架・地下を切替"></div>
         </div>
         <div id="ddSpecMeta" class="dd-spec-meta"></div>
       </div>
