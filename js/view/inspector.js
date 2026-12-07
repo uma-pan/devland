@@ -2,7 +2,7 @@
 import { renderStationODHTML } from './stationOD.js';
 import { SERVICE_TYPES, SERVICE_IDS, effectiveCoverage } from '../model/services.js';
 import { getRegion } from '../config/regions.js';
-import { INFRA_EDGES, INFRA_NODES, INFRA_GRADES, INFRA_GRADE_KEYS, ROAD_EDGE_KINDS, RAIL_EDGE_KINDS, MESH_ZONES } from '../config/constants.js';
+import { INFRA_EDGES, INFRA_NODES, INFRA_GRADES, INFRA_GRADE_KEYS, ROAD_EDGE_KINDS, RAIL_EDGE_KINDS, MESH_ZONES, levelLabel } from '../config/constants.js';
 import { SPECIAL_BUILDINGS } from '../config/buildings.js';
 import { UTILITY_TYPES } from '../model/utilities.js';
 import { BUILDING_STATUS, targetLevel } from '../model/buildingLevel.js';
@@ -273,6 +273,7 @@ export function readUpgradeFormSpec(box) {
     tracks: Number(box.querySelector('[data-up="tracks"]')?.value),
     maxSpeedKmh: Number(box.querySelector('[data-up="speed"]')?.value),
     grade: box.querySelector('[data-up="grade"]')?.value,
+    level: Number(box.querySelector('[data-up="lvl"]')?.value) || null,
   };
 }
 
@@ -553,7 +554,7 @@ export function renderInspector({ el, game, selected, formatYen, formatPeople, o
     el.innerHTML = `<h3>${esc(def.name)}（${tLbl}・${gradeDef.name}）</h3><dl>
       ${svcE.rows}
       ${admin ? `<dt>通過エリア</dt><dd>${esc(admin.pref)} ${esc(admin.muni)}</dd>` : ''}
-      <dt>構造</dt><dd>${esc(gradeDef.name)}</dd>
+      <dt>構造</dt><dd>${e.lvl ? esc(levelLabel(e.lvl)) : esc(gradeDef.name)}</dd>
       ${e.mode === 'road' ? `<dt>通行</dt><dd>${e.oneway ? '➡️ 一方通行' : '↔️ 双方向'}</dd>` : ''}
       <dt>区間延長</dt><dd>${e.lengthKm.toFixed(2)} km</dd>
       <dt>設定最高速度</dt><dd>${targetSpd} km/h</dd>
@@ -582,6 +583,8 @@ export function renderInspector({ el, game, selected, formatYen, formatPeople, o
           <select data-up="speed">${sOpts.map((v) => `<option value="${v}"${v === targetSpd ? ' selected' : ''}>${v} km/h</option>`).join('')}</select>
           <label>構造</label>
           <select data-up="grade">${gOpts.map((v) => `<option value="${v}"${v === curGradeKey ? ' selected' : ''}>${esc(INFRA_GRADES[v]?.name || v)}</option>`).join('')}</select>
+          <label>層</label>
+          <select data-up="lvl" title="高架・地下の段数（地上では無効）">${[1, 2, 3].map((v) => `<option value="${v}"${v === Math.max(1, Math.abs(e.lvl || 0)) ? ' selected' : ''}>${v}層</option>`).join('')}</select>
         </div>
         <div class="upgrade-cost" data-up-cost>現在の仕様と同じです（変更すると改良費を表示）</div>
         <div class="upgrade-actions">

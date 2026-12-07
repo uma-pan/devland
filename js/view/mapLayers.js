@@ -571,10 +571,14 @@ export function initWorldLayers(map) {
     type: 'line',
     source: 'infra-edges',
     filter: ['==', ['get', 'grade'], 'elevated'],
-    layout: { 'line-cap': 'round', 'line-join': 'round' },
+    layout: { 'line-cap': 'round', 'line-join': 'round', 'line-sort-key': ['get', 'z'] },
     paint: {
       'line-color': 'rgba(71, 85, 105, 0.55)',
-      'line-width': ['interpolate', ['linear'], ['zoom'], 7, ['+', ['*', ['get', 'w'], 0.45], 2.2], 14, ['+', ['*', ['get', 'w'], 2.2], 6.4]],
+      // 多段の高架（D1）：上の層ほど影（桁）を太く濃く
+      'line-opacity': ['min', 1, ['+', 0.7, ['*', 0.15, ['coalesce', ['get', 'lvl'], 1]]]],
+      'line-width': ['interpolate', ['linear'], ['zoom'],
+        7, ['*', ['+', ['*', ['get', 'w'], 0.45], 2.2], ['+', 0.75, ['*', 0.25, ['coalesce', ['get', 'lvl'], 1]]]],
+        14, ['*', ['+', ['*', ['get', 'w'], 2.2], 6.4], ['+', 0.75, ['*', 0.25, ['coalesce', ['get', 'lvl'], 1]]]]],
       'line-translate': [1.5, 2.0],
     },
   });

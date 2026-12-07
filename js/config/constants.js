@@ -392,6 +392,46 @@ export const INFRA_GRADES = {
 };
 export const INFRA_GRADE_KEYS = ['surface', 'elevated', 'underground'];
 
+// 多段の高さ（D1）：高架は +1〜+3 層、地下は -1〜-3 層。層が深い（高い）ほど構造が大きくなり割高
+// 高架 1 層は 8m、地下 1 層は 10m。±1 層の単価倍率は INFRA_GRADES と一致させる
+export const INFRA_LEVELS = {
+  '-3': { heightM: -30, costMult: 3.6 },
+  '-2': { heightM: -20, costMult: 3.0 },
+  '-1': { heightM: -10, costMult: 2.45 },
+  '0':  { heightM: 0,   costMult: 1.0 },
+  '1':  { heightM: 8,   costMult: 1.65 },
+  '2':  { heightM: 16,  costMult: 2.0 },
+  '3':  { heightM: 24,  costMult: 2.4 },
+};
+export const MAX_INFRA_LEVEL = 3;
+// 1 層ぶんの高低差を上り下りするアプローチ（取付）区間の長さ（km）。鉄道は25‰、道路は5%程度
+export const APPROACH_KM_PER_LEVEL = { rail: 0.32, road: 0.16 };
+
+// 構造種別の既定の層
+export function defaultLevelForGrade(grade) {
+  return grade === 'elevated' ? 1 : grade === 'underground' ? -1 : 0;
+}
+
+// 構造種別と希望の層から実際の層を決める（向き・範囲を正規化）
+export function resolveEdgeLevel(grade, level = null) {
+  if (grade === 'surface' || !grade) return 0;
+  const base = defaultLevelForGrade(grade);
+  const n = Math.round(Math.abs(Number(level) || 0));
+  if (!n) return base;
+  return Math.sign(base) * Math.min(MAX_INFRA_LEVEL, Math.max(1, n));
+}
+
+export function levelHeightM(level) {
+  return INFRA_LEVELS[String(level)]?.heightM ?? 0;
+}
+
+// 表示名（例：高架2層（16m）・地下1層（-10m）・地上）
+export function levelLabel(level) {
+  if (!level) return '地上';
+  const h = levelHeightM(level);
+  return `${level > 0 ? '高架' : '地下'}${Math.abs(level)}層（${h}m）`;
+}
+
 export const ROAD_EDGE_KINDS = ['local_road', 'arterial', 'bypass', 'highway', 'ramp'];
 export const RAIL_EDGE_KINDS = ['tram', 'monorail', 'local_rail', 'rail', 'commuter_rail', 'subway', 'shinkansen'];
 

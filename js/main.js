@@ -3,7 +3,7 @@ import { registerBasemap, BASE_SOURCES, BASE_LAYERS } from './basemap.js';
 import { setRefLat } from './geo.js';
 import { ensureAround, ensurePath, ensureTerrain } from './terrain.js';
 import { getRegion, DEFAULT_REGION_ID } from './config/regions.js';
-import { START_YEAR, INFRA_EDGES, INFRA_NODES, INFRA_GRADES, INFRA_GRADE_KEYS, MESH_ZONES, ROAD_EDGE_KINDS, RAIL_EDGE_KINDS } from './config/constants.js';
+import { START_YEAR, INFRA_EDGES, INFRA_NODES, INFRA_GRADES, INFRA_GRADE_KEYS, MESH_ZONES, ROAD_EDGE_KINDS, RAIL_EDGE_KINDS, INFRA_LEVELS, resolveEdgeLevel, levelLabel } from './config/constants.js';
 import { BUILDING_CATEGORIES, SPECIAL_BUILDINGS, SPECIAL_BUILDING_LIST } from './config/buildings.js';
 import { resolveEdgeGrade } from './model/cost.js';
 import {
@@ -738,12 +738,13 @@ function edgeCap(def, tracks = null) {
   return (tracks || def.defaultTracks) * def.capacityPerTrack;
 }
 
-function edgeUnitCost(def, tracks = null, speedKmh = null, grade = null) {
+function edgeUnitCost(def, tracks = null, speedKmh = null, grade = null, level = null) {
   const t = tracks || def.defaultTracks;
   const s = speedKmh || def.maxSpeedKmh;
   const gKey = resolveEdgeGrade(def, grade);
   const baseG = resolveEdgeGrade(def, def.defaultGrade || 'surface');
-  const gradeMult = (INFRA_GRADES[gKey]?.costMult || 1) / (INFRA_GRADES[baseG]?.costMult || 1);
+  const lvMult = INFRA_LEVELS[String(resolveEdgeLevel(gKey, level))]?.costMult;
+  const gradeMult = (lvMult || INFRA_GRADES[gKey]?.costMult || 1) / (INFRA_GRADES[baseG]?.costMult || 1);
   const trackScale = 0.4 + 0.6 * (t / def.defaultTracks);
   const speedScale = 0.72 + 0.28 * Math.pow(Math.max(0.5, s / def.maxSpeedKmh), 1.4);
   return Math.round(def.perKm * trackScale * speedScale * gradeMult);
@@ -1019,6 +1020,11 @@ function syncSpecControls(t, opt, showSpecBar) {
     if (ddTrackSeg) { ddTrackSeg.dataset.opt = tracksKey; ddTrackSeg.innerHTML = trackHTML; }
     if (ddSpeedSeg) { ddSpeedSeg.dataset.opt = speedKey; ddSpeedSeg.innerHTML = speedHTML; }
     if (ddGradeSeg) { ddGradeSeg.dataset.opt = gradeKey; ddGradeSeg.innerHTML = gradeHTML; }
+    const ddLevelSeg = $('ddLevelSeg');
+    if (ddLevelSeg) {
+      ddLevelSeg.dataset.opt = isRail ? 'railLevel' : 'roadLevel';
+      ddLevelSeg.innerHTML = [1, 2, 3].map((v) => `<button type="button" data-v="${v}">${v}層</button>`).join('');
+    }
 
     // モバイルボトムシートの車線/線数・速度・構造ボタンも同期
     const mTrackEl = $(isRail ? 'mRailTracks' : 'mRoadTracks');
@@ -1029,9 +1035,11 @@ function syncSpecControls(t, opt, showSpecBar) {
     if (mGradeEl) mGradeEl.innerHTML = gradeHTML;
   }
 
-  const unitCost = edgeUnitCost(def, tracksVal, speedVal, gradeVal);
+  const levelVal = isRail ? opt.railLevel : opt.roadLevel;
+  if ($('ddLevelGroup')) $('ddLevelGroup').hidden = gradeVal === 'surface';
+  const unitCost = edgeUnitCost(def, tracksVal, speedVal, gradeVal, levelVal);
   const cap = edgeCap(def, tracksVal);
-  const gradeName = INFRA_GRADES[gradeVal]?.name || '地上';
+  const gradeName = gradeVal === 'surface' ? '地上' : levelLabel(resolveEdgeLevel(gradeVal, levelVal));
   const metaEl = $('ddSpecMeta');
   if (metaEl) {
     const extraNote = def.canTraceRoad

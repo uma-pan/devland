@@ -1,7 +1,7 @@
 // 現代広域インフラ（道路・鉄道）の設計速度・カーブ減速・建設費・維持費・輸送容量の評価
 import { pathLengthKm, analyzePathCurvature } from '../geo.js';
 import { elevation, slope } from '../terrain.js';
-import { INFRA_EDGES, INFRA_GRADES } from '../config/constants.js';
+import { INFRA_EDGES, INFRA_GRADES, INFRA_LEVELS, APPROACH_KM_PER_LEVEL, resolveEdgeLevel, levelHeightM } from '../config/constants.js';
 
 export function resolveEdgeGrade(def, grade = null) {
   const allowed = def?.allowedGrades || ['surface', 'elevated', 'underground'];
@@ -9,7 +9,7 @@ export function resolveEdgeGrade(def, grade = null) {
   return def?.defaultGrade || 'surface';
 }
 
-export function evaluateInfraEdge(path, kind, tracks = null, maxSpeedKmh = null, grade = null) {
+export function evaluateInfraEdge(path, kind, tracks = null, maxSpeedKmh = null, grade = null, level = null) {
   const def = INFRA_EDGES[kind];
   if (!def) throw new Error(`Unknown infra edge kind: ${kind}`);
   const tCount = Math.max(1, Number(tracks) || def.defaultTracks);
@@ -17,6 +17,8 @@ export function evaluateInfraEdge(path, kind, tracks = null, maxSpeedKmh = null,
   const gKey = resolveEdgeGrade(def, grade);
   const gradeDef = INFRA_GRADES[gKey];
   const baseGradeDef = INFRA_GRADES[def.defaultGrade || 'surface'] || INFRA_GRADES.surface;
+  const lvl = resolveEdgeLevel(gKey, level);
+  const levelCostMult = INFRA_LEVELS[String(lvl)]?.costMult ?? gradeDef.costMult;
   const curv = analyzePathCurvature(path);
   const lengthKm = curv.totalLenKm || pathLengthKm(path);
   const radiusKm = curv.minRadiusKm;
@@ -98,7 +100,11 @@ export function evaluateInfraEdge(path, kind, tracks = null, maxSpeedKmh = null,
   const trackScale = 0.4 + 0.6 * trackRatio;
   const speedRatio = targetSpeedKmh / def.maxSpeedKmh;
   const speedScale = 0.72 + 0.28 * Math.pow(Math.max(0.5, speedRatio), 1.4);
-  const gradeCostScale = gradeDef.costMult / baseGradeDef.costMult;
+  // 構造（地上/高架/地下）と層による単価。既定構造（地下鉄なら地下1層）を 1 とした比
+  const gradeCostScale = levelCostMult / baseGradeDef.costMult;
+  // 高低差を上り下りするアプローチ区間（両端）。区間が短すぎると取付が収まらない
+  const approachKm = Math.abs(lvl) * (APPROACH_KM_PER_LEVEL[def.mode] || 0.2) * 2;
+  const approachTooShort = lvl !== 0 && lengthKm < approachKm;
 
   const cost = Math.round(def.perKm * lengthKm * mult * trackScale * speedScale * gradeCostScale);
   const upkeep = Math.round(cost * def.upkeepRate);
@@ -109,6 +115,10 @@ export function evaluateInfraEdge(path, kind, tracks = null, maxSpeedKmh = null,
     kind,
     mode: def.mode,
     grade: gKey,
+    level: lvl,
+    heightM: levelHeightM(lvl),
+    approachKm,
+    approachTooShort,
     tracks: tCount,
     targetSpeedKmh,
     lengthKm,
@@ -127,23 +137,27 @@ export function evaluateInfraEdge(path, kind, tracks = null, maxSpeedKmh = null,
 }
 
 // 既存エッジのアップグレード／改良（種別・車線/線数・最高速度・地上/高架/地下変更）の費用を計算
-export function evaluateUpgradeCost(edge, { kind = edge.kind, tracks = edge.tracks, maxSpeedKmh = edge.targetSpeedKmh, grade = edge.grade } = {}) {
+export function evaluateUpgradeCost(edge, { kind = edge.kind, tracks = edge.tracks, maxSpeedKmh = edge.targetSpeedKmh, grade = edge.grade, level = null } = {}) {
   const def = INFRA_EDGES[kind];
   if (!def) throw new Error(`Unknown infra edge kind: ${kind}`);
   const nextGrade = resolveEdgeGrade(def, grade);
   const curGrade = edge.grade || INFRA_EDGES[edge.kind]?.defaultGrade || 'surface';
   const curSpeed = edge.targetSpeedKmh || INFRA_EDGES[edge.kind]?.maxSpeedKmh || def.maxSpeedKmh;
-  const newEv = evaluateInfraEdge(edge.path, kind, tracks, maxSpeedKmh, nextGrade);
+  // 層は指定がなければ現状を引き継ぐ（構造を変えると resolveEdgeLevel が向きを合わせる）
+  const curLevel = edge.lvl ?? resolveEdgeLevel(curGrade, null);
+  const wantLevel = level != null ? level : (nextGrade === curGrade ? curLevel : null);
+  const newEv = evaluateInfraEdge(edge.path, kind, tracks, maxSpeedKmh, nextGrade, wantLevel);
 
   const changed =
     kind !== edge.kind ||
     Number(tracks) !== Number(edge.tracks) ||
     Number(newEv.targetSpeedKmh) !== Number(curSpeed) ||
-    nextGrade !== curGrade;
+    nextGrade !== curGrade ||
+    newEv.level !== curLevel;
 
   if (!changed) return { changed: false, cost: 0, newEv };
 
-  const gradeChanged = nextGrade !== curGrade;
+  const gradeChanged = nextGrade !== curGrade || newEv.level !== curLevel;
   const oldCost = edge.cost || 0;
   const upgradeCost = gradeChanged
     ? Math.max(Math.round(newEv.cost * 0.55), Math.round(newEv.cost - oldCost * 0.35))

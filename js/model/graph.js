@@ -1,7 +1,7 @@
 // マルチモーダルインフラグラフ（骨格層）：Node / Edge 管理、スナップ、自動分割結合、乗換リンク、GeoJSON・永続化
 import { MODULES, sanitizeModules, moduleCapMult, hasModule } from './modules.js';
 import { toXY, toLL, distKm, pathLengthKm } from '../geo.js';
-import { INFRA_EDGES, INFRA_NODES, TRANSFER_RULES } from '../config/constants.js';
+import { INFRA_EDGES, INFRA_NODES, TRANSFER_RULES, MAX_INFRA_LEVEL, resolveEdgeLevel } from '../config/constants.js';
 import { evaluateInfraEdge, evaluateUpgradeCost } from './cost.js';
 import { JUNCTION_FORMS, junctionType, formsFor, formCost, formUpkeep, formCapMult } from './junctions.js';
 import { PASSAGE_KINDS, passageEndpointOk, passageLinks } from './passages.js';
@@ -288,8 +288,8 @@ export class InfraGraph {
   }
 
   // 内部用：評価済みエッジを直接登録する
-  _insertEdge({ id = null, kind, from, to, path, tracks = null, maxSpeedKmh = null, grade = null, costOverride = null, oneway = null }) {
-    const ev = evaluateInfraEdge(path, kind, tracks, maxSpeedKmh, grade);
+  _insertEdge({ id = null, kind, from, to, path, tracks = null, maxSpeedKmh = null, grade = null, level = null, costOverride = null, oneway = null }) {
+    const ev = evaluateInfraEdge(path, kind, tracks, maxSpeedKmh, grade, level);
     const eid = id || this._allocEdgeId();
     const xy = path.map(toXY);
     const edge = {
@@ -297,6 +297,8 @@ export class InfraGraph {
       kind,
       mode: ev.mode,
       grade: ev.grade,
+      // 層（高架 +1〜+3・地下 -1〜-3・地上 0）
+      lvl: ev.level,
       from,
       to,
       path: path.map((pt) => [pt[0], pt[1]]),
@@ -358,8 +360,8 @@ export class InfraGraph {
     this.adj.get(edge.from)?.delete(edge.id);
     this.adj.get(edge.to)?.delete(edge.id);
 
-    const e1 = this._insertEdge({ kind: edge.kind, from: edge.from, to: midNode.id, path: pathA, tracks: edge.tracks, maxSpeedKmh: edge.targetSpeedKmh, grade: edge.grade, costOverride: costA, oneway: edge.oneway });
-    const e2 = this._insertEdge({ kind: edge.kind, from: midNode.id, to: edge.to, path: pathB, tracks: edge.tracks, maxSpeedKmh: edge.targetSpeedKmh, grade: edge.grade, costOverride: costB, oneway: edge.oneway });
+    const e1 = this._insertEdge({ kind: edge.kind, from: edge.from, to: midNode.id, path: pathA, tracks: edge.tracks, maxSpeedKmh: edge.targetSpeedKmh, grade: edge.grade, level: edge.lvl, costOverride: costA, oneway: edge.oneway });
+    const e2 = this._insertEdge({ kind: edge.kind, from: midNode.id, to: edge.to, path: pathB, tracks: edge.tracks, maxSpeedKmh: edge.targetSpeedKmh, grade: edge.grade, level: edge.lvl, costOverride: costB, oneway: edge.oneway });
     this.recomputeRoadRailInteractions();
 
     return { node: midNode, split: true, removedEdge: edge, newEdges: [e1, e2] };
@@ -373,6 +375,7 @@ export class InfraGraph {
       tracks = null,
       maxSpeedKmh = null,
       grade = null,
+      level = null,
       snapKm = 0.08,
       fromSnapKm = snapKm,
       toSnapKm = snapKm,
@@ -430,7 +433,7 @@ export class InfraGraph {
       return null;
     }
 
-    const edge = this._insertEdge({ kind, from: fromNode.id, to: toNode.id, path: cleanPath, tracks, maxSpeedKmh, grade, oneway });
+    const edge = this._insertEdge({ kind, from: fromNode.id, to: toNode.id, path: cleanPath, tracks, maxSpeedKmh, grade, level, oneway });
     this.recomputeRoadRailInteractions();
     return { edge, fromNode, toNode, createdNodes, splitEvents };
   }
@@ -498,7 +501,7 @@ export class InfraGraph {
   }
 
   // 既存エッジのアップグレード／改良（種別・車線/線数・最高速度・地上/高架/地下）
-  upgradeEdge(edgeId, { kind = null, tracks = null, maxSpeedKmh = null, grade = null } = {}) {
+  upgradeEdge(edgeId, { kind = null, tracks = null, maxSpeedKmh = null, grade = null, level = null } = {}) {
     const edge = this.edges.get(edgeId);
     if (!edge) return null;
     const nextKind = kind && INFRA_EDGES[kind] ? kind : edge.kind;
@@ -508,6 +511,7 @@ export class InfraGraph {
       tracks: tracks != null ? Number(tracks) : edge.tracks,
       maxSpeedKmh: maxSpeedKmh != null ? Number(maxSpeedKmh) : edge.targetSpeedKmh,
       grade: grade || edge.grade,
+      level,
     });
     if (!evRes.changed) return { changed: false, cost: 0, edge };
 
@@ -515,6 +519,7 @@ export class InfraGraph {
     if (nextKind !== edge.kind && edge.mode === 'road') edge.oneway = !!INFRA_EDGES[nextKind].oneway;
     edge.kind = nextKind;
     edge.grade = ev.grade;
+    edge.lvl = ev.level;
     edge.tracks = ev.tracks;
     edge.targetSpeedKmh = ev.targetSpeedKmh;
     edge.designSpeedKmh = ev.designSpeedKmh;
@@ -673,6 +678,47 @@ export class InfraGraph {
     this._crossings = crossings;
     this._interactionVer = this._version;
     return crossings;
+  }
+
+  // 多段の高さ（D1）：新設予定の経路が、同じ層（高架/地下の同じ段）の既存エッジと平面上で交差する地点
+  // 同じ層どうしは立体的にぶつかるので、どちらかを別の層へ逃がす必要がある
+  levelConflicts(path, level, { ignoreIds = null } = {}) {
+    if (!level || !path || path.length < 2) return [];
+    const xy = path.map(toXY);
+    const bb = polylineBBox(xy);
+    const out = [];
+    const endTol = 0.03;
+    const nearEnd = (p) => Math.hypot(p[0] - xy[0][0], p[1] - xy[0][1]) < endTol
+      || Math.hypot(p[0] - xy[xy.length - 1][0], p[1] - xy[xy.length - 1][1]) < endTol;
+    for (const e of this.edges.values()) {
+      if (ignoreIds && ignoreIds.has(e.id)) continue;
+      const el = e.lvl ?? (e.grade === 'elevated' ? 1 : e.grade === 'underground' ? -1 : 0);
+      if (el !== level) continue;
+      const eb = e.bboxXY || (e.bboxXY = polylineBBox(e.xy));
+      if (eb[2] < bb[0] || eb[0] > bb[2] || eb[3] < bb[1] || eb[1] > bb[3]) continue;
+      for (let a = 0; a < xy.length - 1; a++) {
+        for (let b = 0; b < e.xy.length - 1; b++) {
+          const hit = segIntersect2D(xy[a], xy[a + 1], e.xy[b], e.xy[b + 1]);
+          // 端点での接続（同じ高架どうしをつなぐ）は衝突ではない
+          if (!hit || nearEnd(hit)) continue;
+          if (!out.some((p) => Math.hypot(p[0] - hit[0], p[1] - hit[1]) < 0.03)) out.push(hit);
+        }
+      }
+    }
+    return out.map(toLL);
+  }
+
+  // 同じ層の既存エッジとぶつからない層を探す（希望の層から外側へ。見つからなければ希望の層のまま）
+  freeLevelFor(path, grade, level = null, opts = {}) {
+    const want = resolveEdgeLevel(grade, level);
+    if (!want) return { level: 0, bumped: false, conflicts: 0 };
+    const sign = Math.sign(want);
+    const firstConf = this.levelConflicts(path, want, opts).length;
+    if (!firstConf) return { level: want, bumped: false, conflicts: 0 };
+    for (let n = Math.abs(want) + 1; n <= MAX_INFRA_LEVEL; n++) {
+      if (!this.levelConflicts(path, sign * n, opts).length) return { level: sign * n, bumped: true, conflicts: 0, from: want };
+    }
+    return { level: want, bumped: false, conflicts: firstConf };
   }
 
   // 新設予定の経路（lon/lat 列）が既存の地上道路・地上鉄道と平面交差する地点（＝新しい踏切）
@@ -901,7 +947,8 @@ export class InfraGraph {
           ovp: e.grade !== 'elevated' || e.mode !== 'road' ? 0
             : (def.directAccess && this.nodes.get(e.from)?.control === 'merge' && this.nodes.get(e.to)?.control === 'merge') ? 1 : 2,
           // 線の重なり順（高架を手前に）
-          z: e.grade === 'elevated' ? 2 : e.grade === 'underground' ? 0 : 1,
+          z: 1 + (e.lvl ?? (e.grade === 'elevated' ? 1 : e.grade === 'underground' ? -1 : 0)),
+          lvl: e.lvl ?? 0,
           oneway: !!e.oneway,
           tramShared: !!e.tramShared,
           crossingCount: e.crossingCount || 0,
@@ -983,6 +1030,7 @@ export class InfraGraph {
         if (e.grade && def && e.grade !== (def.defaultGrade || 'surface')) {
           out.grd = e.grade;
         }
+        if (Math.abs(e.lvl || 0) > 1) out.lv = e.lvl;
         if (def && !!e.oneway !== !!def.oneway) out.ow = e.oneway ? 1 : 0;
         return out;
       }),
@@ -1008,6 +1056,7 @@ export class InfraGraph {
         tracks: e.tracks,
         maxSpeedKmh: e.spd ?? null,
         grade: e.grd ?? null,
+        level: e.lv ?? null,
         costOverride: e.cost,
         oneway: e.ow != null ? !!e.ow : null,
       });

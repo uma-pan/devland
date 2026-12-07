@@ -2,7 +2,7 @@
 import { distKm, arcThenStraight, headingAt, toXY, toLL } from '../geo.js';
 import { elevation, sampleTerrain, ensureAround, ensurePath } from '../terrain.js';
 import { corridorFrom, projectOnCorridor, planParallel, commitParallel, snapSToNode, PARALLEL_SPACING } from '../model/parallel.js';
-import { INFRA_EDGES, INFRA_NODES, INFRA_GRADES, MESH_ZONES } from '../config/constants.js';
+import { INFRA_EDGES, INFRA_NODES, INFRA_GRADES, MESH_ZONES, levelLabel } from '../config/constants.js';
 import { PASSAGE_KINDS, passageCost, passageLengthKm } from '../model/passages.js';
 import { DEPOT_LEVELS } from '../model/fleet.js';
 import { FREIGHT_YARD_COST } from '../model/freight.js';
@@ -88,6 +88,9 @@ export function createToolController({
     railTracks: INFRA_EDGES.rail.defaultTracks,
     railSpeed: INFRA_EDGES.rail.maxSpeedKmh,
     railGrade: resolveEdgeGrade(INFRA_EDGES.rail),
+    // 多段の高さ（D1）：高架・地下の層（1〜3）
+    roadLevel: 1,
+    railLevel: 1,
     facility: 'station',
     icForm: 'auto',
     hub: 'port',
@@ -191,6 +194,14 @@ export function createToolController({
   const curTracks = () => (tool === 'rail' ? opt.railTracks : opt.roadTracks);
   const curMaxSpeed = () => (tool === 'rail' ? opt.railSpeed : opt.roadSpeed);
   const curGrade = () => (tool === 'rail' ? opt.railGrade : opt.roadGrade);
+  const curLevelPref = () => (tool === 'rail' ? opt.railLevel : opt.roadLevel);
+  // 同じ層の既存の高架・地下とぶつからない層を自動で選ぶ（D1）
+  function autoLevel(path, kind, grade) {
+    const g = getGame()?.world?.graph;
+    const gk = resolveEdgeGrade(INFRA_EDGES[kind], grade);
+    if (!g || gk === 'surface') return { level: 0, bumped: false, conflicts: 0 };
+    return g.freeLevelFor(path, gk, curLevelPref());
+  }
   const tipEl = () => document.getElementById('tip');
   const mapEl = () => document.getElementById('map');
 
@@ -604,8 +615,14 @@ export function createToolController({
         if (st.length) st[st.length - 1] += 'km';
         rows.push(['構造物', st.join('・') || 'なし（平坦）']);
       } else {
-        rows.push(['構造物', `全線${gradeDef.name}`]);
+        rows.push(['構造物', `全線${levelLabel(ev.level)}`]);
       }
+    }
+    if (ev.level) {
+      const lv = preview.lv || {};
+      const ap = `${ev.approachKm.toFixed(2)}km${ev.approachTooShort ? ' <b class="neg">区間が短すぎます</b>' : ''}`;
+      rows.push(['高さ', `${levelLabel(ev.level)}${lv.bumped ? ' <small>（同じ層と交差するため自動で変更）</small>' : ''}${lv.conflicts ? ` <b class="neg">同じ層と${lv.conflicts}か所交差</b>` : ''}`]);
+      rows.push(['取付区間', ap]);
     }
     if (Number.isFinite(ev.radiusKm) && ev.radiusKm < 50) rows.push(['最小曲線半径', `R ${Math.round(ev.radiusKm * 1000).toLocaleString()}m`]);
     const cross = preview.crossings?.length || 0;
@@ -619,7 +636,7 @@ export function createToolController({
     const hint = prof.overLimit && ev.grade === 'surface'
       ? '<p class="lp-hint">急な坂を勾配上限まで緩めるため、トンネル・橋梁が増えて建設費が上がり、速度も落ちます。迂回するか地下/高架を検討しましょう。</p>'
       : '';
-    const html = `<div class="lp-head"><b>📐 縦断図・工事内訳${opt.plan ? '（計画）' : ''}</b><small>${ev.lengthKm.toFixed(2)}km・${gradeDef.name}</small></div>
+    const html = `<div class="lp-head"><b>📐 縦断図・工事内訳${opt.plan ? '（計画）' : ''}</b><small>${ev.lengthKm.toFixed(2)}km・${ev.level ? levelLabel(ev.level) : gradeDef.name}</small></div>
       ${prof.known ? profileSVG(prof, { width: 272, height: 58 }) : '<div class="muted small">地形データ読込中…</div>'}
       <dl class="lp-stats">${rows.map(([k, v]) => `<dt>${k}</dt><dd>${v}</dd>`).join('')}</dl>
       <div class="lp-bar">${bar}</div><div class="lp-legend">${legend}</div>${hint}`;
@@ -729,7 +746,8 @@ export function createToolController({
       lastSnapKey = snapKey;
       if (!chain) return;
       const g = chainPiece(T);
-      preview = { ...g, ev: evaluateInfraEdge(g.path, curEdgeKind(), curTracks(), curMaxSpeed(), curGrade()) };
+      const lv = autoLevel(g.path, curEdgeKind(), curGrade());
+      preview = { ...g, lv, ev: evaluateInfraEdge(g.path, curEdgeKind(), curTracks(), curMaxSpeed(), curGrade(), lv.level) };
       analyzePreview(preview, { force: true });
       refreshDraft();
       showTip(lastMouse.point);
@@ -748,15 +766,20 @@ export function createToolController({
       const grade = curGrade();
       const geom = chainPiece(T);
       await ensurePath(geom.path, 0.25);
-      const ev = evaluateInfraEdge(geom.path, kind, tracks, maxSpeedKmh, grade);
+      const lv = autoLevel(geom.path, kind, grade);
+      const level = lv.level || null;
+      const ev = evaluateInfraEdge(geom.path, kind, tracks, maxSpeedKmh, grade, level);
       if (ev.lengthKm < 0.012) return;
       if (blockedByLock(kind)) return;
+      if (lv.bumped) log(`同じ高さの${lv.from > 0 ? '高架' : '地下'}と交差するため、${levelLabel(lv.level)}で建設します`);
+      else if (lv.conflicts) log(`⚠ ${levelLabel(ev.level)}の既存構造と${lv.conflicts}か所で交差します（空いている層がありません）`);
+      if (ev.approachTooShort) log(`⚠ 区間が短く、${levelLabel(ev.level)}への取付（約${ev.approachKm.toFixed(2)}km）が収まりきりません`);
       if (opt.plan) {
         // 計画モード：お金を払わず計画線として保存（あとで「着工」でまとめて建設）
         const piece = {
           id: `P${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`,
           path: geom.path.map((p) => [p[0], p[1]]),
-          kind, tracks, maxSpeedKmh, grade,
+          kind, tracks, maxSpeedKmh, grade, level,
           cost: ev.cost,
           lengthKm: ev.lengthKm,
           fromNodeId: chain.fromNodeId || null,
@@ -795,6 +818,7 @@ export function createToolController({
             tracks,
             maxSpeedKmh,
             grade,
+            level,
             fromSnapKm,
             toSnapKm,
             fromNodeId: chain.fromNodeId,
@@ -1520,7 +1544,7 @@ export function createToolController({
       let short = false;
       for (const p of plans) {
         if (checkLocked(p.kind)) continue;
-        const c = evaluateInfraEdge(p.path, p.kind, p.tracks, p.maxSpeedKmh, p.grade).cost;
+        const c = evaluateInfraEdge(p.path, p.kind, p.tracks, p.maxSpeedKmh, p.grade, p.level ?? null).cost;
         if (c > budget) { short = true; break; }
         if (p.parallel) {
           const pr = commitParallel(g, { path: p.path, stations: p.stations || [] }, { kind: p.kind, tracks: p.tracks, maxSpeedKmh: p.maxSpeedKmh, grade: p.grade });
@@ -1534,6 +1558,7 @@ export function createToolController({
           tracks: p.tracks,
           maxSpeedKmh: p.maxSpeedKmh,
           grade: p.grade,
+          level: p.level ?? null,
           fromNodeId: p.fromNodeId && g.getNode(p.fromNodeId) ? p.fromNodeId : null,
           toNodeId: p.toNodeId && g.getNode(p.toNodeId) ? p.toNodeId : null,
           fromSnapKm: 0.03,
@@ -1749,6 +1774,8 @@ export function createToolController({
   function setOption(key, val) {
     if (key === 'roadTracks' || key === 'roadSpeed' || key === 'railTracks' || key === 'railSpeed') {
       opt[key] = Number(val);
+    } else if (key === 'roadLevel' || key === 'railLevel') {
+      opt[key] = Math.max(1, Math.min(3, Math.round(Number(val)) || 1));
     } else if (key === 'roadGrade') {
       opt.roadGrade = resolveEdgeGrade(INFRA_EDGES[opt.road], val);
     } else if (key === 'railGrade') {
@@ -1962,7 +1989,8 @@ export function createToolController({
       lastMouse = { T, lngLat: e.lngLat, point: e.point };
       if (chain) {
         const g = chainPiece(T);
-        preview = { ...g, ev: evaluateInfraEdge(g.path, curEdgeKind(), curTracks(), curMaxSpeed(), curGrade()) };
+        const lv = autoLevel(g.path, curEdgeKind(), curGrade());
+        preview = { ...g, lv, ev: evaluateInfraEdge(g.path, curEdgeKind(), curTracks(), curMaxSpeed(), curGrade(), lv.level) };
         analyzePreview(preview);
         refreshDraft();
         showTip(e.point);
