@@ -391,10 +391,12 @@ export function computeNetworkState(graph, { maxTimeMin = 240 } = {}) {
 
   const modes = ['multimodal', 'rail', 'road'];
   const byMode = { multimodal: new Map(), rail: new Map(), road: new Map() };
+  const adjByMode = {};
 
   for (let m = 0; m < modes.length; m++) {
     const mode = modes[m];
     const { adjTo, adjTime, adjEdge, adjFlags } = buildIndexedAdjacency(graph, mode, idxToNode, nodeToIdx, idxToEdge);
+    adjByMode[mode] = { adjTo, adjTime, adjEdge, adjFlags };
     const modeMap = byMode[mode];
     for (let i = 0; i < accessNodes.length; i++) {
       const node = accessNodes[i];
@@ -450,10 +452,22 @@ export function computeNetworkState(graph, { maxTimeMin = 240 } = {}) {
     };
   }
 
+  // 任意のノードからの最短所要時間（公共サービスの到達圏など）。アクセス拠点なら計算済みの木を使う
+  function treeFrom(mode, nodeId, maxMin = maxTimeMin) {
+    const s = nodeToIdx.get(nodeId);
+    if (s === undefined) return null;
+    const pre = byMode[mode]?.get(s);
+    if (pre) return pre.dist;
+    const a = adjByMode[mode];
+    if (!a) return null;
+    return runIndexedDijkstra(N, a.adjTo, a.adjTime, a.adjEdge, a.adjFlags, s, maxMin).dist;
+  }
+
   return {
     accessNodes,
     indexed,
     travelTime,
     reconstructPath,
+    treeFrom,
   };
 }

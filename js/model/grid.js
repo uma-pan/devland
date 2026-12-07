@@ -271,6 +271,7 @@ export class MeshGrid {
           landValueSum: 0,
           happyW: 0,
           happyPop: 0,
+          svcW: 0,
           gdp: 0,
           zoneCounts: {},
         };
@@ -288,6 +289,7 @@ export class MeshGrid {
       if (cell.pop > 0 && Number.isFinite(cell.happy)) {
         m.happyW += cell.happy * cell.pop;
         m.happyPop += cell.pop;
+        m.svcW += (Number.isFinite(cell.svcCov) ? cell.svcCov : 0) * cell.pop;
       }
       m.gdp += cell.gdp;
       if (cell.zone) m.zoneCounts[cell.zone] = (m.zoneCounts[cell.zone] || 0) + 1;
@@ -296,6 +298,7 @@ export class MeshGrid {
       m.avgDev = m.cellCount ? m.devSum / m.cellCount : 0;
       m.avgLandValue = m.cellCount ? m.landValueSum / m.cellCount : 0;
       m.avgHappy = m.happyPop > 0 ? m.happyW / m.happyPop : -1;
+      m.avgSvc = m.happyPop > 0 ? m.svcW / m.happyPop : -1;
       let topZone = '';
       let topCount = 0;
       for (const [z, c] of Object.entries(m.zoneCounts)) {
@@ -342,6 +345,7 @@ export class MeshGrid {
             lvLog: Math.log10(m.avgLandValue > 10000 ? m.avgLandValue : 10000),
             access: m.avgDev,
             happy: m.avgHappy,
+            svc: m.avgSvc,
             cong: 0,
             buildable: 1,
             macro: true,
@@ -386,6 +390,7 @@ export class MeshGrid {
           access: accessScore,
           cong: cell.congestion || 0,
           happy: cell.pop > 0 && Number.isFinite(cell.happy) ? cell.happy : -1,
+          svc: cell.pop > 0 ? Math.round((cell.svcCov || 0) * 100) / 100 : -1,
           localRoad: cell.localRoadDensity || 0,
           buildable: cell.terrain ? cell.terrain.buildable : 1,
           macro: false,
@@ -542,6 +547,7 @@ export class MeshGrid {
       const buildable = cell.terrain ? cell.terrain.buildable : 1;
       const cellKeyStr = cell.key;
       const happyVal = cell.pop > 0 && Number.isFinite(cell.happy) ? Math.round(cell.happy * 100) / 100 : -1;
+      const svcVal = cell.pop > 0 ? Math.round((cell.svcCov || 0) * 100) / 100 : -1;
       const checkSpecial = hasSpecial && buildings.hasFootprintNearBox(x0, y0, x0 + CELL_KM, y0 + CELL_KM, 0.015);
       const checkHubs = hasHubs && hasHubNearBox(graph, x0, y0, x0 + CELL_KM, y0 + CELL_KM, 0.015);
 
@@ -569,6 +575,7 @@ export class MeshGrid {
             cong,
             buildable,
             happy: happyVal,
+            svc: svcVal,
             h: Math.round(heightM * 10) / 10,
             base: Math.round(baseM * 10) / 10,
             color,

@@ -9,6 +9,7 @@ import { serviceDebt } from './finance.js';
 import { computeSatisfaction, checkProgress } from './progress.js';
 import { recordSnapshot, SNAPSHOT_INTERVAL } from './timelapse.js';
 import { settleFleet } from '../model/fleet.js';
+import { computeServiceCoverage } from '../model/services.js';
 
 export function stepSimulation(game) {
   const { world } = game;
@@ -24,6 +25,13 @@ export function stepSimulation(game) {
 
   // Stage 2: 2階層アクセシビリティ（Node/TAZ集約 → 250mセル還元）
   const accessInfo = computeAccessibility(world, network);
+  // Stage 2.2: 公共サービスの到達圏・定員によるカバー率
+  // 施設・道路が変わらない間は 3 か月ごと（渋滞による到達圏の変化を拾う）に再計算
+  const svcSig = `${world.buildings?._version ?? 0}:${world.graph._version}:${world.mesh.size}`;
+  if (!world.services || world._svcSig !== svcSig || game.monthIndex % 3 === 0) {
+    world.services = computeServiceCoverage(world, network);
+    world._svcSig = svcSig;
+  }
 
   // Stage 2.5: 自律成長街路の伸長（幹線・拠点から補助幹線・生活街路がにょきにょき伸びる）
   const streetsAdded = world.streets ? world.streets.step(world) : 0;
@@ -73,6 +81,7 @@ export function recomputeDerivedState(game) {
   const sat = game.satisfaction?.overall;
   stepLandUse(game.world, accessInfo, { freezeDev: true, satisfaction: sat, policy: game.policy });
   accessInfo = computeAccessibility(game.world, network);
+  game.world.services = computeServiceCoverage(game.world, network);
   const { demand, tazCtx } = stepLandUse(game.world, accessInfo, { freezeDev: true, satisfaction: sat, policy: game.policy });
   const traffic = stepTraffic(game.world, network, accessInfo, { policy: game.policy });
   const stats = stepEconomy(game, { demand, traffic, tazCtx });

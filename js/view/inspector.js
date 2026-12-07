@@ -1,5 +1,6 @@
 // サイドバー詳細インスペクタ（地域サマリー・施設ノード・路線エッジ・特別建物・250mセル・未開発地点＋名称変更）
 import { renderStationODHTML } from './stationOD.js';
+import { SERVICE_TYPES, SERVICE_IDS, effectiveCoverage } from '../model/services.js';
 import { getRegion } from '../config/regions.js';
 import { INFRA_EDGES, INFRA_NODES, INFRA_GRADES, INFRA_GRADE_KEYS, ROAD_EDGE_KINDS, RAIL_EDGE_KINDS, MESH_ZONES } from '../config/constants.js';
 import { SPECIAL_BUILDINGS } from '../config/buildings.js';
@@ -440,7 +441,15 @@ export function renderInspector({ el, game, selected, formatYen, formatPeople, o
       <dt>施設雇用</dt><dd>${formatPeople(jobs)}</dd>
       <dt>1日来訪者</dt><dd>${formatPeople(def.visitors)}/日</dd>
       <dt>年間維持費</dt><dd>${formatYen(def.upkeep)}</dd>
-      </dl><p class="muted small" style="margin:8px 0 4px"><b>周辺効果：</b>${bonusLines.join('・') || '—'}</p>
+      ${def.service ? (() => {
+        const st = SERVICE_TYPES[def.service.type];
+        const load = b.svcLoad || 0;
+        return `<dt>公共サービス</dt><dd>${st.icon} ${st.name}</dd>
+          <dt>定員</dt><dd>${formatPeople(def.service.capacity * (b.connected === false ? 0.5 : 1))}</dd>
+          <dt>到達圏</dt><dd>道路で ${def.service.reachMin} 分（渋滞で縮む）</dd>
+          <dt>利用（圏内人口）</dt><dd class="${load > 1 ? 'minus' : ''}">${formatPeople(b.svcDemand || 0)}（負荷 ${Math.round(load * 100)}%）</dd>`;
+      })() : ''}
+      </dl>${def.service && (b.svcLoad || 0) > 1 ? `<p class="warn-box">定員を超えています（${Math.round(b.svcLoad * 100)}%）。圏内のカバー率が下がっているので、近くに同じ種類の施設を増やしましょう。</p>` : ''}<p class="muted small" style="margin:8px 0 4px"><b>周辺効果：</b>${bonusLines.join('・') || '—'}</p>
       ${b.connected === false ? '<p class="warn-box">この建物は道路に面していません。近くまで一般道を引くと接続され、効果が満額になります。</p>' : ''}<p class="muted small">${esc(def.desc)}</p>${backBtn}`;
     return;
   }
@@ -566,6 +575,8 @@ export function renderInspector({ el, game, selected, formatYen, formatPeople, o
       <dt>周辺混雑度</dt><dd>${pct(cell.congestion)}</dd>
       ${cell.pop > 0 && cell.happyParts ? `<dt>住民満足度</dt><dd class="${cell.happy < 0.5 ? 'minus' : ''}">${pct(cell.happy)}</dd>
       <dt>└ 通勤/渋滞/環境</dt><dd>${pct(cell.happyParts.commute)} / ${pct(cell.happyParts.traffic)} / ${pct(cell.happyParts.environment)}</dd>` : ''}
+      ${cell.svc ? `<dt>公共サービス</dt><dd class="${effectiveCoverage(cell) < 0.5 ? 'minus' : ''}">${pct(cell.svcCov)}</dd>
+      <dt>└ ${SERVICE_IDS.map((k) => SERVICE_TYPES[k].icon).join('/')}</dt><dd>${SERVICE_IDS.map((k) => `<span class="${(cell.svc[k] || 0) < 0.3 ? 'minus' : ''}">${pct(cell.svc[k])}</span>`).join(' / ')}</dd>` : ''}
       <dt>標高 / 傾斜</dt><dd>${t && !t.isWater ? `${t.elev.toFixed(0)}m / ${(t.slope * 100).toFixed(1)}%` : '—'}</dd>
       <dt>水辺 / 適性</dt><dd>${t ? `${pct(t.waterfront)} / ${pct(t.buildable)}` : '読込中'}</dd>
       </dl>${zDef?.note ? `<p class="muted small" style="margin:8px 0 0">${esc(zDef.note)}</p>` : ''}${backBtn}`;

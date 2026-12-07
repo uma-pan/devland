@@ -1,6 +1,7 @@
 // Stage 3: 地価・需要・250mセル連続成長・生活道路密度のシミュレーション（全セル O(N) 線形処理）
 import { MESH_ZONES, TAZ_STRIDE } from '../config/constants.js';
 import { tazCoords, totalJobs } from '../model/grid.js';
+import { effectiveCoverage, serviceDevCap } from '../model/services.js';
 
 const clamp = (x, a, b) => Math.max(a, Math.min(b, x));
 
@@ -199,7 +200,9 @@ export function stepLandUse(world, accessInfo, { freezeDev = false, satisfaction
     parts.commute = clamp(0.2 + 1.3 * cell.access.job, 0, 1);
     parts.traffic = clamp(1 - (cell.congestion || 0) * 0.9, 0, 1);
     parts.environment = clamp(1 - effPollution * 1.7, 0, 1);
-    parts.services = clamp(0.45 + budgetBoost * 0.5 + (bFx ? bFx.growthBoost * 1.4 + Math.max(0, bFx.landValueBoost) * 0.5 - Math.max(0, bFx.pollutionDelta) : 0), 0, 1);
+    // 公共サービス（医療・教育・消防・警察）の到達圏・定員によるカバー率が中心。予算と周辺の文化施設が少し上乗せ
+    const svcCov = effectiveCoverage(cell);
+    parts.services = clamp(0.1 + 0.8 * svcCov + budgetBoost * 0.3 + (bFx ? Math.max(0, bFx.landValueBoost) * 0.3 - Math.max(0, bFx.pollutionDelta) : 0), 0, 1);
     parts.transit = cell.access.nearestRailNode ? 0.92 : (cell.access.nearestRoadNode ? 0.5 : 0.3);
     cell.happy = clamp(
       (parts.commute * 0.28 + parts.traffic * 0.18 + parts.environment * 0.2 + parts.services * 0.12 + parts.transit * 0.12) / 0.9,
@@ -218,7 +221,9 @@ export function stepLandUse(world, accessInfo, { freezeDev = false, satisfaction
       const bldGrowthMult = 1 + (bFx ? bFx.growthBoost : 0);
       // 住宅は満足度の低い地区ほど育ちにくい
       const happyMult = zDef.group === 'R' ? 0.78 + 0.4 * cell.happy : 1;
-      const targetDev = clamp(suit * (0.55 + 0.45 * Math.max(0, d)) * (0.65 + 0.35 * streetFactor) * bldGrowthMult * happyMult, 0, 1);
+      // サービスが足りない街は高密度化できない（住宅・商業・オフィス）
+      const svcCap = zDef.group === 'R' || zDef.group === 'C' || zDef.group === 'O' ? serviceDevCap(cell) : 1;
+      const targetDev = clamp(suit * (0.55 + 0.45 * Math.max(0, d)) * (0.65 + 0.35 * streetFactor) * bldGrowthMult * happyMult, 0, svcCap);
 
       if (d >= -0.25) {
         if (targetDev > cell.dev) {

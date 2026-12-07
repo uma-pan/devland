@@ -1,5 +1,6 @@
 // 経営パネル：財政（収支内訳・地方債）・路線収支ランキング・目標（称号/実績）・住民満足度
 import { summarizeGroups } from '../model/groups.js';
+import { SERVICE_TYPES as PUBLIC_SERVICES, SERVICE_IDS } from '../model/services.js';
 import { FARE_TYPES, fareTable, fareCenter } from '../model/fares.js';
 import { INFRA_EDGES } from '../config/constants.js';
 import { MILESTONES, ACHIEVEMENTS, BOND_AMOUNTS, BOND_TERM_MONTHS } from '../config/progression.js';
@@ -31,7 +32,7 @@ const HAPPY_PARTS = [
   { id: 'commute', label: '通勤の便利さ', tip: '職場への到達性。鉄道・幹線で住宅地とオフィス街を短時間で結ぶと上がります。' },
   { id: 'traffic', label: '渋滞の少なさ', tip: '最寄り拠点周辺の混雑。車線・線数の増設、並行路線、鉄道への転換で改善します。' },
   { id: 'environment', label: '住環境（公害）', tip: '工業地帯からの距離。住宅と工専地域を離し、公園で緩衝すると改善します。' },
-  { id: 'services', label: '公共サービス', tip: '病院・大学・公園・庁舎など特別建物の周辺効果で上がります。' },
+  { id: 'services', label: '公共サービス', tip: '診療所・病院・学校・消防署・警察署を、道路で到達圏内に、定員が足りるように置くと上がります。' },
   { id: 'transit', label: '駅の近さ', tip: '最寄り駅の勢圏に住む人ほど高くなります。' },
   { id: 'fiscal', label: '財政の健全さ', tip: '黒字財政で上がり、赤字・資金ショートで下がります。' },
 ];
@@ -531,7 +532,30 @@ export function createGovPanelController({ containerEl, toggleBtnEl, getGame, fo
             : '<p class="muted small">住民がまだいません。</p>'}
           <p class="muted small">GIS オーバーレイ「満足度」で地図上でも確認できます。</p>
         </section>
+        ${renderServices(game)}
       </div>`;
+  }
+
+  // 公共サービスの充足状況（種類ごとのカバー人口・施設数・定員超過）
+  function renderServices(game) {
+    const sv = game.world.services;
+    if (!sv) return '';
+    const rows = SERVICE_IDS.map((k) => {
+      const s = sv[k];
+      const t = PUBLIC_SERVICES[k];
+      const v = s.share || 0;
+      return `<div class="hp-row" title="${t.name}：施設 ${s.facilities} か所・定員 ${formatPeople(s.capacity)}${s.overloaded ? `・定員超過 ${s.overloaded} か所` : ''}">
+        <span>${t.icon} ${t.name}</span>
+        <div class="hp-bar"><i style="width:${pct(v)};background:${v >= 0.7 ? '#16a34a' : v >= 0.4 ? '#eab308' : '#ef4444'}"></i></div>
+        <b>${pct(v)}</b>
+      </div>`;
+    }).join('');
+    const short = SERVICE_IDS.filter((k) => (sv[k].share || 0) < 0.4 && sv[k].pop > 2000);
+    const over = SERVICE_IDS.filter((k) => sv[k].overloaded > 0);
+    return `<section class="dash-box"><h3>公共サービスのカバー率（人口加重）</h3>${rows}
+      ${short.length ? `<p class="warn-box">${short.map((k) => PUBLIC_SERVICES[k].name).join('・')}が足りません。カバーされない地区は高密度化が止まり、満足度も下がります（建物ツール「🏥 公共サービス」）。</p>` : ''}
+      ${over.length ? `<p class="muted small">定員を超えている施設：${over.map((k) => `${PUBLIC_SERVICES[k].name} ${sv[k].overloaded}か所`).join('・')}</p>` : ''}
+      <p class="muted small">到達圏は道路網上の所要時間で決まり、渋滞すると縮みます。オーバーレイ「サービス」で地図上の不足地区が分かります。</p></section>`;
   }
 
   // 描き直しの入れ子（innerHTML でフォーカス中の入力欄が消える → blur → change → render）を防ぐ

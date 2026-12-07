@@ -80,6 +80,14 @@ export const OVERLAY_MODES = [
     maxLabel: '満足(90%+)',
   },
   {
+    id: 'service',
+    label: 'サービス',
+    legendTitle: '公共サービスのカバー率（医療・教育・消防・警察の加重平均）',
+    gradient: 'linear-gradient(90deg, #7f1d1d, #ef4444, #fbbf24, #a3e635, #0ea5e9)',
+    minLabel: '不足(0%)',
+    maxLabel: '充足(100%)',
+  },
+  {
     id: 'terrain',
     label: '地形適性',
     legendTitle: 'セル開発適性（傾斜・標高）',
@@ -149,6 +157,11 @@ const HAPPY_EXPR = [
   'case', ['<', ['get', 'happy'], 0], 'rgba(226,223,235,0.55)',
   ['interpolate', ['linear'], ['get', 'happy'],
     0.2, '#dc2626', 0.4, '#f97316', 0.55, '#facc15', 0.7, '#84cc16', 0.9, '#16a34a'],
+];
+const SERVICE_EXPR = [
+  'case', ['<', ['get', 'svc'], 0], 'rgba(226,223,235,0.55)',
+  ['interpolate', ['linear'], ['get', 'svc'],
+    0, '#7f1d1d', 0.25, '#ef4444', 0.5, '#fbbf24', 0.75, '#a3e635', 1, '#0ea5e9'],
 ];
 const TERRAIN_EXPR = [
   'interpolate', ['linear'], ['get', 'buildable'],
@@ -891,6 +904,15 @@ function applyPaintState(map) {
       map.setPaintProperty('mesh-fill', 'fill-opacity', 0.8);
       if (hasBld) {
         map.setPaintProperty('buildings-3d', 'fill-extrusion-color', HAPPY_EXPR);
+        map.setPaintProperty('buildings-3d', 'fill-extrusion-opacity', 0.88);
+      }
+      break;
+
+    case 'service':
+      map.setPaintProperty('mesh-fill', 'fill-color', SERVICE_EXPR);
+      map.setPaintProperty('mesh-fill', 'fill-opacity', 0.78);
+      if (hasBld) {
+        map.setPaintProperty('buildings-3d', 'fill-extrusion-color', SERVICE_EXPR);
         map.setPaintProperty('buildings-3d', 'fill-extrusion-opacity', 0.88);
       }
       break;
