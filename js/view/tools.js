@@ -6,6 +6,7 @@ import { INFRA_EDGES, INFRA_NODES, INFRA_GRADES, MESH_ZONES } from '../config/co
 import { PASSAGE_KINDS, passageCost, passageLengthKm } from '../model/passages.js';
 import { DEPOT_LEVELS } from '../model/fleet.js';
 import { FREIGHT_YARD_COST } from '../model/freight.js';
+import { MODULES } from '../model/modules.js';
 import { SPECIAL_BUILDINGS, SPECIAL_BUILDING_LIST } from '../config/buildings.js';
 import { suggestFacilityName } from '../config/places.js';
 import { evaluateInfraEdge, evaluateUpgradeCost, resolveEdgeGrade } from '../model/cost.js';
@@ -1655,6 +1656,31 @@ export function createToolController({
     return { ok: true, cost };
   }
 
+  // 施設のモジュール（付帯施設）の増設・撤去。host: 'node'（駅・空港・港）| 'building'（特別建物）
+  function setModule(host, id, moduleId, on) {
+    const game = getGame();
+    const m = MODULES[moduleId];
+    if (!game || !m) return { ok: false };
+    const cost = on ? m.cost : 0;
+    if (cost > game.money) {
+      log(`資金が足りません（${m.name} ${formatYen(cost)}）`);
+      return { ok: false };
+    }
+    let target = null;
+    if (host === 'node') {
+      target = game.world.graph.getNode(id);
+      const r = commitGraphAction((gr) => gr.setModule(id, moduleId, on), cost);
+      if (!r) return { ok: false };
+    } else {
+      target = game.world.buildings.get(id);
+      if (!game.world.buildings.setModule(id, moduleId, on)) return { ok: false };
+      game.money -= cost;
+    }
+    log(on ? `${m.icon} ${target?.name || ''}に${m.name}を増設しました（${formatYen(cost)}）` : `${target?.name || ''}の${m.name}を撤去しました`);
+    onChanged({ graph: host === 'node', buildings: host === 'building', top: true, info: true });
+    return { ok: true, cost };
+  }
+
   // 貨物ホームの併設・撤去
   function setFreightYard(nodeId, on) {
     const game = getGame();
@@ -2553,6 +2579,7 @@ export function createToolController({
     buildPassage,
     setDepot,
     setFreightYard,
+    setModule,
     removePassage,
     setJunctionControl,
     buildOverpassAt,

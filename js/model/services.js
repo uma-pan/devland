@@ -3,6 +3,7 @@
 // 定員を超える人口を抱えるとカバー率が下がる。DOM 非依存
 import { SPECIAL_BUILDINGS } from '../config/buildings.js';
 import { UNCONNECTED_MULT } from './buildings.js';
+import { moduleSvcCapMult } from './modules.js';
 
 export const SERVICE_TYPES = {
   health:    { name: '医療', icon: '🏥', weight: 0.3 },
@@ -41,7 +42,7 @@ export function computeServiceCoverage(world, network = null) {
   for (const b of buildings ? buildings.all() : []) {
     const sv = serviceOf(b.kind);
     if (!sv) continue;
-    const cap = sv.capacity * (b.connected === false ? UNCONNECTED_MULT : 1);
+    const cap = sv.capacity * moduleSvcCapMult(b) * (b.connected === false ? UNCONNECTED_MULT : 1);
     let tree = null, accessMin = 0;
     if (network?.treeFrom && graph) {
       const hit = graph.findNearestNode(b.ll, ROAD_SNAP_KM, (n) => n.mode === 'road');

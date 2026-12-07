@@ -1,4 +1,5 @@
 // プレイヤー建設の2.5D特別建物レジストリ（配置・撤去・影響評価・複合2.5Dモデル生成・永続化）
+import { moduleJobs, moduleUpkeep, sanitizeModules, MODULES, hasModule } from './modules.js';
 import { toXY, toLL, distKm } from '../geo.js';
 import { SPECIAL_BUILDINGS } from '../config/buildings.js';
 import { buildingRoadAccess } from './roadSnap.js';
@@ -528,6 +529,16 @@ export class BuildingRegistry {
     return item;
   }
 
+  // 付帯施設（病棟・研究棟など）の増設・撤去
+  setModule(id, moduleId, on) {
+    const b = this.items.get(id);
+    if (!b || MODULES[moduleId]?.host !== b.kind) return null;
+    if (hasModule(b, moduleId) === !!on) return null;
+    b.modules = on ? [...(b.modules || []), moduleId] : b.modules.filter((x) => x !== moduleId);
+    this._version++;
+    return b;
+  }
+
   remove(id) {
     const ok = this.items.delete(id);
     if (ok) {
@@ -696,7 +707,7 @@ export class BuildingRegistry {
   totalUpkeep() {
     let sum = 0;
     for (const b of this.items.values()) {
-      sum += SPECIAL_BUILDINGS[b.kind]?.upkeep || 0;
+      sum += (SPECIAL_BUILDINGS[b.kind]?.upkeep || 0) + moduleUpkeep(b);
     }
     return sum;
   }
@@ -707,9 +718,10 @@ export class BuildingRegistry {
       const j = SPECIAL_BUILDINGS[b.kind]?.jobs;
       if (!j) continue;
       const m = b.connected === false ? UNCONNECTED_MULT : 1;
-      jobs.commercial += j.commercial * m;
-      jobs.office += j.office * m;
-      jobs.industry += j.industry * m;
+      const mj = moduleJobs(b);
+      jobs.commercial += (j.commercial + mj.commercial) * m;
+      jobs.office += (j.office + mj.office) * m;
+      jobs.industry += (j.industry + mj.industry) * m;
       jobs.agriculture += j.agriculture * m;
     }
     for (const k of Object.keys(jobs)) jobs[k] = Math.round(jobs[k]);
@@ -749,6 +761,7 @@ export class BuildingRegistry {
       ll: [Math.round(b.ll[0] * 1e5) / 1e5, Math.round(b.ll[1] * 1e5) / 1e5],
       name: b.name,
       ang: b.angle ? b.angle : undefined,
+      modules: b.modules?.length ? [...b.modules] : undefined,
     }));
   }
 
@@ -776,7 +789,8 @@ export class BuildingRegistry {
     if (!Array.isArray(entries)) return;
     for (const it of entries) {
       if (!it || !SPECIAL_BUILDINGS[it.kind] || !Array.isArray(it.ll)) continue;
-      this.add({ id: it.id, kind: it.kind, ll: it.ll, name: it.name, angle: it.ang });
+      const b = this.add({ id: it.id, kind: it.kind, ll: it.ll, name: it.name, angle: it.ang });
+      if (b && it.modules) b.modules = sanitizeModules(b.kind, it.modules);
     }
   }
 }

@@ -1,4 +1,5 @@
 import { levelTaxMult } from '../model/buildingLevel.js';
+import { moduleJobs } from '../model/modules.js';
 import { POLICIES, policyCost } from '../config/policies.js';
 // Stage 5: 地域GDP・産業構造・昼夜間人口・財政収支・月次履歴の集計
 import { CELL_KM, TAZ_STRIDE } from '../config/constants.js';
@@ -130,6 +131,18 @@ export function stepEconomy(game, { demand, traffic = null, tazCtx = null } = {}
       if (taxBy[g] !== undefined) taxBy[g] += prop;
       tax += prop;
     }
+  }
+
+  // 駅ビルなど駅・空港・港の付帯施設の雇用
+  for (const n of graph.nodes.values()) {
+    if (!n.modules?.length) continue;
+    const mj = moduleJobs(n);
+    s.jobsBySector.commercial += mj.commercial;
+    s.jobsBySector.office += mj.office;
+    s.dayPop += mj.commercial + mj.office;
+    gdpCommercial += mj.commercial * GDP_PER_JOB.commercial * 1.2;
+    gdpOffice += mj.office * GDP_PER_JOB.office * 1.1;
+    tax += mj.commercial * TAX_PER_JOB.commercial + mj.office * TAX_PER_JOB.office;
   }
 
   // 特別建物・ランドマークの直接雇用・集客・付加価値・税収を加算

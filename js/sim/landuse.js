@@ -1,5 +1,6 @@
 // Stage 3: 地価・需要・250mセル連続成長・生活道路密度のシミュレーション（全セル O(N) 線形処理）
 import { stepBuildingLevel, occupancyOf } from '../model/buildingLevel.js';
+import { moduleLvBoost } from '../model/modules.js';
 import { MESH_ZONES, TAZ_STRIDE } from '../config/constants.js';
 import { tazCoords, totalJobs } from '../model/grid.js';
 import { effectiveCoverage, serviceDevCap } from '../model/services.js';
@@ -194,7 +195,9 @@ export function stepLandUse(world, accessInfo, { freezeDev = false, satisfaction
     const aggMult = 1 + 18 * ctx.agg;
     const terrainMult = (0.45 + 0.55 * buildable) * (1 + 0.25 * waterfront);
     const railPrem = cell.access.nearestRailNode ? 1.25 : 1.0;
-    const bldLvMult = 1 + (bFx ? bFx.landValueBoost : 0);
+    // 駅ビルのある駅の勢圏は地価が上がる
+    const rn = cell.access.nearestRailNode ? world.graph?.getNode(cell.access.nearestRailNode) : null;
+    const bldLvMult = 1 + (bFx ? bFx.landValueBoost : 0) + (rn?.modules?.length ? moduleLvBoost(rn) : 0);
     const isPollSensitive = zDef.group === 'R' || zDef.group === 'C' || zDef.group === 'O';
     const pen = clamp(0.22 * (cell.congestion || 0) + (isPollSensitive ? effPollution : 0), 0, 0.5);
 

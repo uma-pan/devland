@@ -1,4 +1,5 @@
 // マルチモーダルインフラグラフ（骨格層）：Node / Edge 管理、スナップ、自動分割結合、乗換リンク、GeoJSON・永続化
+import { MODULES, sanitizeModules, moduleCapMult, hasModule } from './modules.js';
 import { toXY, toLL, distKm, pathLengthKm } from '../geo.js';
 import { INFRA_EDGES, INFRA_NODES, TRANSFER_RULES } from '../config/constants.js';
 import { evaluateInfraEdge, evaluateUpgradeCost } from './cost.js';
@@ -183,7 +184,7 @@ export class InfraGraph {
     return this.adj.get(nodeId)?.size || 0;
   }
 
-  addNode({ id = null, kind = 'junction', ll, name = '', level = 1, fixed = false, description = '', control = null, angle = 0, ang = null, depot = 0, freightYard = false }) {
+  addNode({ id = null, kind = 'junction', ll, name = '', level = 1, fixed = false, description = '', control = null, angle = 0, ang = null, depot = 0, freightYard = false, modules = null }) {
     const def = INFRA_NODES[kind];
     if (!def) throw new Error(`Unknown node kind: ${kind}`);
     const nid = id || this._allocNodeId();
@@ -200,6 +201,8 @@ export class InfraGraph {
       cost: fixed ? 0 : def.cost,
       upkeep: fixed ? 0 : def.upkeep * level,
       fixed: !!fixed,
+      // 付帯施設（駅ビル・バスターミナル・第2滑走路など）
+      modules: sanitizeModules(kind, modules),
       description,
       control: control || undefined,
       // 敷地の向き（度・東向き基準の反時計回り。空港の滑走路など）
@@ -212,6 +215,7 @@ export class InfraGraph {
       ridership: 0,
       congestion: 0,
     };
+    node.capacity *= moduleCapMult(node);
     this.nodes.set(nid, node);
     if (!this.adj.has(nid)) this.adj.set(nid, new Set());
     this._version++;
@@ -782,6 +786,19 @@ export class InfraGraph {
     return n;
   }
 
+  // 付帯施設の増設・撤去
+  setModule(nodeId, moduleId, on) {
+    const n = this.nodes.get(nodeId);
+    const def = n && INFRA_NODES[n.kind];
+    if (!def || MODULES[moduleId]?.host !== n.kind) return null;
+    const has = hasModule(n, moduleId);
+    if (has === !!on) return null;
+    n.modules = on ? [...(n.modules || []), moduleId] : n.modules.filter((x) => x !== moduleId);
+    n.capacity = def.capacity * (n.level || 1) * moduleCapMult(n);
+    this._version++;
+    return n;
+  }
+
   // 貨物ホームの併設・撤去
   setFreightYard(nodeId, on) {
     const n = this.nodes.get(nodeId);
@@ -797,7 +814,7 @@ export class InfraGraph {
     if (!def) return null;
     const lv = Math.max(1, Math.min(3, Math.round(level)));
     n.level = lv;
-    n.capacity = def.capacity * lv;
+    n.capacity = def.capacity * lv * moduleCapMult(n);
     n.upkeep = n.fixed ? 0 : def.upkeep * lv;
     this._version++;
     return n;
@@ -947,6 +964,7 @@ export class InfraGraph {
         ang: n.angle ? n.angle : undefined,
         depot: n.depot || undefined,
         freightYard: n.freightYard || undefined,
+        modules: n.modules?.length ? [...n.modules] : undefined,
       })),
       edges: [...this.edges.values()].map((e) => {
         const def = INFRA_EDGES[e.kind];

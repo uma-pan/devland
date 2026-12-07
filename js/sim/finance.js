@@ -1,6 +1,7 @@
 // 運輸事業の損益（運賃・通行料・施設使用料）と地方債（起債・償還・信用力）
 // DOM 非依存。stepEconomy から路線収支を、stepSimulation から月次の元利償還を呼ぶ
 import { BUS_FARE_YEN } from '../model/bus.js';
+import { moduleCargoFee } from '../model/modules.js';
 import { ferryFareYen } from '../model/ferry.js';
 import { INFRA_EDGES, INFRA_NODES } from '../config/constants.js';
 import {
@@ -262,7 +263,10 @@ export function computeTransportFinance(graph, transit = null) {
   for (const n of graph.nodes.values()) {
     const fee = HUB_FEES[n.kind];
     if (!fee) continue;
-    const r = Math.round((n.ridership || 0) * fee * DAYS_PER_YEAR);
+    // 貨物ターミナル・コンテナ埠頭があれば貨物の取扱料も入る
+    const cargo = (n.kind === 'airport' ? n.airFreight : n.kind === 'port' ? n.portFreight : 0) || 0;
+    n.cargoRevenue = Math.round(cargo * moduleCargoFee(n) * DAYS_PER_YEAR);
+    const r = Math.round((n.ridership || 0) * fee * DAYS_PER_YEAR) + n.cargoRevenue;
     n.revenue = r;
     hubRevenue += r;
   }

@@ -3,6 +3,7 @@ import { INFRA_NODES } from '../config/constants.js';
 import { MAX_WAIT_MIN } from '../config/transit.js';
 import { updateJunctionLoads } from '../model/junctions.js';
 import { SPECIAL_BUILDINGS } from '../config/buildings.js';
+import { moduleAccessMult, moduleAttract } from '../model/modules.js';
 import { parkingShortPen, parkingFeePen, PARKING_TURNOVER, GARAGE_TURNOVER, GARAGE_REACH_KM } from '../model/parking.js';
 import { buildFreightNetwork, railFreightOption, roadAccess, freightVolume, TRUCK_TONS, FREIGHT_YEN_PER_TKM } from '../model/freight.js';
 import { normalizeFareSystem, DEFAULT_FARE_SYSTEM, tripFare, stationZones, zonesCrossed, UTIL_PER_YEN, RAIL_DETOUR } from '../model/fares.js';
@@ -149,6 +150,9 @@ export function stepTraffic(world, network, accessInfo, { policy = null } = {}) 
   if (zoneMap) for (const [id, z] of zoneMap) { const k = nodeToIdx.get(id); if (k !== undefined) stZone[k] = z; }
   const stFareMult = new Float64Array(N);
   for (let i = 0; i < N; i++) stFareMult[i] = idxToNode[i].fareMult || 1;
+  // 駅の付帯施設（バスターミナル・駐輪場）による駅までの時間の倍率
+  const stAccMult = new Float32Array(N);
+  for (let i = 0; i < N; i++) stAccMult[i] = moduleAccessMult(idxToNode[i]);
   const NOMINAL_PER_KM = TRANSIT_FARES.rail.farePerKm;
   let fareRevDaily = 0, fareNomDaily = 0, fareTrips = 0;
 
@@ -169,7 +173,8 @@ export function stepTraffic(world, network, accessInfo, { policy = null } = {}) 
   for (let i = 0; i < accessNodes.length; i++) {
     const n = accessNodes[i];
     const st = nodeStats.get(n.id) || { pop: 0, jobs: 0, commercial: 0, office: 0, industry: 0 };
-    const extAttr = n.kind === 'airport' ? 4000 : n.kind === 'port' ? 1500 : n.kind === 'shinkansen_station' ? 2500 : 0;
+    // 港・空港・新幹線駅は域外からの来訪、駅ビルは買い物客を集める
+    const extAttr = (n.kind === 'airport' ? 4000 : n.kind === 'port' ? 1500 : n.kind === 'shinkansen_station' ? 2500 : 0) + moduleAttract(n);
     const originTrips = st.pop * 1.4; // 日あたり発トリップ（往復換算）
     const destAttr = st.jobs * 1.2 + st.commercial * 0.8 + extAttr;
     if (originTrips > 1 || destAttr > 1 || st.industry > 1) {
@@ -256,7 +261,7 @@ export function stepTraffic(world, network, accessInfo, { policy = null } = {}) 
       if (railTree) {
         const tRailCore = railTree.dist[rgD.idx];
         if (Number.isFinite(tRailCore)) {
-          const tRail = tRailCore + (rgO.extraMin + rgD.extraMin) * accessMult + stWait[rgO.idx];
+          const tRail = tRailCore + (rgO.extraMin * stAccMult[rgO.idx] + rgD.extraMin * stAccMult[rgD.idx]) * accessMult + stWait[rgO.idx];
           if (Number.isFinite(tRail)) {
             const nTr = railTree.transfers[rgD.idx];
             const transferPen = nTr * 0.35;
@@ -480,6 +485,7 @@ export function stepTraffic(world, network, accessInfo, { policy = null } = {}) 
   }
   for (const h of freightHubs) if (h.logistics) h.logistics.freightIn = 0;
   const airFreight = new Map();
+  const portFreight = new Map();
   const freightNet = buildFreightNetwork(world, nodeToIdx);
   let freightTotal = 0, freightRail = 0;
   if (freightHubs.length) {
@@ -517,7 +523,7 @@ export function stepTraffic(world, network, accessInfo, { policy = null } = {}) 
         getBuf(freightDemandBySrc, O.idx)[bestHub.idx] += roadVol;
       }
       if (bestHub.node.kind === 'airport') airFreight.set(bestHub.node.id, (airFreight.get(bestHub.node.id) || 0) + freightVol);
-      else if (bestHub.node.kind === 'port') nodeRideArr[bestHub.idx] += freightVol;
+      else if (bestHub.node.kind === 'port') { nodeRideArr[bestHub.idx] += freightVol; portFreight.set(bestHub.node.id, (portFreight.get(bestHub.node.id) || 0) + freightVol); }
       if (bestHub.logistics) bestHub.logistics.freightIn = (bestHub.logistics.freightIn || 0) + freightVol;
     }
   }
@@ -601,6 +607,7 @@ export function stepTraffic(world, network, accessInfo, { policy = null } = {}) 
       nodeRideArr[ni] = airPax.get(n.id) || 0;
       n.airFreight = Math.round((n.airFreight || 0) * (1 - ALPHA) + (airFreight.get(n.id) || 0) * ALPHA);
     }
+    if (n.kind === 'port') n.portFreight = Math.round((n.portFreight || 0) * (1 - ALPHA) + (portFreight.get(n.id) || 0) * ALPHA);
     const nextR = nodeRideArr[ni];
     n.ridership = Math.round(n.ridership * (1 - ALPHA) + nextR * ALPHA);
     n.congestion = n.capacity > 0 ? clamp(n.ridership / n.capacity, 0, 3.0) : 0;

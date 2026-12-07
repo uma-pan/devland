@@ -19,6 +19,7 @@ import { JUNCTION_FORMS, junctionType, formOf, formsFor, formCost, formUpkeep, f
 import { planOverpass } from '../model/overpass.js';
 import { DEPOT_LEVELS, NO_DEPOT_KM } from '../model/fleet.js';
 import { FREIGHT_YARD_COST, FREIGHT_YARD_UPKEEP } from '../model/freight.js';
+import { MODULES, modulesFor, hasModule } from '../model/modules.js';
 import { PASSAGE_KINDS, passageCandidates, passageEndpointOk, passageLengthKm, passageTimeMin, walkTransferMin } from '../model/passages.js';
 
 // 一方通行の切り替え・向きの反転（ランプは既定で一方通行）
@@ -189,6 +190,19 @@ function renderDepot(game, n, formatYen) {
     <p class="small">留置 <b class="${used > L.cars * 0.95 ? 'bad' : ''}">${used}</b> / ${L.cars} 両・維持費 ${formatYen(L.upkeep)}/年</p>
     ${assigned.length ? `<ul class="psg-list">${assigned.map((l) => `<li><span><span class="line-swatch" style="background:${l.color}"></span>${esc(l.name)}<small class="muted">（${l.fleet?.cars || 0}両・回送 ${l.deadheadKm.toFixed(1)}km）</small></span></li>`).join('')}</ul>` : '<p class="muted small">割り当てられた系統はまだありません（基地から線路でつながる系統の終点に近い順に割り当てます）。</p>'}
     <span class="psg-btns">${next ? `<button type="button" class="mini-btn" data-depot-level="${lv + 1}" data-node-id="${esc(n.id)}">${next.name}に拡張（${next.cars}両・${formatYen(next.cost)}）</button>` : ''}<button type="button" class="mini-btn" data-depot-level="${lv - 1}" data-node-id="${esc(n.id)}">${lv > 1 ? '縮小' : '廃止'}</button></span></div>`;
+}
+
+// 施設のモジュール拡張（駅ビル・バスターミナル・第2滑走路・病棟など）
+function renderModules(host, obj, formatYen) {
+  const ids = modulesFor(obj.kind);
+  if (!ids.length) return '';
+  const rows = ids.map((id) => {
+    const m = MODULES[id];
+    const on = hasModule(obj, id);
+    return `<li><span>${m.icon} <b>${esc(m.name)}</b><small class="muted"> ${esc(m.desc)}（維持費 ${formatYen(m.upkeep)}/年）</small></span>
+      <button type="button" class="mini-btn${on ? '' : ' on'}" data-module="${id}" data-module-host="${host}" data-module-id="${esc(obj.id)}" data-module-on="${on ? 0 : 1}">${on ? '撤去' : `増設 ${formatYen(m.cost)}`}</button></li>`;
+  }).join('');
+  return `<div class="depot-box"><div class="upgrade-title"><span>🏗️ 施設の拡張</span></div><ul class="psg-list module-list">${rows}</ul></div>`;
 }
 
 // 貨物ホーム（貨物系統のコンテナ積み降ろし）
@@ -474,7 +488,7 @@ export function renderInspector({ el, game, selected, formatYen, formatPeople, o
           <dt>供給能力</dt><dd>${ut.fmt(def.utility.supply * (b.connected === false ? 0.5 : 1))}</dd>
           ${u ? `<dt>地域の需給</dt><dd class="${u.ratio < 0.999 ? 'minus' : ''}">需要 ${ut.fmt(u.demand)} ／ 供給 ${ut.fmt(u.supply)}</dd>` : ''}`;
       })() : ''}
-      </dl>${def.service && (b.svcLoad || 0) > 1 ? `<p class="warn-box">定員を超えています（${Math.round(b.svcLoad * 100)}%）。圏内のカバー率が下がっているので、近くに同じ種類の施設を増やしましょう。</p>` : ''}<p class="muted small" style="margin:8px 0 4px"><b>周辺効果：</b>${bonusLines.join('・') || '—'}</p>
+      </dl>${def.service && (b.svcLoad || 0) > 1 ? `<p class="warn-box">定員を超えています（${Math.round(b.svcLoad * 100)}%）。圏内のカバー率が下がっているので、近くに同じ種類の施設を増やしましょう。</p>` : ''}<p class="muted small" style="margin:8px 0 4px"><b>周辺効果：</b>${bonusLines.join('・') || '—'}</p>${renderModules('building', b, formatYen)}
       ${b.connected === false ? '<p class="warn-box">この建物は道路に面していません。近くまで一般道を引くと接続され、効果が満額になります。</p>' : ''}<p class="muted small">${esc(def.desc)}</p>${backBtn}`;
     return;
   }
@@ -508,7 +522,7 @@ export function renderInspector({ el, game, selected, formatYen, formatPeople, o
         <button type="button" class="mini-btn" data-hub-rotate="-5" data-node-id="${esc(n.id)}">⟳ 5°</button>
         <button type="button" class="mini-btn" data-hub-rotate="5" data-node-id="${esc(n.id)}">⟲ 5°</button>
         <button type="button" class="mini-btn" data-hub-rotate="15" data-node-id="${esc(n.id)}" title="15°反時計回り">⟲ 15°</button>
-        <button type="button" class="mini-btn" data-hub-rotate="90" data-node-id="${esc(n.id)}" title="90°回転">↻ 90°</button></div>` : ''}${svc.warn}${renderStationODHTML(game, n, formatPeople)}${renderStationLevels(n, formatYen)}${renderDepot(game, n, formatYen)}${renderFreightYard(game, n, formatYen)}${renderPassages(g, n, formatYen)}${n.kind === 'ic' ? renderJunctionForms(g, n, formatYen) : ''}${n.kind === 'ic' ? `<p class="muted small">${g.edgesOf(n.id).some((e) => INFRA_EDGES[e.kind]?.directAccess) ? '一般道が直結しています。' : rampLinks(g).some((r) => r.from === n.id) ? '近くの一般道とランプで接続しています。' : '<span class="minus">一般道とつながっていません。</span>道路ツールで一般道をこのICまで引くと高速に乗り降りできます。'}</p>` : ''}${congPct >= 95 ? '<p class="warn-box">拠点の処理容量に近づいています。周辺にバイパス路線や別拠点を分散配置すると混雑が緩和します。</p>' : ''}${n.description ? `<p class="muted small">${esc(n.description)}</p>` : ''}${backBtn}`;
+        <button type="button" class="mini-btn" data-hub-rotate="90" data-node-id="${esc(n.id)}" title="90°回転">↻ 90°</button></div>` : ''}${svc.warn}${renderStationODHTML(game, n, formatPeople)}${renderStationLevels(n, formatYen)}${renderDepot(game, n, formatYen)}${renderFreightYard(game, n, formatYen)}${renderModules('node', n, formatYen)}${renderPassages(g, n, formatYen)}${n.kind === 'ic' ? renderJunctionForms(g, n, formatYen) : ''}${n.kind === 'ic' ? `<p class="muted small">${g.edgesOf(n.id).some((e) => INFRA_EDGES[e.kind]?.directAccess) ? '一般道が直結しています。' : rampLinks(g).some((r) => r.from === n.id) ? '近くの一般道とランプで接続しています。' : '<span class="minus">一般道とつながっていません。</span>道路ツールで一般道をこのICまで引くと高速に乗り降りできます。'}</p>` : ''}${congPct >= 95 ? '<p class="warn-box">拠点の処理容量に近づいています。周辺にバイパス路線や別拠点を分散配置すると混雑が緩和します。</p>' : ''}${n.description ? `<p class="muted small">${esc(n.description)}</p>` : ''}${backBtn}`;
     return;
   }
 
