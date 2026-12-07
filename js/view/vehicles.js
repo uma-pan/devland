@@ -2,6 +2,7 @@
 // 交通シミュレーションの断面交通量に比例した密度で車両を配置し、混雑率に応じて減速させる
 import { toXY, toLL } from '../geo.js';
 import { INFRA_EDGES } from '../config/constants.js';
+import { carsFor } from '../config/transit.js';
 
 const EMPTY = { type: 'FeatureCollection', features: [] };
 const MAX_VEHICLES = 420;
@@ -12,6 +13,53 @@ const REBUILD_MS = 3500;
 
 // 画面上の見かけの速さ（px/秒）：最高速度 120km/h の列車で約 70px/秒
 const PX_PER_SEC_AT_120 = 70;
+
+// 1 往復の運行パターン（駅で停車し、加速→惰行→減速する）。τ（秒）→ 位置 s（km）・速度・力行/制動
+// stopS：駅のキロ程（昇順）。両端は必ず停車点にする
+export function buildRunProfile(stopS, len, vmaxKmh, { accel = 0.83, decel = 0.97, dwell = 20, turn = 45 } = {}) {
+  const pts = [0];
+  for (const s of [...stopS].sort((a, b) => a - b)) if (s > pts[pts.length - 1] + 0.05 && s < len - 0.05) pts.push(s);
+  pts.push(Math.max(len, 0.06));
+  const vmax = Math.max(5, vmaxKmh / 3.6);
+  const legs = [];
+  let T = 0;
+  const addRun = (s0, dir, Dkm) => {
+    const D = Dkm * 1000;
+    let vp = vmax;
+    let da = (vp * vp) / (2 * accel), db = (vp * vp) / (2 * decel);
+    if (da + db > D) {
+      vp = Math.sqrt((2 * D * accel * decel) / (accel + decel));
+      da = (vp * vp) / (2 * accel);
+      db = (vp * vp) / (2 * decel);
+    }
+    const ta = vp / accel, tb = vp / decel, tc = (D - da - db) / vp;
+    legs.push({ run: true, t0: T, T: ta + tc + tb, s0, dir, D, vp, ta, tc, da, db });
+    T += ta + tc + tb;
+  };
+  const addDwell = (s0, dir, d) => { legs.push({ run: false, t0: T, T: d, s0, dir }); T += d; };
+  for (let i = 0; i < pts.length - 1; i++) {
+    addDwell(pts[i], 1, i === 0 ? turn : dwell);
+    addRun(pts[i], 1, pts[i + 1] - pts[i]);
+  }
+  for (let i = pts.length - 1; i > 0; i--) {
+    addDwell(pts[i], -1, i === pts.length - 1 ? turn : dwell);
+    addRun(pts[i], -1, pts[i] - pts[i - 1]);
+  }
+  function sample(tau) {
+    let u = ((tau % T) + T) % T;
+    let lo = 0, hi = legs.length - 1;
+    while (lo < hi) { const m = (lo + hi + 1) >> 1; if (legs[m].t0 <= u) lo = m; else hi = m - 1; }
+    const L = legs[lo];
+    u -= L.t0;
+    if (!L.run) return { s: L.s0, fwd: L.dir > 0, kmh: 0, tr: 'stop' };
+    let x, v, tr;
+    if (u < L.ta) { x = 0.5 * accel * u * u; v = accel * u; tr = 'accel'; }
+    else if (u < L.ta + L.tc) { x = L.da + L.vp * (u - L.ta); v = L.vp; tr = 'cruise'; }
+    else { const w = Math.min(u - L.ta - L.tc, L.vp / decel); x = L.D - L.db + L.vp * w - 0.5 * decel * w * w; v = Math.max(0, L.vp - decel * w); tr = 'brake'; }
+    return { s: L.s0 + (L.dir * Math.min(x, L.D)) / 1000, fwd: L.dir > 0, kmh: v * 3.6, tr };
+  }
+  return { T, sample, legs };
+}
 
 function vehicleClass(edge) {
   const def = INFRA_EDGES[edge.kind];
@@ -39,6 +87,8 @@ export function createVehicleLayer(map) {
   let onFollow = () => {};
   let lastFollowEmit = 0;
   let sourceIsEmpty = true;
+  let timeScale = 1;
+  let lastTickAt = 0;
 
   function ensureLayers() {
     if (map.getSource('vehicles')) return;
@@ -191,11 +241,16 @@ export function createVehicleLayer(map) {
       k = best;
       stops.push({ s: cum[best], name: n.name || '駅' });
     }
+    const len = cum[xy.length - 1] || 0.001;
+    const speedKmh = Math.max(20, (r.lengthKm / Math.max(1, r.timeMin)) * 60);
+    const kind = line.trainKind || 'rail';
     const g = {
-      sig, path: null, xy, cum, stops,
-      len: cum[xy.length - 1] || 0.001,
-      speedKmh: Math.max(20, (r.lengthKm / Math.max(1, r.timeMin)) * 60),
+      sig, path: null, xy, cum, stops, len, speedKmh,
       minLon, maxLon, minLat, maxLat,
+      // 表定速度から最高速度を推定（停車・加減速の分だけ速く走る）
+      profile: buildRunProfile(stops.map((x) => x.s), len, Math.min(kind === 'shinkansen' ? 300 : kind === 'tram' ? 40 : 130, speedKmh * 1.35), {
+        dwell: kind === 'shinkansen' ? 60 : kind === 'tram' ? 12 : 20,
+      }),
     };
     lineGeom.set(line.id, g);
     return g;
@@ -214,16 +269,18 @@ export function createVehicleLayer(map) {
     for (const line of transit.all()) {
       const g = routeGeom(graph, line);
       if (!g) continue;
-      const roundTripMin = (line.route.timeMin || 1) * 2 + 6;
-      const n = Math.max(1, Math.min(28, Math.round((roundTripMin * line.tph) / 60)));
+      // 編成数 = 1 往復の所要時間 ÷ 運転間隔（ラッシュ時の本数）
+      const cycle = g.profile.T;
+      const n = Math.max(1, Math.min(28, Math.round((cycle * (line.tph || 1)) / 3600)));
       const have = prev.get(line.id) || [];
-      const cycle = g.len * 2;
-      const base = have.length ? have[0].p : Math.random() * cycle;
+      const kind = line.trainKind || 'rail';
+      const cars = carsFor(kind, line.consist || 1);
       if (have.length === n && have[0].cycle === cycle) {
-        for (const t of have) { t.c = line.color; next.push(t); }
+        for (const t of have) { t.c = line.color; t.kind = kind; t.cars = cars; next.push(t); }
         continue;
       }
-      for (let i = 0; i < n; i++) next.push({ id: nextTid++, lid: line.id, p: (base + (i * cycle) / n) % cycle, cycle, c: line.color, m: line.trainKind === 'shinkansen' ? 's' : 'r' });
+      const base = have.length ? (have[0].p / have[0].cycle) * cycle : Math.random() * cycle;
+      for (let i = 0; i < n; i++) next.push({ id: nextTid++, lid: line.id, p: (base + (i * cycle) / n) % cycle, cycle, c: line.color, m: kind === 'shinkansen' ? 's' : 'r', kind, cars, cur: null });
     }
     trains = next;
   }
@@ -266,6 +323,7 @@ export function createVehicleLayer(map) {
 
     const dt = Math.min(0.12, (now - (lastT || now)) / 1000);
     lastT = now;
+    lastTickAt = now;
     lastFrame = now;
     const graph = getGraph();
     const src = map.getSource('vehicles');
@@ -292,6 +350,8 @@ export function createVehicleLayer(map) {
     const c = map.getCenter();
     const kmPerPx = (40075 * Math.max(0.2, Math.cos((c.lat * Math.PI) / 180))) / (512 * Math.pow(2, zoom));
     const kmPerSecPerKmh = (PX_PER_SEC_AT_120 * kmPerPx) / 120;
+    // 実時間 1 秒あたりに進める運行時刻（秒）：実際の速さに対する画面上の速さの倍率
+    timeScale = kmPerSecPerKmh * 3600;
     const side = Math.min(0.012, 4 * kmPerPx);
     const b = map.getBounds();
     const padLon = (b.getEast() - b.getWest()) * 0.1;
@@ -343,11 +403,14 @@ export function createVehicleLayer(map) {
       const t = trains[i];
       const g = lineGeom.get(t.lid);
       if (!g) continue;
-      t.p = (t.p + g.speedKmh * kmPerSecPerKmh * dt) % t.cycle;
+      // 運行パターン上の時刻を進める（画面上の見かけの速さに合わせて時間を圧縮）
+      t.p = (t.p + timeScale * dt) % t.cycle;
+      const cur = g.profile.sample(t.p);
+      t.cur = cur;
       const isF = follow && t.id === follow.tid;
       if (!isF && (g.maxLon < w || g.minLon > ea || g.maxLat < so || g.minLat > no)) continue;
-      const fwd = t.p < g.len;
-      const s = fwd ? t.p : t.cycle - t.p;
+      const fwd = cur.fwd;
+      const s = cur.s;
       const ll = pointAt(g, s, side * (fwd ? 1 : -1));
       if (isF) followed = { t, g, s, fwd, ll };
       if (!isF && (ll[0] < w || ll[0] > ea || ll[1] < so || ll[1] > no)) continue;
@@ -368,7 +431,7 @@ export function createVehicleLayer(map) {
         const { g, s, fwd } = followed;
         const ahead = fwd ? g.stops.find((x) => x.s > s + 0.05) : [...g.stops].reverse().find((x) => x.s < s - 0.05);
         const bound = fwd ? g.stops[g.stops.length - 1] : g.stops[0];
-        onFollow({ lineId: followed.t.lid, next: ahead?.name || null, nextKm: ahead ? Math.abs(ahead.s - s) : 0, bound: bound?.name || null, speedKmh: Math.round(g.speedKmh) });
+        onFollow({ lineId: followed.t.lid, next: ahead?.name || null, nextKm: ahead ? Math.abs(ahead.s - s) : 0, bound: bound?.name || null, speedKmh: Math.round(followed.t.cur?.kmh ?? g.speedKmh), stopped: followed.t.cur?.tr === 'stop' });
       }
     }
   }
@@ -393,6 +456,76 @@ export function createVehicleLayer(map) {
   }
 
   map.on('dragstart', () => stopFollow());
+
+  // ---------- 音響用：聞き手（xy, km）の近くの列車 ----------
+  function xyAt(g, s) {
+    const { xy, cum } = g;
+    if (s <= 0) return xy[0];
+    if (s >= g.len) return xy[xy.length - 1];
+    let lo = 0, hi = cum.length - 1;
+    while (hi - lo > 1) { const m = (lo + hi) >> 1; if (cum[m] <= s) lo = m; else hi = m; }
+    const u = (s - cum[lo]) / Math.max(1e-9, cum[hi] - cum[lo]);
+    return [xy[lo][0] + (xy[hi][0] - xy[lo][0]) * u, xy[lo][1] + (xy[hi][1] - xy[lo][1]) * u];
+  }
+  // 線路上で聞き手にいちばん近い点のキロ程（区間 [s0, s1] の中だけ探す）
+  function nearestS(g, p, s0, s1) {
+    const { xy, cum } = g;
+    let best = s0, bd = Infinity;
+    for (let i = 0; i < xy.length - 1; i++) {
+      if (cum[i + 1] < s0 || cum[i] > s1) continue;
+      const ax = xy[i][0], ay = xy[i][1];
+      const dx = xy[i + 1][0] - ax, dy = xy[i + 1][1] - ay;
+      const L2 = dx * dx + dy * dy || 1e-12;
+      const u = Math.max(0, Math.min(1, ((p[0] - ax) * dx + (p[1] - ay) * dy) / L2));
+      const d = Math.hypot(ax + dx * u - p[0], ay + dy * u - p[1]);
+      if (d < bd) { bd = d; best = cum[i] + (cum[i + 1] - cum[i]) * u; }
+    }
+    return Math.max(s0, Math.min(s1, best));
+  }
+  function audibleTrains(p, maxKm) {
+    const out = [];
+    if (!enabled || !trains.length || performance.now() - lastTickAt > 1500) return out;
+    for (const t of trains) {
+      const g = lineGeom.get(t.lid);
+      if (!g || !t.cur) continue;
+      const lenKm = (t.cars * (t.kind === 'shinkansen' ? 25 : t.kind === 'tram' ? 14 : 20)) / 1000;
+      const { s, fwd } = t.cur;
+      const head = xyAt(g, s);
+      if (Math.hypot(head[0] - p[0], head[1] - p[1]) > maxKm + lenKm) continue;
+      const lo = Math.max(0, fwd ? s - lenKm : s), hi = Math.min(g.len, fwd ? s : s + lenKm);
+      const sL = nearestS(g, p, Math.max(0, lo - maxKm), Math.min(g.len, hi + maxKm));
+      const sb = Math.max(lo, Math.min(hi, sL));
+      const q = xyAt(g, sb);
+      const d = Math.hypot(q[0] - p[0], q[1] - p[1]);
+      if (d > maxKm) continue;
+      const jq = xyAt(g, sL);
+      // 聞き手との距離の変化率（ドップラー用、-1〜1）
+      const dir = fwd ? 1 : -1;
+      const q2 = xyAt(g, sb + dir * 0.002);
+      const radial = sb === sL ? 0 : (Math.hypot(q2[0] - p[0], q2[1] - p[1]) - d) / 0.002;
+      out.push({
+        id: t.id, kind: t.kind, cars: t.cars, d, q, jq, jd: Math.hypot(jq[0] - p[0], jq[1] - p[1]),
+        headPastM: (fwd ? s - sL : sL - s) * 1000, radial, kmh: t.cur.kmh, tr: t.cur.tr,
+      });
+    }
+    out.sort((a, b) => a.d - b.d);
+    return out;
+  }
+  // 地点 p（xy）から rKm 以内に列車の車体があるか（踏切用）
+  function trainNear(p, rKm) {
+    for (const t of trains) {
+      const g = lineGeom.get(t.lid);
+      if (!g || !t.cur) continue;
+      const lenKm = t.cars * 0.02;
+      const { s, fwd } = t.cur;
+      const lo = Math.max(0, fwd ? s - lenKm : s), hi = Math.min(g.len, fwd ? s : s + lenKm);
+      for (const ss of [lo, (lo + hi) / 2, hi]) {
+        const q = xyAt(g, ss);
+        if (Math.abs(q[0] - p[0]) < rKm && Math.abs(q[1] - p[1]) < rKm && Math.hypot(q[0] - p[0], q[1] - p[1]) < rKm) return true;
+      }
+    }
+    return false;
+  }
 
   function start() {
     if (!rafId && enabled && (!paused || follow)) {
@@ -449,5 +582,9 @@ export function createVehicleLayer(map) {
     stopFollow,
     isFollowing: () => !!follow,
     setOnFollow(fn) { onFollow = fn || (() => {}); },
+    audibleTrains,
+    trainNear,
+    getTimeScale: () => timeScale,
+    isMovingNow: () => enabled && !paused && performance.now() - lastTickAt < 1500,
   };
 }

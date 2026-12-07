@@ -68,6 +68,7 @@ export function createToolController({
   onBuilt = () => {},
   onLinePick = () => {},
   onPickVehicle = () => false,
+  sfx = () => {},
 }) {
   let tool = 'view';
   const opt = {
@@ -119,6 +120,9 @@ export function createToolController({
     brushActive = true;
   }
 
+  let lastSnapKey = null;
+  const isRailKind = (k) => INFRA_EDGES[k]?.mode === 'rail';
+  const midLL = (path) => path[Math.floor(path.length / 2)];
   function setSnapPoint(ll) {
     if (!ll) {
       if (!snapActive) return;
@@ -699,6 +703,10 @@ export function createToolController({
       const hit = lastMouse.lngLat ? snapTargetForDraw(lastMouse.lngLat, curEdgeKind()) : null;
       const T = hit ? hit.ll : lastMouse.T;
       setSnapPoint(hit ? hit.ll : (chain ? chain.P : null));
+      // 新しい接続先に吸い付いた瞬間だけ「カチッ」
+      const snapKey = hit?.isSnap ? (hit.nodeId || `${hit.ll[0].toFixed(4)},${hit.ll[1].toFixed(4)}`) : null;
+      if (snapKey && snapKey !== lastSnapKey) sfx('snap', { kind: tool === 'rail' ? 'rail' : 'road', ll: hit.ll });
+      lastSnapKey = snapKey;
       if (!chain) return;
       const g = chainPiece(T);
       preview = { ...g, ev: evaluateInfraEdge(g.path, curEdgeKind(), curTracks(), curMaxSpeed(), curGrade()) };
@@ -738,6 +746,7 @@ export function createToolController({
         const del = () => { const gm = getGame(); gm.plans = (gm.plans || []).filter((p) => p.id !== piece.id); };
         add();
         doAction({ already: true, cost: 0, do: add, undo: del });
+        sfx('click', { ll: midLL(piece.path) });
         chain.P = piece.path[piece.path.length - 1];
         chain.h = geom.heading;
         chain.fromTrack = null;
@@ -792,6 +801,7 @@ export function createToolController({
         () => ev.cost + builtStations.length * stDef.cost,
       );
       if (!res) return;
+      sfx(isRailKind(kind) ? 'layRail' : 'layRoad', { ll: midLL(geom.path), kind, grade, lengthKm: ev.lengthKm });
       for (const n of builtStations) {
         log(`${n.name}を建設しました`);
         onBuilt({ type: 'node', node: n });
@@ -934,6 +944,7 @@ export function createToolController({
     if (!res?.icNode) { log('ICの建設に失敗しました'); return; }
     log(`${IC_FORMS[plan.form].icon} ${res.icNode.name}（${IC_FORMS[plan.form].name}・ランプ${plan.edges.filter((x) => x.kind === 'ramp').length}本）を建設しました（${formatYen(plan.cost)}）`);
     cancelIcPick();
+    sfx('layRoad', { ll: res.icNode.ll, grade: 'elevated' });
     onChanged({ graph: true, top: true, info: true });
     onBuilt({ type: 'node', node: res.icNode });
   }
@@ -998,6 +1009,7 @@ export function createToolController({
     if (!res?.edge) { log('立体交差の建設に失敗しました'); return { ok: false }; }
     const d = overpassWords(plan);
     log(`🌉 ${d.done}（高架${plan.lengthKm.toFixed(2)}km・${formatYen(plan.cost)}）。${d.note}`);
+    sfx(isRailKind(res.edge.kind) ? 'layRail' : 'layRoad', { ll: plan.X || res.edge.path?.[0], kind: res.edge.kind, grade: 'elevated' });
     setIcPlanData(null);
     onChanged({ graph: true, top: true, info: true });
     return { ok: true, node: res.node };
@@ -1039,6 +1051,7 @@ export function createToolController({
       return;
     }
     log(`${res.node.name}を建設しました`);
+    if (!/station/.test(kind)) sfx('construct', { ll: res.node.ll });
     onChanged({ graph: true, top: true, info: true });
     onBuilt({ type: 'node', node: res.node });
   }
@@ -1275,6 +1288,7 @@ export function createToolController({
         game.money += def.cost;
       },
     });
+    sfx('construct', { ll: created.ll });
     log(created.connected ? `${created.name}を建設しました（${created.roadName}に接続）` : `${created.name}を建設しました — ⚠ 道路に面していないため効果が半減します。近くに道路を引くと接続されます`);
     onChanged({ mesh: true, buildings: true, top: true, info: true });
   }
@@ -1331,6 +1345,7 @@ export function createToolController({
         undo: () => game.world.buildings.add(snap),
       });
       log(`${snap.name}を撤去しました`);
+      sfx('demolish', { ll: snap.ll, size: 0.9 });
       onChanged({ mesh: true, buildings: true, top: true, info: true });
       return;
     }
@@ -1342,6 +1357,7 @@ export function createToolController({
       const name = nHit.node.name || INFRA_NODES[nHit.node.kind].name;
       const refund = Math.round((nHit.node.cost || 0) * SALVAGE_RATE);
       commitGraphAction((gr) => gr.removeNode(nHit.node.id), -refund);
+      sfx('demolish', { ll: nHit.node.ll, size: isHub ? 1 : 0.5 });
       log(`${name}を撤去しました${refund > 0 ? `（売却益 +${formatYen(refund)}）` : ''}`);
       onChanged({ graph: true, mesh: isHub, top: true, info: true });
       return;
@@ -1350,7 +1366,9 @@ export function createToolController({
     const eHit = g.findNearestEdgePoint(ll, rKm);
     if (eHit) {
       const refund = Math.round((eHit.edge.cost || 0) * SALVAGE_RATE);
+      const eKind = eHit.edge.kind;
       commitGraphAction((gr) => gr.removeEdge(eHit.edge.id), -refund);
+      sfx('demolish', { ll, size: 0.35, kind: isRailKind(eKind) ? 'rail' : 'road' });
       log(`${INFRA_EDGES[eHit.edge.kind].name}を撤去しました${refund > 0 ? `（用地・資材の売却益 +${formatYen(refund)}）` : ''}`);
       onChanged({ graph: true, top: true, info: true });
     }
@@ -1386,6 +1404,10 @@ export function createToolController({
       return n > 0 ? n : null;
     }, totalCost);
     if (!updatedCount) return { ok: false, reason: 'failed' };
+    {
+      const e0 = g.getEdge(targets[0]);
+      if (e0) sfx(isRailKind(e0.kind) ? 'layRail' : 'layRoad', { ll: midLL(e0.path), kind: e0.kind, grade: e0.grade });
+    }
     onChanged({ graph: true, top: true, info: true });
     return { ok: true, count: updatedCount, cost: totalCost };
   }

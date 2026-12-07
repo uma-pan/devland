@@ -35,6 +35,7 @@ import { renderInspector, syncUpgradeFormUI, readUpgradeFormSpec } from './view/
 import { createGovPanelController } from './view/govPanel.js';
 import { createCeremonyController } from './view/ceremony.js';
 import { createVehicleLayer } from './view/vehicles.js';
+import { createAudio } from './view/audio.js';
 import { createTransitLayer } from './view/transitLayer.js';
 import { createLineEditor } from './view/lineEditor.js';
 import { createChirper } from './view/chirper.js';
@@ -623,6 +624,7 @@ const tools = createToolController({
   maplibregl,
   getGame: () => game,
   onPickVehicle: (e) => vehicles.followAt(e.point),
+  sfx: (name, opts) => audio.play(name, opts),
   formatYen: yen,
   log,
   onInspect: async (target) => {
@@ -662,6 +664,9 @@ const tools = createToolController({
       const served = game.world.transit.all().some((l) => l.route?.nodeIds?.includes(node.id) || l.stops.includes(node.id));
       if (!served) log(`🚉 ${node.name}には、まだ列車が止まりません。🚃 系統ツール（8）で駅を順にクリックして系統を作りましょう`);
     }
+    if (node.kind === 'station' || node.kind === 'shinkansen_station') audio.play('stationOpen', { ll: node.ll, shinkansen: node.kind === 'shinkansen_station' });
+    else if (node.kind === 'airport') audio.play('jet', { ll: node.ll });
+    else if (node.kind === 'port') audio.play('shipHorn', { ll: node.ll });
     const big = node.kind === 'shinkansen_station' || node.kind === 'airport' || node.kind === 'port';
     const kicker = node.kind === 'airport' ? '開港' : node.kind === 'port' ? '開港' : node.kind === 'ic' ? '供用開始' : '開業';
     if (node.kind === 'ic') return;
@@ -1268,6 +1273,9 @@ $('moneyBox')?.addEventListener('click', () => govPanel.setOpen(true, 'finance')
 
 const ceremony = createCeremonyController({ rootEl: $('ceremonyRoot') });
 const vehicles = createVehicleLayer(map);
+const audio = createAudio({ map, getGame: () => game, vehicles });
+audio.mountControls($('audioBtn'), $('audioPanel'));
+window.__audio = audio;
 const transitLayer = createTransitLayer(map);
 // 列車追跡（クリックした列車にカメラがついていく）
 const esc = (v) => String(v ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
@@ -1278,7 +1286,7 @@ vehicles.setOnFollow((info) => {
   const line = game?.world?.transit?.get(info.lineId);
   el.innerHTML = `<span>🎥</span><span class="fc-line" style="background:${line?.color || '#2563eb'}">${esc(line?.name || '列車')}</span>
     <span>${info.bound ? `${esc(info.bound)}行き` : ''}${info.next ? `・次は <b>${esc(info.next)}</b> <small>${info.nextKm.toFixed(1)}km</small>` : ''}</span>
-    <small>表定 ${info.speedKmh}km/h</small><button type="button" data-stop-follow="1">✕ 追跡をやめる</button>`;
+    <small>${info.stopped ? '停車中' : `${info.speedKmh}km/h`}</small><button type="button" data-stop-follow="1">✕ 追跡をやめる</button>`;
   el.hidden = false;
 });
 $('followChip')?.addEventListener('click', (e) => { if (e.target.closest('[data-stop-follow]')) vehicles.stopFollow(); });
@@ -1582,6 +1590,9 @@ window.addEventListener('keydown', (e) => {
   } else if (e.key === 'v' || e.key === 'V') {
     const idx = OVERLAY_MODES.findIndex((m) => m.id === activeOverlay);
     selectOverlay(OVERLAY_MODES[(idx + 1) % OVERLAY_MODES.length].id);
+  } else if (e.key === 'm' || e.key === 'M') {
+    audio.setMuted(!audio.isMuted());
+    log(audio.isMuted() ? '🔇 サウンドをミュートしました（M で戻す）' : '🔊 サウンドを戻しました');
   } else if (e.key === 'g' || e.key === 'G') {
     dashboard.toggle();
   } else if (e.key === 'f' || e.key === 'F') {
@@ -1609,10 +1620,13 @@ function handleSimEvents(events) {
       milestoneHit = true;
       const m = ev.milestone;
       const unlock = ev.unlockNames?.length ? `🔓 ${ev.unlockNames.join('・')} が建設可能に` : '';
+      audio.play('fanfare');
+      if (ev.reward) setTimeout(() => audio.play('coins', { count: 6 }), 700);
       ceremony.show({ big: true, icon: m.icon, kicker: '称号昇格', title: m.title, sub: [`人口 ${people(m.pop)} 達成！`, ev.reward ? `国からの補助金 ${yen(ev.reward)}` : '', unlock].filter(Boolean).join('<br>') });
       log(`${m.icon} 称号「${m.title}」に昇格しました${ev.reward ? `（補助金 ${yen(ev.reward)}）` : ''}`);
     } else if (ev.type === 'achievement') {
       const a = ev.achievement;
+      audio.play(ev.reward ? 'coins' : 'fanfare', { count: 4 });
       ceremony.show({ big: false, icon: a.icon, kicker: '実績解除', title: a.title, sub: ev.reward ? `ボーナス ${yen(ev.reward)}` : '' });
       log(`${a.icon} 実績「${a.title}」を達成（${yen(ev.reward)}）`);
     } else if (ev.type === 'warning') {

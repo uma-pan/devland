@@ -1079,3 +1079,12 @@ body.has-plans .tutorial { top: calc(var(--top) + 64px); }
 .tt-axis { display: flex; justify-content: space-between; font-size: 10px; color: #64748b; margin-top: -2px; }
 .line-num { width: 52px; font-size: 12px; padding: 1px 3px; }
 .hub-rotate { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; margin: 6px 0; }
+
+/* サウンド設定ポップオーバー */
+.audio-panel { position: fixed; z-index: 70; width: 260px; padding: 10px 12px; background: rgba(255,255,255,.97); border: 1px solid var(--line, #d4d4d8); border-radius: 10px; box-shadow: 0 8px 24px rgba(15,23,42,.18); font-size: 12px; pointer-events: auto; }
+.audio-panel .aud-head { display: flex; justify-content: space-between; align-items: center; margin-bottom: 6px; }
+.audio-panel .aud-mute { display: flex; gap: 4px; align-items: center; cursor: pointer; }
+.audio-panel .aud-row { display: grid; grid-template-columns: 88px 1fr 28px; gap: 6px; align-items: center; margin: 4px 0; }
+.audio-panel .aud-row input { width: 100%; accent-color: var(--ink, #111827); }
+.audio-panel output { text-align: right; font-variant-numeric: tabular-nums; color: var(--muted, #6b7280); }
+.audio-panel p { margin: 6px 0 0; line-height: 1.5; }
