@@ -1177,3 +1177,9 @@ ol.od-list li:hover span { color: #2b2fb3; text-decoration: underline; }
 .dash-box dl.kv { display: grid; grid-template-columns: auto 1fr; gap: 3px 12px; margin: 4px 0 8px; font-size: 13px; }
 .dash-box dl.kv dt { color: #64748b; }
 .dash-box dl.kv dd { margin: 0; text-align: right; font-weight: 600; }
+
+/* 市民の属性（年齢構成バー） */
+.demo-bar { display: flex; height: 14px; border-radius: 7px; overflow: hidden; background: #e2e8f0; margin: 6px 0 4px; }
+.demo-bar i { display: block; height: 100%; }
+.demo-legend { display: flex; flex-wrap: wrap; gap: 4px 12px; font-size: 12px; color: #475569; margin-bottom: 6px; }
+.demo-legend i { display: inline-block; width: 9px; height: 9px; border-radius: 2px; margin-right: 4px; vertical-align: -1px; }

@@ -586,6 +586,7 @@ export function createGovPanelController({ containerEl, toggleBtnEl, getGame, fo
           <p class="muted small">GIS オーバーレイ「満足度」で地図上でも確認できます。</p>
         </section>
         ${renderServices(game)}
+        ${renderDemographics(game)}
         ${renderUtilities(game)}
         ${renderBuildingLevels(game)}
       </div>`;
@@ -666,6 +667,25 @@ export function createGovPanelController({ containerEl, toggleBtnEl, getGame, fo
       ${u.short.length ? `<p class="warn-box">${u.short.map((k) => UTILITY_TYPES[k].name).join('・')}が不足しています（充足率 ${pct(u.ratio)}）。新しい開発が${u.growthMult <= 0 ? '止まっています' : `${pct(1 - u.growthMult)}遅れています`}。建物ツール「🔌 ライフライン」で施設を建てるか、${u.short.includes('power') ? '都市政策「電力の域外購入」で補ってください。' : '施設を増やしてください。'}</p>` : ''}
       ${u.importCost ? `<p class="muted small">域外からの電力購入：${UTILITY_TYPES.power.fmt(u.power.imported)}（年 ${formatYen(u.importCost)}）</p>` : ''}
       <p class="muted small">送電線・配管は敷かず、地域全体の供給量で判定します。施設がなくても県・隣町から少しだけ融通されます（約 4 万人分）。</p></section>`;
+  }
+
+  // 市民の属性（D4）：年齢構成と大卒率
+  function renderDemographics(game) {
+    const d = game.world.demographics;
+    if (!d || d.pop <= 0) return '';
+    const seg = (w, color, label) => `<i style="width:${pct(w)};background:${color}" title="${label} ${pct(w)}"></i>`;
+    const hints = [];
+    if (d.elderlyShare >= 0.3) hints.push(`高齢化が進んでいます（高齢者 ${pct(d.elderlyShare)}）。医療の需要が増えるので病院・診療所の定員に注意しましょう。新しい住宅地を開くと若い世帯が入居します。`);
+    if (d.collegeShare < 0.25) hints.push(`大卒率が低め（${pct(d.collegeShare)}）でオフィスが集まりにくくなっています。高校・大学を建てて教育のカバー率を上げましょう。`);
+    return `<section class="dash-box"><h3>👪 市民の属性</h3>
+      <div class="demo-bar">${seg(d.childShare, '#f59e0b', '子ども（0〜14歳）')}${seg(d.workingShare, '#2563eb', '生産年齢（15〜64歳）')}${seg(d.elderlyShare, '#94a3b8', '高齢者（65歳〜）')}</div>
+      <div class="demo-legend"><span><i style="background:#f59e0b"></i>子ども ${pct(d.childShare)}（${formatPeople(d.child)}）</span><span><i style="background:#2563eb"></i>生産年齢 ${pct(d.workingShare)}（${formatPeople(d.working)}）</span><span><i style="background:#94a3b8"></i>高齢者 ${pct(d.elderlyShare)}（${formatPeople(d.elderly)}）</span></div>
+      <dl class="kv"><dt>大卒率（生産年齢）</dt><dd>${pct(d.collegeShare)}${d.hasUniversity ? '（🎓 大学あり）' : ''}</dd>
+      <dt>働き手（労働力）</dt><dd>${formatPeople(Math.round(d.workforce))}</dd>
+      <dt>オフィス需要の倍率</dt><dd>×${d.officeMult.toFixed(2)}</dd>
+      <dt>平均の居住年数</dt><dd>${d.avgResYears.toFixed(1)}年</dd></dl>
+      ${hints.length ? `<p class="warn-box">${hints.join('<br>')}</p>` : ''}
+      <p class="muted small">街区は年月とともに高齢化し、新しく入居する世帯は若い世代です。子どもが多いと教育、高齢者が多いと医療の需要が増えます。教育のカバー率と大学で大卒率が上がり、オフィスの立地需要が増えます。</p></section>`;
   }
 
   // 産業チェーン（D3）：原料 → 加工 → 移出

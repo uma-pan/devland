@@ -4,6 +4,7 @@
 import { SPECIAL_BUILDINGS } from '../config/buildings.js';
 import { UNCONNECTED_MULT } from './buildings.js';
 import { moduleSvcCapMult } from './modules.js';
+import { cellAgeMix, healthDemandMult, educationDemandMult } from './demographics.js';
 
 export const SERVICE_TYPES = {
   health:    { name: '医療', icon: '🏥', weight: 0.3 },
@@ -60,7 +61,11 @@ export function computeServiceCoverage(world, network = null) {
   for (const cell of mesh.cells.values()) {
     if (!cell.zone) { cell.svc = null; cell.svcCov = 0; continue; }
     const dem = cellDemand(cell);
-    cells.push({ cell, dem, best: { health: null, education: null, fire: null, police: null }, w: { health: 0, education: 0, fire: 0, police: 0 } });
+    // 市民の属性（D4）：高齢者が多いと医療、子どもが多いと教育の需要が増える
+    const mix = cellAgeMix(cell);
+    const p = cell.pop || 0;
+    const demBy = { health: dem + p * (healthDemandMult(mix) - 1), education: dem + p * (educationDemandMult(mix) - 1), fire: dem, police: dem };
+    cells.push({ cell, dem, demBy, best: { health: null, education: null, fire: null, police: null }, w: { health: 0, education: 0, fire: 0, police: 0 } });
   }
 
   // 候補の絞り込み（施設数 × セル数の総当たりを避ける）
@@ -145,7 +150,7 @@ export function computeServiceCoverage(world, network = null) {
       if (bestF) {
         c.best[type] = bestF;
         c.w[type] = bestW;
-        bestF.demand += c.dem;
+        bestF.demand += c.demBy[type];
       }
     }
   }

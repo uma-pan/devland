@@ -704,7 +704,10 @@ export class MeshGrid {
       if (!cell.zone && cell.dev <= 0) continue;
       const e = [cell.key, cell.zone, Math.round(cell.dev * 1000) / 1000];
       // 建物の段階・衰退（既定値なら省略して保存サイズを抑える）
-      if ((cell.blv || 1) > 1 || cell.distress > 0) e.push(cell.blv || 1, Math.round((cell.distress || 0) * 100) / 100);
+      const ra = Math.round((cell.resAge || 0) * 10) / 10;
+      if ((cell.blv || 1) > 1 || cell.distress > 0 || ra > 0) e.push(cell.blv || 1, Math.round((cell.distress || 0) * 100) / 100);
+      // 住民の平均居住年数（市民の属性・D4）
+      if (ra > 0) e.push(ra);
       out.push(e);
     }
     return out;
@@ -712,7 +715,7 @@ export class MeshGrid {
 
   deserialize(entries = [], { sample = true } = {}) {
     this.clear();
-    for (const [key, zone, dev = 0, blv = 1, distress = 0] of entries) {
+    for (const [key, zone, dev = 0, blv = 1, distress = 0, resAge = 0] of entries) {
       if (!zone || !MESH_ZONES[zone]) continue;
       const [gx, gy] = parseCellKey(key);
       const cell = this.getOrCreate(gx, gy, { sample });
@@ -721,6 +724,7 @@ export class MeshGrid {
       cell.blv = Math.max(1, Math.min(5, Math.round(Number(blv) || 1)));
       cell.distress = Math.max(0, Math.min(1.2, Number(distress) || 0));
       cell.bst = cell.distress >= 1 ? 3 : cell.distress >= 0.6 ? 2 : cell.distress >= 0.25 ? 1 : 0;
+      cell.resAge = Math.max(0, Math.min(80, Number(resAge) || 0));
     }
   }
 }

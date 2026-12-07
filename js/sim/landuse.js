@@ -1,5 +1,6 @@
 // Stage 3: 地価・需要・250mセル連続成長・生活道路密度のシミュレーション（全セル O(N) 線形処理）
 import { chainIndustryMult, chainPrimaryMult } from '../model/industryChain.js';
+import { LABOR_PARTICIPATION } from '../model/demographics.js';
 import { stepBuildingLevel, occupancyOf } from '../model/buildingLevel.js';
 import { moduleLvBoost } from '../model/modules.js';
 import { MESH_ZONES, TAZ_STRIDE } from '../config/constants.js';
@@ -66,7 +67,9 @@ export function computeDemand(world) {
   }
 
   const hubPower = computeHubPower(graph);
-  const workforce = pop * 0.52;
+  // 働き手は生産年齢人口 × 労働参加率（市民の属性・D4）。集計前は従来の 52%
+  const dg = world.demographics;
+  const workforce = dg && dg.pop > 0 ? pop * dg.workingShare * LABOR_PARTICIPATION : pop * 0.52;
   const totalJ = commercial + office + industry + agriculture;
 
   // 白紙状態でもゲートウェイがあれば移住・立地需要がしっかり正になる
@@ -76,7 +79,8 @@ export function computeDemand(world) {
   const targetC = Math.max(500, pop * 0.15 + hubPower * 0.02);
   const C = clamp((targetC - commercial) / Math.max(600, targetC) + 0.08, -1, 1);
 
-  const targetO = Math.max(400, pop * 0.16 + hubPower * 0.05);
+  // 大卒率が高いほどオフィスが立地したがる
+  const targetO = Math.max(400, (pop * 0.16 + hubPower * 0.05) * (dg?.officeMult ?? 1));
   const O = clamp((targetO - office) / Math.max(600, targetO) + 0.05, -1, 1);
 
   const targetI = Math.max(800, pop * 0.14 + hubPower * 0.06);

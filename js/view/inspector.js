@@ -667,6 +667,8 @@ export function renderInspector({ el, game, selected, formatYen, formatPeople, o
       ${cell.parkRatio > 0 ? `<dt>駐車場</dt><dd class="${cell.parkRatio > 1 ? 'minus' : ''}">${cell.parkRatio > 1 ? `不足（来訪車が容量の ${cell.parkRatio.toFixed(1)} 倍）` : `余裕あり（使用 ${Math.round(cell.parkRatio * 100)}%）`}</dd>` : ''}
       <dt>従業者</dt><dd>${formatPeople(totalJobs(cell))}</dd>
       ${renderChainRows(game, cell)}
+      ${cell.pop > 0 && cell.ageMix ? `<dt>年齢構成</dt><dd>子 ${pct(cell.ageMix.child)} ・ 働 ${pct(cell.ageMix.working)} ・ <span class="${cell.ageMix.elderly >= 0.3 ? 'minus' : ''}">高 ${pct(cell.ageMix.elderly)}</span></dd>
+      <dt>└ 大卒率・居住年数</dt><dd>${pct(cell.college)} ・ ${(cell.resAge || 0).toFixed(1)}年</dd>` : ''}
       <dt>地域GDP寄与</dt><dd>${formatYen(cell.gdp || 0)}/年</dd>
       <dt>到達性(職/商/物)</dt><dd>${pct(cell.access.job)} / ${pct(cell.access.market)} / ${pct(cell.access.freight)}</dd>
       <dt>周辺混雑度</dt><dd>${pct(cell.congestion)}</dd>

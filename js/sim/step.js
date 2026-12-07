@@ -12,6 +12,7 @@ import { settleFleet } from '../model/fleet.js';
 import { computeServiceCoverage } from '../model/services.js';
 import { computeUtilities } from '../model/utilities.js';
 import { computeIndustryChain } from '../model/industryChain.js';
+import { ageCells, computeDemographics } from '../model/demographics.js';
 
 export function stepSimulation(game) {
   const { world } = game;
@@ -45,6 +46,9 @@ export function stepSimulation(game) {
 
   // Stage 3: 地価・需要・250mセル連続成長
   const { demand, tazCtx } = stepLandUse(world, accessInfo, { satisfaction: game.satisfaction?.overall, policy: game.policy });
+  // Stage 3.2: 市民の属性（居住年数を進めて年齢構成・大卒率を集計）
+  ageCells(world.mesh);
+  world.demographics = computeDemographics(world);
 
   // Stage 4: Node単位OD推計・多項ロジット分担・交通配分・混雑率還元
   const traffic = stepTraffic(world, network, accessInfo, { policy: game.policy });
@@ -92,6 +96,7 @@ export function recomputeDerivedState(game) {
   game.world.utilities = computeUtilities(game.world, { importPower: !!game.policy?.flags?.power_import });
   const { demand, tazCtx } = stepLandUse(game.world, accessInfo, { freezeDev: true, satisfaction: sat, policy: game.policy });
   game.world.industryChain = computeIndustryChain(game.world);
+  game.world.demographics = computeDemographics(game.world);
   const traffic = stepTraffic(game.world, network, accessInfo, { policy: game.policy });
   const stats = stepEconomy(game, { demand, traffic, tazCtx });
   computeSatisfaction(game);
