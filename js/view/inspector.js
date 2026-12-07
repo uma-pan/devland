@@ -23,6 +23,7 @@ import { FLYOVER_COST, FLYOVER_UPKEEP } from '../model/operations.js';
 import { RAW_ITEMS, GOODS, cellProcCapacity } from '../model/industryChain.js';
 import { ROAD_EXTRAS, ROAD_EXTRA_IDS, extraAllowed, hasExtra, extraCost, EXTRA_UPKEEP_RATE, JUNCTION_OPTIONS, JUNCTION_OPTION_IDS, junctionOptionAllowed, hasJunctionOption } from '../model/roadDetails.js';
 import { MODULES, modulesFor, hasModule } from '../model/modules.js';
+import { MAX_FLIGHTS, SEATS_PER_FLIGHT, refFare } from '../model/airRoutes.js';
 import { PASSAGE_KINDS, passageCandidates, passageEndpointOk, passageLengthKm, passageTimeMin, walkTransferMin } from '../model/passages.js';
 
 // 一方通行の切り替え・向きの反転（ランプは既定で一方通行）
@@ -255,6 +256,48 @@ function renderChainRows(game, cell) {
 }
 
 // 鉄道の分岐点の平面交差と立体交差化（D2）
+// 国内航空路線（D10）
+function renderAirRoutes(game, n, formatYen, formatPeople) {
+  if (n.kind !== 'airport') return '';
+  const id = esc(n.id);
+  const est = n.airEstimate || [];
+  const estRows = est.slice(0, 6).map((c) => `<li><span>${esc(c.name)}</span><small>${c.km.toLocaleString()}km</small><b>${formatPeople(c.demand)}/日</b></li>`).join('');
+  if (!Array.isArray(n.airRoutes)) {
+    return `<div class="depot-box air-box"><div class="upgrade-title"><span>✈️ 国内航空路線</span><small class="muted">自動</small></div>
+      <p class="muted small">勢力圏の航空需要 <b>${formatPeople(n.airPotential || 0)}/日</b> をすべて乗降客として数えています（便数・運賃は自動）。行き先別の推計：</p>
+      ${estRows ? `<ul class="psg-list air-est">${estRows}</ul>` : '<p class="muted small">近すぎる行き先しかなく、まだ需要がありません。</p>'}
+      <button type="button" class="mini-btn" data-air-start="1" data-node-id="${id}">路線と便数・運賃を自分で決める</button>
+      <p class="muted small">路線を設定すると、設定した路線の乗客だけが利用者になり、運賃収入と運航費が収支に入ります。</p></div>`;
+  }
+  const stats = new Map((n.airRouteStats || []).map((r) => [r.to, r]));
+  const rows = n.airRoutes.map((r) => {
+    const st = stats.get(r.to) || {};
+    const to = esc(r.to);
+    const lf = Math.round((st.lf || 0) * 100);
+    const full = st.demand > st.seats;
+    return `<li class="air-route">
+      <div class="air-route-h"><b>${esc(st.name || r.to)}</b><small class="muted">${(st.km || 0).toLocaleString()}km</small>
+        <button type="button" class="mini-btn" data-air-del="${to}" data-node-id="${id}" title="路線を廃止">✕</button></div>
+      <div class="air-route-ctl">
+        <span>往復 <button type="button" class="mini-btn" data-air-fl="-1" data-to="${to}" data-node-id="${id}">−</button><b>${r.flights}</b>便/日<button type="button" class="mini-btn" data-air-fl="1" data-to="${to}" data-node-id="${id}">＋</button></span>
+        <label>運賃 <input type="number" step="500" min="1000" max="200000" value="${r.fare}" data-air-fare="${to}" data-node-id="${id}">円</label>
+        <small class="muted">基準 ${formatYen(st.refFare || refFare(st.km || 800))}</small>
+      </div>
+      <div class="small">乗客 <b>${formatPeople(st.pax || 0)}</b>/日（需要 ${formatPeople(st.demand || 0)}）・搭乗率 <b class="${full ? 'neg' : lf < 50 ? 'neg' : ''}">${lf}%</b>${full ? '（満席：便を増やす・運賃を上げる余地）' : ''}・
+        収支 <b class="${(st.profit || 0) < 0 ? 'neg' : 'plus'}">${formatYen(st.profit || 0)}/年</b>${st.dup ? '<br><span class="muted">相手の空港側でも同じ路線を設定しているため、相手側で数えています。</span>' : ''}</div>
+    </li>`;
+  }).join('');
+  const used = new Set(n.airRoutes.map((r) => r.to));
+  const opts = est.filter((c) => !used.has(c.to)).map((c) => `<option value="${esc(c.to)}">${esc(c.name)}（${c.km.toLocaleString()}km・需要 ${formatPeople(c.demand)}/日）</option>`).join('');
+  const tot = (n.airRouteStats || []).reduce((a, r) => ({ pax: a.pax + (r.pax || 0), profit: a.profit + (r.profit || 0) }), { pax: 0, profit: 0 });
+  return `<div class="depot-box air-box"><div class="upgrade-title"><span>✈️ 国内航空路線</span><small class="muted">${n.airRoutes.length}路線</small></div>
+    <p class="small">勢力圏の航空需要 ${formatPeople(n.airPotential || 0)}/日 のうち、路線の乗客 <b>${formatPeople(tot.pax)}/日</b>・路線収支 <b class="${tot.profit < 0 ? 'neg' : 'plus'}">${formatYen(tot.profit)}/年</b></p>
+    <ul class="psg-list air-routes">${rows || '<li class="muted small">路線がありません（運休中）。</li>'}</ul>
+    ${opts ? `<div class="air-add"><select data-air-add-sel="${id}">${opts}</select><button type="button" class="mini-btn" data-air-add="1" data-node-id="${id}">路線を開設</button></div>` : ''}
+    <button type="button" class="mini-btn" data-air-auto="1" data-node-id="${id}">自動に戻す</button>
+    <p class="muted small">需要は行き先の大きさと距離（近いほど鉄道・車に負ける）で分かれます。運賃を基準より下げると需要が増え、便数が多いほど便利になります。1便 ${SEATS_PER_FLIGHT}席・往復便数の上限 ${MAX_FLIGHTS}便。</p></div>`;
+}
+
 function renderFlyover(game, n, formatYen) {
   if (n.mode !== 'rail') return '';
   const g = game.world.graph;
@@ -596,7 +639,7 @@ export function renderInspector({ el, game, selected, formatYen, formatPeople, o
         <button type="button" class="mini-btn" data-hub-rotate="-5" data-node-id="${esc(n.id)}">⟳ 5°</button>
         <button type="button" class="mini-btn" data-hub-rotate="5" data-node-id="${esc(n.id)}">⟲ 5°</button>
         <button type="button" class="mini-btn" data-hub-rotate="15" data-node-id="${esc(n.id)}" title="15°反時計回り">⟲ 15°</button>
-        <button type="button" class="mini-btn" data-hub-rotate="90" data-node-id="${esc(n.id)}" title="90°回転">↻ 90°</button></div>` : ''}${svc.warn}${renderStationODHTML(game, n, formatPeople)}${renderStationLevels(n, formatYen)}${renderDepot(game, n, formatYen)}${renderFreightYard(game, n, formatYen)}${renderFlyover(game, n, formatYen)}${renderModules('node', n, formatYen)}${renderPassages(g, n, formatYen)}${n.kind === 'ic' ? renderJunctionForms(g, n, formatYen) : ''}${n.kind === 'ic' ? `<p class="muted small">${g.edgesOf(n.id).some((e) => INFRA_EDGES[e.kind]?.directAccess) ? '一般道が直結しています。' : rampLinks(g).some((r) => r.from === n.id) ? '近くの一般道とランプで接続しています。' : '<span class="minus">一般道とつながっていません。</span>道路ツールで一般道をこのICまで引くと高速に乗り降りできます。'}</p>` : ''}${congPct >= 95 ? '<p class="warn-box">拠点の処理容量に近づいています。周辺にバイパス路線や別拠点を分散配置すると混雑が緩和します。</p>' : ''}${n.description ? `<p class="muted small">${esc(n.description)}</p>` : ''}${backBtn}`;
+        <button type="button" class="mini-btn" data-hub-rotate="90" data-node-id="${esc(n.id)}" title="90°回転">↻ 90°</button></div>` : ''}${svc.warn}${renderStationODHTML(game, n, formatPeople)}${renderStationLevels(n, formatYen)}${renderDepot(game, n, formatYen)}${renderFreightYard(game, n, formatYen)}${renderFlyover(game, n, formatYen)}${renderAirRoutes(game, n, formatYen, formatPeople)}${renderModules('node', n, formatYen)}${renderPassages(g, n, formatYen)}${n.kind === 'ic' ? renderJunctionForms(g, n, formatYen) : ''}${n.kind === 'ic' ? `<p class="muted small">${g.edgesOf(n.id).some((e) => INFRA_EDGES[e.kind]?.directAccess) ? '一般道が直結しています。' : rampLinks(g).some((r) => r.from === n.id) ? '近くの一般道とランプで接続しています。' : '<span class="minus">一般道とつながっていません。</span>道路ツールで一般道をこのICまで引くと高速に乗り降りできます。'}</p>` : ''}${congPct >= 95 ? '<p class="warn-box">拠点の処理容量に近づいています。周辺にバイパス路線や別拠点を分散配置すると混雑が緩和します。</p>' : ''}${n.description ? `<p class="muted small">${esc(n.description)}</p>` : ''}${backBtn}`;
     return;
   }
 

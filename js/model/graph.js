@@ -1,4 +1,5 @@
 // マルチモーダルインフラグラフ（骨格層）：Node / Edge 管理、スナップ、自動分割結合、乗換リンク、GeoJSON・永続化
+import { sanitizeAirRoutes } from './airRoutes.js';
 import { MODULES, sanitizeModules, moduleCapMult, hasModule } from './modules.js';
 import { toXY, toLL, distKm, pathLengthKm } from '../geo.js';
 import { INFRA_EDGES, INFRA_NODES, TRANSFER_RULES, MAX_INFRA_LEVEL, resolveEdgeLevel } from '../config/constants.js';
@@ -185,7 +186,7 @@ export class InfraGraph {
     return this.adj.get(nodeId)?.size || 0;
   }
 
-  addNode({ id = null, kind = 'junction', ll, name = '', level = 1, fixed = false, description = '', control = null, angle = 0, ang = null, depot = 0, freightYard = false, flyover = false, modules = null, jopt = null }) {
+  addNode({ id = null, kind = 'junction', ll, name = '', level = 1, fixed = false, description = '', control = null, angle = 0, ang = null, depot = 0, freightYard = false, flyover = false, modules = null, jopt = null, ar = null }) {
     const def = INFRA_NODES[kind];
     if (!def) throw new Error(`Unknown node kind: ${kind}`);
     const nid = id || this._allocNodeId();
@@ -216,6 +217,8 @@ export class InfraGraph {
       flyover: def.mode === 'rail' && !!flyover,
       // 交差点の制御（右折レーン・右折禁止・優先道路。D5）
       jopt: Array.isArray(jopt) && jopt.length ? jopt.filter((id) => JUNCTION_OPTIONS[id]) : undefined,
+      // 国内航空路線（空港のみ。undefined＝自動、配列＝設定した路線だけ運航。D10）
+      airRoutes: kind === 'airport' ? sanitizeAirRoutes(ar) : undefined,
       // 計算派生値（保存不要）
       ridership: 0,
       congestion: 0,
@@ -892,6 +895,16 @@ export class InfraGraph {
   }
 
   // 鉄道の分岐点の立体交差化（D2）
+  // 空港の航空路線を差し替える（null で「自動」に戻す）。差し替え前の路線を返す
+  setAirRoutes(id, routes) {
+    const n = this.nodes.get(id);
+    if (!n || n.kind !== 'airport') return null;
+    const prev = Array.isArray(n.airRoutes) ? n.airRoutes.map((r) => ({ ...r })) : null;
+    n.airRoutes = routes == null ? undefined : sanitizeAirRoutes(routes);
+    this.version = (this.version || 0) + 1;
+    return { prev };
+  }
+
   setFlyover(nodeId, on) {
     const n = this.nodes.get(nodeId);
     if (!n || n.mode !== 'rail' || !!n.flyover === !!on) return null;
@@ -1062,6 +1075,7 @@ export class InfraGraph {
         freightYard: n.freightYard || undefined,
         flyover: n.flyover || undefined,
         jopt: n.jopt?.length ? [...n.jopt] : undefined,
+        ar: Array.isArray(n.airRoutes) ? n.airRoutes.map((r) => ({ ...r })) : undefined,
         modules: n.modules?.length ? [...n.modules] : undefined,
       })),
       edges: [...this.edges.values()].map((e) => {

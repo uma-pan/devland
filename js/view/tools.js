@@ -1843,6 +1843,19 @@ export function createToolController({
     return { ok: true, cost };
   }
 
+  // 国内航空路線の設定（D10）。routes＝null で「自動」に戻す
+  function setAirRoutes(nodeId, routes, msg = null) {
+    const game = getGame();
+    const g = game?.world?.graph;
+    const n = g?.getNode(nodeId);
+    if (!n || n.kind !== 'airport') return { ok: false };
+    const r = commitGraphAction((gr) => gr.setAirRoutes(nodeId, routes), 0);
+    if (!r) return { ok: false };
+    if (msg) log(msg);
+    onChanged({ graph: true, top: true, info: true });
+    return { ok: true };
+  }
+
   // 乗換連絡通路の建設・撤去
   function buildPassage(a, b, kind) {
     const game = getGame();
@@ -2751,6 +2764,7 @@ export function createToolController({
     setDepot,
     setFreightYard,
     setFlyover,
+    setAirRoutes,
     setRoadExtra,
     setJunctionOption,
     setModule,

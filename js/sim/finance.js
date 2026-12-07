@@ -271,6 +271,11 @@ export function computeTransportFinance(graph, transit = null) {
     hubRevenue += r;
   }
   revenue += hubRevenue;
+  // 国内航空路線（D10）：運賃収入と運航費
+  const air = graph.airRoutes;
+  const airRevenue = air ? air.revenue : 0;
+  revenue += airRevenue;
+  opCost += air ? air.cost : 0;
 
   const useTransit = !!transit;
   const transitLines = useTransit ? computeTransitLineFinance(graph, transit) : [];
@@ -319,6 +324,8 @@ export function computeTransportFinance(graph, transit = null) {
     tollRevenue: Math.round(tollRevenue),
     hubRevenue,
     busRevenue: Math.round(busRevenue),
+    airRevenue: Math.round(airRevenue),
+    airCost: Math.round(air ? air.cost : 0),
     lines: [...transitLines, ...lines],
   };
 }

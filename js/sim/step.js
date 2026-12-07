@@ -59,7 +59,7 @@ export function stepSimulation(game) {
   world.demographics = computeDemographics(world);
 
   // Stage 4: Node単位OD推計・多項ロジット分担・交通配分・混雑率還元
-  const traffic = stepTraffic(world, network, accessInfo, { policy: game.policy });
+  const traffic = stepTraffic(world, network, accessInfo, { policy: game.policy, regionId: game.regionId });
 
   // Stage 5: 財政収支・統計集計
   stepEconomy(game, { demand, traffic, tazCtx });
@@ -109,7 +109,7 @@ export function recomputeDerivedState(game) {
   const { demand, tazCtx } = stepLandUse(game.world, accessInfo, { freezeDev: true, satisfaction: sat, policy: game.policy });
   game.world.industryChain = computeIndustryChain(game.world);
   game.world.demographics = computeDemographics(game.world);
-  const traffic = stepTraffic(game.world, network, accessInfo, { policy: game.policy });
+  const traffic = stepTraffic(game.world, network, accessInfo, { policy: game.policy, regionId: game.regionId });
   const stats = stepEconomy(game, { demand, traffic, tazCtx });
   computeSatisfaction(game);
 

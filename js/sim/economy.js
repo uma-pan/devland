@@ -205,6 +205,8 @@ export function stepEconomy(game, { demand, traffic = null, tazCtx = null } = {}
   s.railRevenue = fin.railRevenue;
   s.tollRevenue = fin.tollRevenue;
   s.hubRevenue = fin.hubRevenue;
+  s.airRevenue = fin.airRevenue || 0;
+  s.airCost = fin.airCost || 0;
   s.transitOpCost = fin.opCost;
   s.debtService = Math.round(annualDebtService(game));
   s.debt = Math.round(totalDebt(game));

@@ -334,11 +334,12 @@ export function createGovPanelController({ containerEl, toggleBtnEl, getGame, fo
       ['鉄道運賃収入', s.railRevenue, 'plus'],
       ['有料道路 通行料', s.tollRevenue, 'plus'],
       ['港湾・空港 施設使用料', s.hubRevenue, 'plus'],
+      ...(s.airRevenue ? [['航空路線 運賃収入', s.airRevenue, 'plus']] : []),
       ['支出', null],
       ['行政サービス費（教育・福祉・消防など）', -s.serviceCost],
       ['インフラ・特別建物 維持費', -s.upkeep],
       ['都市政策の実施費', -(s.policyCost || 0)],
-      ['鉄道・有料道路 運行費', -s.transitOpCost],
+      ['鉄道・有料道路・航空 運行費', -s.transitOpCost],
       ['地方債 元利償還', -ds],
     ];
     const table = rows.map(([label, v, cls]) => (v === null

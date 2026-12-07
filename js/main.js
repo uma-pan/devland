@@ -40,6 +40,7 @@ import {
   isZoningHighlight,
 } from './view/mapLayers.js';
 import { createDayNight, DAYNIGHT_MODE_LABEL } from './view/dayNight.js';
+import { suggestRoute, sanitizeAirRoutes } from './model/airRoutes.js';
 import { createToolController } from './view/tools.js';
 import { createDashboardController } from './view/dashboard.js';
 import { renderInspector, syncUpgradeFormUI, readUpgradeFormSpec } from './view/inspector.js';
@@ -520,7 +521,26 @@ function refreshInfo({ force = false } = {}) {
   updateSheetSummary();
 }
 
+// 国内航空路線（D10）：路線の一覧を書き換えて設定する
+function airRouteEdit(nodeId, fn, msg = null) {
+  const n = game?.world?.graph?.getNode(nodeId);
+  if (!n || n.kind !== 'airport') return;
+  const cur = Array.isArray(n.airRoutes) ? n.airRoutes.map((r) => ({ ...r })) : [];
+  const next = fn(cur, n);
+  if (!next) return;
+  // 変わらない操作は記録しない（取り消しの履歴を汚さない）
+  if (Array.isArray(n.airRoutes) && JSON.stringify(sanitizeAirRoutes(next)) === JSON.stringify(n.airRoutes)) return;
+  const res = tools.setAirRoutes(nodeId, next, msg);
+  if (res.ok) { recomputeDerivedState(game); refreshInfo({ force: true }); }
+}
+
 $('info').addEventListener('change', (e) => {
+  const fare = e.target.closest('[data-air-fare]');
+  if (fare && game) {
+    const v = Number(fare.value);
+    airRouteEdit(fare.dataset.nodeId, (rs) => rs.map((r) => (r.to === fare.dataset.airFare ? { ...r, fare: v } : r)));
+    return;
+  }
   const sel = e.target.closest('.upgrade-box [data-up]');
   if (!sel || !game) return;
   const box = sel.closest('.upgrade-box');
@@ -608,6 +628,34 @@ $('info').addEventListener('click', (e) => {
   if (jo && game) {
     const res = tools.setJunctionOption(jo.dataset.nodeId, jo.dataset.jopt, jo.dataset.on === '1');
     if (res.ok) { recomputeDerivedState(game); refreshInfo({ force: true }); }
+    return;
+  }
+  const airStart = e.target.closest('[data-air-start]');
+  if (airStart && game) {
+    airRouteEdit(airStart.dataset.nodeId, (rs, n) => (n.airEstimate || []).slice(0, 3).map((c) => suggestRoute(n, c.to)), '✈️ 航空路線を設定しました（需要の多い3路線から）');
+    return;
+  }
+  const airAuto = e.target.closest('[data-air-auto]');
+  if (airAuto && game) {
+    const res = tools.setAirRoutes(airAuto.dataset.nodeId, null, '✈️ 航空路線を自動に戻しました');
+    if (res.ok) { recomputeDerivedState(game); refreshInfo({ force: true }); }
+    return;
+  }
+  const airFl = e.target.closest('[data-air-fl]');
+  if (airFl && game) {
+    const d = Number(airFl.dataset.airFl);
+    airRouteEdit(airFl.dataset.nodeId, (rs) => rs.map((r) => (r.to === airFl.dataset.to ? { ...r, flights: Math.max(0, r.flights + d) } : r)));
+    return;
+  }
+  const airDel = e.target.closest('[data-air-del]');
+  if (airDel && game) {
+    airRouteEdit(airDel.dataset.nodeId, (rs) => rs.filter((r) => r.to !== airDel.dataset.airDel), '✈️ 航空路線を廃止しました');
+    return;
+  }
+  const airAdd = e.target.closest('[data-air-add]');
+  if (airAdd && game) {
+    const sel = $('info').querySelector(`[data-air-add-sel="${CSS.escape(airAdd.dataset.nodeId)}"]`);
+    if (sel?.value) airRouteEdit(airAdd.dataset.nodeId, (rs, n) => [...rs, suggestRoute(n, sel.value)], '✈️ 航空路線を開設しました');
     return;
   }
   const fo = e.target.closest('[data-flyover]');

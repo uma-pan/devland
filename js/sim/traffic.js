@@ -1,4 +1,5 @@
 // Stage 4: Node/TAZ 単位の OD 推計・多項ロジット輸送分担・交通配分・混雑率と 250m セルへの還元
+import { computeAirRoutes } from '../model/airRoutes.js';
 import { INFRA_NODES } from '../config/constants.js';
 import { MAX_WAIT_MIN } from '../config/transit.js';
 import { updateJunctionLoads } from '../model/junctions.js';
@@ -107,7 +108,7 @@ const AIR_ACCESS_TAU_MIN = 80; // アクセス時間による減衰（80分で�
 // OD の裾切り：発ノードの全トリップの 0.15% 未満しか行かない着地は省く
 export const OD_MIN_SHARE = 0.0015;
 
-export function stepTraffic(world, network, accessInfo, { policy = null } = {}) {
+export function stepTraffic(world, network, accessInfo, { policy = null, regionId = 'hokkaido' } = {}) {
   const flags = policy?.flags || {};
   const accessMult = flags.parkride ? 0.4 : 1;
   const roadPenalty = flags.nocar ? 0.6 : 0;
@@ -600,11 +601,14 @@ export function stepTraffic(world, network, accessInfo, { policy = null } = {}) 
     e.congestion = cap > 0 ? clamp(load / cap, 0, 3.0) : 0;
   }
 
+  // 国内航空路線（D10）：路線を設定した空港は、その路線の乗客だけが利用者になる
+  const air = computeAirRoutes(graph, airPax, regionId);
+  graph.airRoutes = air;
   for (let ni = 0; ni < N; ni++) {
     const n = idxToNode[ni];
     // 空港の利用者は航空旅客数（乗降計）。アクセス交通・貨物は含めない
     if (n.kind === 'airport') {
-      nodeRideArr[ni] = airPax.get(n.id) || 0;
+      nodeRideArr[ni] = air.ride.has(n.id) ? air.ride.get(n.id) : (airPax.get(n.id) || 0);
       n.airFreight = Math.round((n.airFreight || 0) * (1 - ALPHA) + (airFreight.get(n.id) || 0) * ALPHA);
     }
     if (n.kind === 'port') n.portFreight = Math.round((n.portFreight || 0) * (1 - ALPHA) + (portFreight.get(n.id) || 0) * ALPHA);

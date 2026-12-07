@@ -1198,3 +1198,12 @@ ol.od-list li:hover span { color: #2b2fb3; text-decoration: underline; }
 .region-card.on { border-color: #2563eb; background: #eff6ff; }
 .diff-card.sandbox { border-style: dashed; }
 @media (max-width: 760px) { .region-grid { grid-template-columns: 1fr; } }
+/* 国内航空路線（D10） */
+.air-box .air-est li, .air-box .air-route-h { display: flex; align-items: center; gap: 6px; }
+.air-box .air-est li span { flex: 1; }
+.air-box .air-route { display: block; padding: 6px 0; border-bottom: 1px dashed var(--line); }
+.air-box .air-route-h b { flex: 1; }
+.air-box .air-route-ctl { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; margin: 4px 0; font-size: 12px; }
+.air-box .air-route-ctl input { width: 74px; font-size: 12px; padding: 2px 4px; }
+.air-box .air-add { display: flex; gap: 6px; margin: 6px 0; }
+.air-box .air-add select { flex: 1; min-width: 0; font-size: 12px; }
