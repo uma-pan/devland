@@ -1,15 +1,15 @@
 // 車種（系統ごとに選ぶ車両）と列車種別。DOM 非依存
 // vmax: 最高速度 km/h、accel/decel: 起動加速度・減速度 km/h/s、capPerCar: 1 両の定員、baseCars/maxCars: 標準・最大両数
-// costPerCarKm: 運行費 円/両km、pricePerCar: 車両購入費 円/両、lifeYears: 耐用年数
+// costPerCarKm: 運行費 円/両km、pricePerCar: 車両購入費 円/両、lifeYears: 耐用年数、carLenM: 1 両の長さ m（描画用）
 export const STOCKS = {
-  lrv:        { name: 'LRV（低床路面電車）', groups: ['tram'],          vmax: 70,  accel: 3.5, decel: 4.5, capPerCar: 160, baseCars: 1,  maxCars: 3,  unit: '編成', costPerCarKm: 450, pricePerCar: 3.2e8, lifeYears: 30 },
-  monorail:   { name: 'モノレール車両',     groups: ['monorail'],      vmax: 80,  accel: 3.5, decel: 4.0, capPerCar: 105, baseCars: 4,  maxCars: 8,  unit: '両',   costPerCarKm: 225, pricePerCar: 2.2e8, lifeYears: 30 },
-  dmu:        { name: '気動車',             groups: ['conventional'],  vmax: 100, accel: 1.8, decel: 3.5, capPerCar: 125, baseCars: 2,  maxCars: 6,  unit: '両',   costPerCarKm: 340, pricePerCar: 2.0e8, lifeYears: 25 },
-  commuter:   { name: '通勤形電車',         groups: ['conventional'],  vmax: 120, accel: 3.3, decel: 4.2, capPerCar: 150, baseCars: 10, maxCars: 15, unit: '両',   costPerCarKm: 195, pricePerCar: 1.4e8, lifeYears: 30 },
-  suburban:   { name: '近郊形電車',         groups: ['conventional'],  vmax: 130, accel: 2.5, decel: 4.2, capPerCar: 137.5, baseCars: 8,  maxCars: 15, unit: '両',   costPerCarKm: 187, pricePerCar: 1.6e8, lifeYears: 30 },
-  liner:      { name: 'ライナー（座席指定）', groups: ['conventional'], vmax: 130, accel: 2.5, decel: 4.2, capPerCar: 80,  baseCars: 8,  maxCars: 12, unit: '両',   costPerCarKm: 230, pricePerCar: 2.0e8, lifeYears: 30 },
-  ltd:        { name: '特急形電車',         groups: ['conventional'],  vmax: 160, accel: 2.2, decel: 4.0, capPerCar: 62,  baseCars: 8,  maxCars: 12, unit: '両',   costPerCarKm: 265, pricePerCar: 2.6e8, lifeYears: 25 },
-  shinkansen: { name: '新幹線電車',         groups: ['shinkansen'],    vmax: 300, accel: 2.6, decel: 4.0, capPerCar: 82,  baseCars: 16, maxCars: 16, unit: '両',   costPerCarKm: 262, pricePerCar: 3.0e8, lifeYears: 20 },
+  lrv:        { name: 'LRV（低床路面電車）', groups: ['tram'],          vmax: 70,  accel: 3.5, decel: 4.5, capPerCar: 160, baseCars: 1,  maxCars: 3,  unit: '編成', costPerCarKm: 450, pricePerCar: 3.2e8, lifeYears: 30, carLenM: 30 },
+  monorail:   { name: 'モノレール車両',     groups: ['monorail'],      vmax: 80,  accel: 3.5, decel: 4.0, capPerCar: 105, baseCars: 4,  maxCars: 8,  unit: '両',   costPerCarKm: 225, pricePerCar: 2.2e8, lifeYears: 30, carLenM: 15 },
+  dmu:        { name: '気動車',             groups: ['conventional'],  vmax: 100, accel: 1.8, decel: 3.5, capPerCar: 125, baseCars: 2,  maxCars: 6,  unit: '両',   costPerCarKm: 340, pricePerCar: 2.0e8, lifeYears: 25, carLenM: 21 },
+  commuter:   { name: '通勤形電車',         groups: ['conventional'],  vmax: 120, accel: 3.3, decel: 4.2, capPerCar: 150, baseCars: 10, maxCars: 15, unit: '両',   costPerCarKm: 195, pricePerCar: 1.4e8, lifeYears: 30, carLenM: 20 },
+  suburban:   { name: '近郊形電車',         groups: ['conventional'],  vmax: 130, accel: 2.5, decel: 4.2, capPerCar: 137.5, baseCars: 8,  maxCars: 15, unit: '両',   costPerCarKm: 187, pricePerCar: 1.6e8, lifeYears: 30, carLenM: 20 },
+  liner:      { name: 'ライナー（座席指定）', groups: ['conventional'], vmax: 130, accel: 2.5, decel: 4.2, capPerCar: 80,  baseCars: 8,  maxCars: 12, unit: '両',   costPerCarKm: 230, pricePerCar: 2.0e8, lifeYears: 30, carLenM: 20 },
+  ltd:        { name: '特急形電車',         groups: ['conventional'],  vmax: 160, accel: 2.2, decel: 4.0, capPerCar: 62,  baseCars: 8,  maxCars: 12, unit: '両',   costPerCarKm: 265, pricePerCar: 2.6e8, lifeYears: 25, carLenM: 21 },
+  shinkansen: { name: '新幹線電車',         groups: ['shinkansen'],    vmax: 300, accel: 2.6, decel: 4.0, capPerCar: 82,  baseCars: 16, maxCars: 16, unit: '両',   costPerCarKm: 262, pricePerCar: 3.0e8, lifeYears: 20, carLenM: 25 },
 };
 export const STOCK_IDS = Object.keys(STOCKS);
 

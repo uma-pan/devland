@@ -15,6 +15,71 @@ const REBUILD_MS = 3500;
 // 画面上の見かけの速さ（px/秒）：最高速度 120km/h の列車で約 70px/秒
 const PX_PER_SEC_AT_120 = 70;
 
+// ズーム ≥13 では列車を点ではなく編成（車両ごとの車体）で描く
+export const CAR_ZOOM = 13;
+export const CROWD_ZOOM = 14;
+const CAR_GAP_KM = 0.0012;
+
+// 編成の各車両がキロ程のどこからどこまでを占めるか。先頭（i=0）は進行方向の端。
+// 端の駅では編成がはみ出さないようずらし、環状は継ぎ目で車体を 2 つに分ける
+export function carRanges(s, fwd, cars, carLenKm, len, loop = false, gap = CAR_GAP_KM) {
+  const n = Math.max(1, cars | 0);
+  let cl = carLenKm;
+  let L = n * cl + (n - 1) * gap;
+  if (!loop && L > len) { const k = len / L; cl *= k; gap *= k; L = len; }
+  const dir = fwd ? 1 : -1;
+  let head = s;
+  if (!loop) {
+    if (fwd && head - L < 0) head = L;
+    if (!fwd && head + L > len) head = len - L;
+  }
+  const out = [];
+  const wrap = (x) => ((x % len) + len) % len;
+  for (let i = 0; i < n; i++) {
+    const h = head - dir * i * (cl + gap);
+    const t = h - dir * cl;
+    if (!loop) { out.push({ i, a: h, b: t }); continue; }
+    const wh = wrap(h), wt = wrap(t);
+    // 継ぎ目をまたぐ車両は 2 つに分ける
+    if (fwd ? wt > wh : wt < wh) {
+      out.push({ i, a: wh, b: fwd ? 0 : len });
+      out.push({ i, a: fwd ? len : 0, b: wt, part: true });
+    } else out.push({ i, a: wh, b: wt });
+  }
+  return out;
+}
+
+// 折れ線（xy・累積距離 cum）の a→b 区間を取り出し、進行方向（キロ程の増える向き）の左へ side km ずらす
+export function sliceOffset(xy, cum, a, b, side) {
+  const len = cum[cum.length - 1];
+  const lo = Math.max(0, Math.min(a, b)), hi = Math.min(len, Math.max(a, b));
+  const find = (d) => {
+    let l = 0, h = cum.length - 1;
+    while (h - l > 1) { const m = (l + h) >> 1; if (cum[m] <= d) l = m; else h = m; }
+    return l;
+  };
+  const at = (d, i) => {
+    const seg = cum[i + 1] - cum[i] || 1e-9;
+    const u = (d - cum[i]) / seg;
+    const dx = (xy[i + 1][0] - xy[i][0]) / seg, dy = (xy[i + 1][1] - xy[i][1]) / seg;
+    return [xy[i][0] + (xy[i + 1][0] - xy[i][0]) * u - dy * side, xy[i][1] + (xy[i + 1][1] - xy[i][1]) * u + dx * side];
+  };
+  const i0 = find(lo), i1 = find(hi);
+  const pts = [at(lo, Math.min(i0, cum.length - 2))];
+  for (let i = i0 + 1; i <= i1 && i < cum.length - 1; i++) {
+    // 頂点は前後の区間の法線の平均でずらす（カーブで車体が曲がる）
+    const pa = xy[i - 1], pb = xy[i], pc = xy[i + 1];
+    const l1 = Math.hypot(pb[0] - pa[0], pb[1] - pa[1]) || 1e-9, l2 = Math.hypot(pc[0] - pb[0], pc[1] - pb[1]) || 1e-9;
+    const nx = -((pb[1] - pa[1]) / l1 + (pc[1] - pb[1]) / l2) / 2, ny = ((pb[0] - pa[0]) / l1 + (pc[0] - pb[0]) / l2) / 2;
+    pts.push([pb[0] + nx * side, pb[1] + ny * side]);
+  }
+  pts.push(at(hi, Math.min(i1, cum.length - 2)));
+  return a <= b ? pts : pts.reverse();
+}
+
+// 駅で待つ人の数（点の数）：1 日の利用者から。数千人で数点、数十万人で最大 48 点
+export const crowdDots = (ridership) => Math.max(0, Math.min(48, Math.round(Math.sqrt(Math.max(0, ridership || 0)) / 9)));
+
 // 1 往復の運行パターン（駅で停車し、加速→惰行→減速する）。τ（秒）→ 位置 s（km）・速度・力行/制動
 // stopS：駅のキロ程（昇順）。両端は必ず停車点にする
 // loop: 環状運転（端で折り返さず、終点＝始点へ戻って一方向に回り続ける）
@@ -91,6 +156,8 @@ export function createVehicleLayer(map) {
   let sourceIsEmpty = true;
   let timeScale = 1;
   let lastTickAt = 0;
+  let crowd = []; // ホームで待つ人の点（rebuild ごとに作り直す）
+  let carsEmpty = true;
 
   function ensureLayers() {
     if (map.getSource('vehicles')) return;
@@ -109,11 +176,24 @@ export function createVehicleLayer(map) {
         'circle-color': ['case', ['has', 'c'], ['get', 'c'], ['match', ['get', 'm'], 's', '#ec4899', 'r', '#2563eb', 't', '#a16207', '#f97316']],
         'circle-stroke-color': ['case', ['==', ['get', 'f'], 1], '#facc15', '#ffffff'],
         'circle-stroke-width': ['interpolate', ['linear'], ['zoom'], 9, 0.6, 14, 1.4],
-        'circle-opacity': ['interpolate', ['linear'], ['zoom'], MIN_ZOOM, 0, MIN_ZOOM + 0.4, 0.95],
-        'circle-stroke-opacity': ['interpolate', ['linear'], ['zoom'], MIN_ZOOM, 0, MIN_ZOOM + 0.4, 0.9],
+        'circle-opacity': ['interpolate', ['linear'], ['zoom'], MIN_ZOOM, 0, MIN_ZOOM + 0.4, ['case', ['==', ['get', 'h'], 1], 0, 0.95]],
+        'circle-stroke-opacity': ['interpolate', ['linear'], ['zoom'], MIN_ZOOM, 0, MIN_ZOOM + 0.4, ['case', ['==', ['get', 'h'], 1], 0, 0.9]],
         'circle-pitch-alignment': 'map',
       },
     });
+    // 編成（ズーム ≥13）：車体の縁取り → 車体 → 前照灯・尾灯。ホームで待つ人（ズーム ≥14）
+    map.addSource('vehicle-cars', { type: 'geojson', data: EMPTY });
+    const carW = (k) => ['interpolate', ['exponential', 2], ['zoom'], CAR_ZOOM, 2.6 * k, 16, 6 * k, 19, 40 * k];
+    map.addLayer({ id: 'vehicle-crowd', type: 'circle', source: 'vehicle-cars', minzoom: CROWD_ZOOM - 0.1, filter: ['==', ['get', 'k'], 'p'],
+      paint: { 'circle-radius': ['interpolate', ['exponential', 2], ['zoom'], CROWD_ZOOM, 0.9, 17, 2.2, 19, 6], 'circle-color': ['get', 'c'], 'circle-opacity': 0.85, 'circle-pitch-alignment': 'map' } });
+    map.addLayer({ id: 'vehicle-cars-casing', type: 'line', source: 'vehicle-cars', minzoom: CAR_ZOOM - 0.1, filter: ['==', ['geometry-type'], 'LineString'],
+      layout: { 'line-cap': 'butt', 'line-join': 'round' },
+      paint: { 'line-color': ['case', ['==', ['get', 'f'], 1], '#facc15', '#1e293b'], 'line-width': carW(1.45) } });
+    map.addLayer({ id: 'vehicle-cars', type: 'line', source: 'vehicle-cars', minzoom: CAR_ZOOM - 0.1, filter: ['==', ['geometry-type'], 'LineString'],
+      layout: { 'line-cap': 'butt', 'line-join': 'round' },
+      paint: { 'line-color': ['get', 'c'], 'line-width': carW(1) } });
+    map.addLayer({ id: 'vehicle-lights', type: 'circle', source: 'vehicle-cars', minzoom: CAR_ZOOM - 0.1, filter: ['in', ['get', 'k'], ['literal', ['hl', 'tl']]],
+      paint: { 'circle-radius': ['interpolate', ['exponential', 2], ['zoom'], CAR_ZOOM, 0.9, 16, 1.8, 19, 9], 'circle-color': ['match', ['get', 'k'], 'hl', '#fffbe6', '#ef4444'], 'circle-pitch-alignment': 'map' } });
   }
 
   function edgeGeom(e) {
@@ -254,7 +334,7 @@ export function createVehicleLayer(map) {
     const opts = { accel: stock.accel / 3.6, decel: stock.decel / 3.6, dwell: kind === 'shinkansen' ? 60 : kind === 'tram' ? 12 : 20, loop: !!line.loop };
     const stopS = stops.map((x) => x.s);
     const g = {
-      sig, path: null, xy, cum, stops, len, speedKmh,
+      sig, path: null, xy, cum, stops, len, speedKmh, loop: !!line.loop, carLenKm: (stock.carLenM || 20) / 1000,
       minLon, maxLon, minLat, maxLat,
       profile: buildRunProfile(stopS, len, vmax, opts),
       // 環状の逆回り（外回り）：キロ程を裏返した停車位置で同じ走り方をする
@@ -337,8 +417,11 @@ export function createVehicleLayer(map) {
     lastFrame = now;
     const graph = getGraph();
     const src = map.getSource('vehicles');
+    const carSrc = map.getSource('vehicle-cars');
     if (!graph || !src) return;
     const zoom = map.getZoom();
+    const carMode = zoom >= CAR_ZOOM && !!carSrc;
+    if (!carMode && carSrc && !carsEmpty) { carSrc.setData(EMPTY); carsEmpty = true; }
     if (zoom < MIN_ZOOM) {
       if (vehicles.length || trains.length) { vehicles = []; trains = []; }
       setSourceEmpty(src);
@@ -350,6 +433,7 @@ export function createVehicleLayer(map) {
       lastRebuild = now;
       rebuild(graph, zoom);
       rebuildTrains(graph);
+      crowd = zoom >= CROWD_ZOOM ? buildCrowd(graph) : [];
     }
 
     if (!vehicles.length && !trains.length) {
@@ -409,6 +493,7 @@ export function createVehicleLayer(map) {
       if (alt) follow.tid = alt.id; else stopFollow();
     }
     let followed = null;
+    const carFeats = [];
     for (let i = 0; i < trains.length; i++) {
       const t = trains[i];
       const g = lineGeom.get(t.lid);
@@ -425,7 +510,13 @@ export function createVehicleLayer(map) {
       const ll = pointAt(g, s, side * (fwd ? 1 : -1));
       if (isF) followed = { t, g, s, fwd, ll };
       if (!isF && (ll[0] < w || ll[0] > ea || ll[1] < so || ll[1] > no)) continue;
-      features.push({ type: 'Feature', properties: { m: t.m, c: t.c, tid: t.id, lid: t.lid, f: isF ? 1 : 0 }, geometry: { type: 'Point', coordinates: ll } });
+      // 点はクリック判定用に常に置く（編成表示中は透明）
+      features.push({ type: 'Feature', properties: { m: t.m, c: t.c, tid: t.id, lid: t.lid, f: isF ? 1 : 0, h: carMode ? 1 : 0 }, geometry: { type: 'Point', coordinates: ll } });
+      if (carMode) pushCars(carFeats, t, g, s, fwd, side * (fwd ? 1 : -1), isF);
+    }
+    if (carMode) {
+      for (const p of crowd) carFeats.push(p);
+      if (carFeats.length || !carsEmpty) { carSrc.setData({ type: 'FeatureCollection', features: carFeats }); carsEmpty = carFeats.length === 0; }
     }
 
     if (features.length === 0) {
@@ -445,6 +536,50 @@ export function createVehicleLayer(map) {
         onFollow({ lineId: followed.t.lid, next: ahead?.name || null, nextKm: ahead ? Math.abs(ahead.s - s) : 0, bound: bound?.name || null, speedKmh: Math.round(followed.t.cur?.kmh ?? g.speedKmh), stopped: followed.t.cur?.tr === 'stop' });
       }
     }
+  }
+
+  // 編成の車体（車両ごとの LineString）と前照灯・尾灯
+  function pushCars(out, t, g, s, fwd, side, isF) {
+    const ranges = carRanges(s, fwd, t.cars || 1, g.carLenKm || 0.02, g.len, g.loop);
+    const f = isF ? 1 : 0;
+    for (const r of ranges) {
+      const pts = sliceOffset(g.xy, g.cum, r.a, r.b, side);
+      if (pts.length < 2) continue;
+      out.push({ type: 'Feature', properties: { c: t.c, f, k: r.i === 0 ? 'h' : 'm' }, geometry: { type: 'LineString', coordinates: pts.map(toLL) } });
+    }
+    const first = ranges[0], last = ranges[ranges.length - 1];
+    if (first) out.push({ type: 'Feature', properties: { k: 'hl' }, geometry: { type: 'Point', coordinates: toLL(sliceOffset(g.xy, g.cum, first.a, first.a + (fwd ? -1e-4 : 1e-4), side)[0]) } });
+    if (last) out.push({ type: 'Feature', properties: { k: 'tl' }, geometry: { type: 'Point', coordinates: toLL(sliceOffset(g.xy, g.cum, last.b, last.b + (fwd ? 1e-4 : -1e-4), side)[0]) } });
+  }
+
+  // 画面内の駅のホームに、1 日の利用者に応じた人の点を置く（線路の両側のホーム）
+  function buildCrowd(graph) {
+    const out = [];
+    const b = map.getBounds();
+    for (const n of graph.nodes.values()) {
+      if (n.kind !== 'station' && n.kind !== 'shinkansen_station') continue;
+      const [lon, lat] = n.ll;
+      if (lon < b.getWest() || lon > b.getEast() || lat < b.getSouth() || lat > b.getNorth()) continue;
+      const k = crowdDots(n.ridership);
+      if (!k) continue;
+      const e = graph.edgesOf(n.id).find((x) => x && x.mode === 'rail' && x.path?.length >= 2);
+      if (!e) continue;
+      const a = toXY(e.path[0]), z = toXY(e.path[e.path.length - 1]);
+      const p0 = toXY(n.ll);
+      const near = Math.hypot(a[0] - p0[0], a[1] - p0[1]) < Math.hypot(z[0] - p0[0], z[1] - p0[1]) ? [a, toXY(e.path[1])] : [z, toXY(e.path[e.path.length - 2])];
+      let dx = near[1][0] - near[0][0], dy = near[1][1] - near[0][1];
+      const l = Math.hypot(dx, dy) || 1;
+      dx /= l; dy /= l;
+      const platLen = 0.06 + 0.04 * (n.level || 1);
+      const busy = (n.congestion || 0) > 0.9;
+      for (let i = 0; i < k; i++) {
+        const along = (Math.random() - 0.5) * platLen;
+        const sideSign = Math.random() < 0.5 ? -1 : 1;
+        const lat2 = sideSign * (0.009 + Math.random() * 0.004 + (n.level >= 2 ? 0.004 : 0));
+        out.push({ type: 'Feature', properties: { k: 'p', c: busy ? '#b91c1c' : '#334155' }, geometry: { type: 'Point', coordinates: toLL([p0[0] + dx * along - dy * lat2, p0[1] + dy * along + dx * lat2]) } });
+      }
+    }
+    return out;
   }
 
   function stopFollow() {
