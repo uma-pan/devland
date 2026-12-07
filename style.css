@@ -1183,3 +1183,9 @@ ol.od-list li:hover span { color: #2b2fb3; text-decoration: underline; }
 .demo-bar i { display: block; height: 100%; }
 .demo-legend { display: flex; flex-wrap: wrap; gap: 4px 12px; font-size: 12px; color: #475569; margin-bottom: 6px; }
 .demo-legend i { display: inline-block; width: 9px; height: 9px; border-radius: 2px; margin-right: 4px; vertical-align: -1px; }
+
+/* 昼夜の見た目（D8） */
+.header-btn, #speed button, header .pop { white-space: nowrap; }
+.daynight-btn { padding: 5px 7px; font-variant-numeric: tabular-nums; font-weight: 600; }
+.title-badge, .happy-badge { flex-shrink: 0; }
+@media (max-width: 1680px) { #top { gap: 12px; } }

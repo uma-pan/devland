@@ -35,7 +35,11 @@ import {
   updateDistrictLayer,
   updateLandModLayer,
   setDistrictEmphasis,
+  setPaintHook,
+  getOverlayMode,
+  isZoningHighlight,
 } from './view/mapLayers.js';
+import { createDayNight, DAYNIGHT_MODE_LABEL } from './view/dayNight.js';
 import { createToolController } from './view/tools.js';
 import { createDashboardController } from './view/dashboard.js';
 import { renderInspector, syncUpgradeFormUI, readUpgradeFormSpec } from './view/inspector.js';
@@ -1671,6 +1675,7 @@ function ensureLoop() {
 
 map.on('load', async () => {
   initWorldLayers(map);
+  initDayNight();
   transitLayer.init();
   demandLayer.init();
   setOverlayMode(map, activeOverlay);
@@ -1694,6 +1699,31 @@ map.on('load', async () => {
   setSpeed(1);
   tutorial.resume();
 });
+
+// ---------- 昼夜の見た目（D8：見た目だけ） ----------
+let dayNight = null;
+function initDayNight() {
+  const btn = document.getElementById('dayNightBtn');
+  dayNight = createDayNight({
+    map,
+    getSpeed: () => speed,
+    getOverlay: getOverlayMode,
+    getZoning: isZoningHighlight,
+    onTick: (s) => {
+      if (!btn) return;
+      const text = `${s.icon} ${s.label}`;
+      if (btn.textContent !== text) btn.textContent = text;
+      btn.title = `昼夜の見た目：${DAYNIGHT_MODE_LABEL[s.mode]}（クリックで切替：時刻が進む → 常に昼 → 常に夜 → 現在時刻）。シミュレーションには影響しません`;
+    },
+  });
+  setPaintHook(() => dayNight?.refresh(true));
+  btn?.addEventListener('click', () => {
+    const m = dayNight.cycleMode();
+    log(`昼夜の見た目：${DAYNIGHT_MODE_LABEL[m]}`);
+  });
+  window.__dayNight = dayNight;
+  dayNight.refresh(true);
+}
 
 let isWasdPanning = false;
 

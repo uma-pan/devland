@@ -878,7 +878,18 @@ export function initWorldLayers(map) {
   map.addLayer({ id: 'snap', type: 'circle', source: 'snap', paint: { 'circle-radius': 6, 'circle-color': 'rgba(0,0,0,0)', 'circle-stroke-color': '#ff5c39', 'circle-stroke-width': 2 } });
 }
 
+// 表示の塗り替えのあとに呼ぶフック（昼夜の見た目 D8 がビルの色を上書きし直す）
+let paintHook = null;
+export function setPaintHook(fn) { paintHook = fn; }
+export const getOverlayMode = () => currentOverlay;
+export const isZoningHighlight = () => zoningHighlight;
+
 function applyPaintState(map) {
+  applyPaintStateInner(map);
+  if (paintHook) paintHook();
+}
+
+function applyPaintStateInner(map) {
   if (!map.getLayer('mesh-fill') || !map.getLayer('infra-edges')) return;
   const hasBld = !!map.getLayer('buildings-3d');
 
