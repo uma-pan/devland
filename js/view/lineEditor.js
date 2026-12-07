@@ -460,10 +460,17 @@ export function createLineEditor({ getGame, transitLayer, log, formatYen, format
       const opsWarn = [];
       if (p.route.loop) opsWarn.push('<span class="pos">🔁 環状運転（終点で折り返さず、内回り・外回りで運転）</span>');
       if (cl?.turnLimit) opsWarn.push(`<span class="neg">⚠ 終点 ${esc(graph().getNode(cl.turnLimit.nodeId)?.name || '')} の折り返しは最大${cl.turnLimit.cap}本/時（この駅で折り返す系統の合計 ${Math.round(cl.turnLimit.tph)}本）。超えた分は運転できません → 駅を島式2面4線・ターミナルに拡張するか、途中駅で折り返す系統に分けましょう</span>`);
-      if (cl?.passDelayMin > 0.4) {
+      const jDelay = (cl?.junctionDelays || []).reduce((a, j) => a + j.delayMin, 0);
+      const passOnly = Math.round(((cl?.passDelayMin || 0) - jDelay) * 10) / 10;
+      if (cl?.junctionLimit) opsWarn.push(`<span class="neg">⚠ 平面分岐 ${esc(graph().getNode(cl.junctionLimit.nodeId)?.name || '分岐点')} は最大${cl.junctionLimit.cap}本/時（支障する系統の合計 ${Math.round(cl.junctionLimit.tph)}本）。超えた分は運転できません → 分岐点を立体交差化しましょう</span>`);
+      else if (jDelay > 0.3) {
+        const wj = [...cl.junctionDelays].sort((a, b) => b.delayMin - a.delayMin)[0];
+        opsWarn.push(`<span class="neg">⚠ 平面分岐での支障待ち +${Math.round(jDelay * 10) / 10}分（最大：${esc(graph().getNode(wj.nodeId)?.name || '分岐点')}）→ 分岐点を選んで立体交差化すると解消します</span>`);
+      }
+      if (passOnly > 0.4 && cl.overtakes?.length) {
         const worst = [...cl.overtakes].sort((a, b) => b.delayMin - a.delayMin)[0];
         const sl = transit()?.get(worst?.slowId);
-        opsWarn.push(`<span class="neg">⚠ 待避できず遅い列車に詰まって +${cl.passDelayMin}分（最大：${esc(sl?.name || '')}の後ろ、${esc(graph().getNode(worst?.fromId)?.name || '')}→${esc(graph().getNode(worst?.toId)?.name || '')}）→ 途中駅を島式2面4線（待避線）にするか、並走線（N）で線路を分けましょう</span>`);
+        opsWarn.push(`<span class="neg">⚠ 待避できず遅い列車に詰まって +${passOnly}分（最大：${esc(sl?.name || '')}の後ろ、${esc(graph().getNode(worst?.fromId)?.name || '')}→${esc(graph().getNode(worst?.toId)?.name || '')}）→ 途中駅を島式2面4線（待避線）にするか、並走線（N）で線路を分けましょう</span>`);
       }
       if (cl && cl.stock && cl.stockOk === false) opsWarn.push('<span class="neg">⚠ この線路には選んだ車種は走れないため、既定の車種で運転しています</span>');
       const passN = p.route.passed?.length || 0;

@@ -12,6 +12,7 @@ import { TransitLines, autoGenerateLines } from './lines.js';
 import { passagesMaintPerYear } from './passages.js';
 import { depotUpkeepPerYear } from './fleet.js';
 import { freightYardUpkeepPerYear } from './freight.js';
+import { flyoverUpkeepPerYear } from './operations.js';
 import { nodeModulesUpkeepPerYear } from './modules.js';
 import { Districts } from './districts.js';
 
@@ -212,6 +213,7 @@ export function computeWorldUpkeep(world) {
   upkeep += passagesMaintPerYear(world.graph);
   upkeep += depotUpkeepPerYear(world.graph);
   upkeep += freightYardUpkeepPerYear(world.graph);
+  upkeep += flyoverUpkeepPerYear(world.graph);
   upkeep += nodeModulesUpkeepPerYear(world.graph);
   return upkeep;
 }

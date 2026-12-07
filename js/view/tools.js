@@ -6,6 +6,7 @@ import { INFRA_EDGES, INFRA_NODES, INFRA_GRADES, MESH_ZONES, levelLabel } from '
 import { PASSAGE_KINDS, passageCost, passageLengthKm } from '../model/passages.js';
 import { DEPOT_LEVELS } from '../model/fleet.js';
 import { FREIGHT_YARD_COST } from '../model/freight.js';
+import { FLYOVER_COST } from '../model/operations.js';
 import { MODULES } from '../model/modules.js';
 import { SPECIAL_BUILDINGS, SPECIAL_BUILDING_LIST } from '../config/buildings.js';
 import { suggestFacilityName } from '../config/places.js';
@@ -1724,6 +1725,24 @@ export function createToolController({
     return { ok: true, cost };
   }
 
+  // 鉄道の分岐点の立体交差化（D2）
+  function setFlyover(nodeId, on) {
+    const game = getGame();
+    const g = game?.world?.graph;
+    const n = g?.getNode(nodeId);
+    if (!n || n.mode !== 'rail') return { ok: false };
+    const cost = on ? FLYOVER_COST : 0;
+    if (cost > game.money) {
+      log(`資金が足りません（立体交差化 ${formatYen(cost)}）`);
+      return { ok: false };
+    }
+    const r = commitGraphAction((gr) => gr.setFlyover(nodeId, on), cost);
+    if (!r) return { ok: false };
+    log(on ? `🌉 ${n.name || '分岐点'}を立体交差化しました（${formatYen(cost)}）` : `${n.name || '分岐点'}を平面交差に戻しました`);
+    onChanged({ graph: true, top: true, info: true });
+    return { ok: true, cost };
+  }
+
   // 乗換連絡通路の建設・撤去
   function buildPassage(a, b, kind) {
     const game = getGame();
@@ -2607,6 +2626,7 @@ export function createToolController({
     buildPassage,
     setDepot,
     setFreightYard,
+    setFlyover,
     setModule,
     removePassage,
     setJunctionControl,

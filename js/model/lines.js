@@ -5,7 +5,7 @@ import { INFRA_EDGES } from '../config/constants.js';
 import { TRAIN_SPECS, SERVICE_HOURS_PER_DAY, LINE_COLORS, maxTphForTracks, sanitizeLineService, effectiveTph, DEFAULT_FIRST_HOUR, DEFAULT_LAST_HOUR } from '../config/transit.js';
 import { runDijkstra } from '../sim/network.js';
 import { STOCKS, SERVICE_TYPES, stocksForKind, lineStockId, trainCapacity, svcTypeOf, surchargeOf, SURCHARGE_MAX } from '../config/rollingStock.js';
-import { lineRunTimes, applyTurnback, applyOvertaking, isLoopLine, edgeRunMin } from './operations.js';
+import { lineRunTimes, applyTurnback, applyJunctionConflicts, applyOvertaking, isLoopLine, edgeRunMin } from './operations.js';
 import { lineStock } from '../config/rollingStock.js';
 import { assignDepots } from './fleet.js';
 
@@ -346,6 +346,8 @@ export function applyTransitService(world, { fareScale = 1 } = {}) {
   // 2. 終点の折り返し能力・追い越し（待避線）
   applyTurnback(graph, valid);
   applyOvertaking(graph, valid);
+  // 平面交差の支障（D2）
+  applyJunctionConflicts(graph, valid);
   for (const line of valid) {
     line.route.timeMin = line._ops.timeMin + (line.passDelayMin || 0);
     line.schedKmh = line.route.timeMin > 0 ? Math.round(line.route.lengthKm / (line.route.timeMin / 60)) : 0;

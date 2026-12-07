@@ -184,7 +184,7 @@ export class InfraGraph {
     return this.adj.get(nodeId)?.size || 0;
   }
 
-  addNode({ id = null, kind = 'junction', ll, name = '', level = 1, fixed = false, description = '', control = null, angle = 0, ang = null, depot = 0, freightYard = false, modules = null }) {
+  addNode({ id = null, kind = 'junction', ll, name = '', level = 1, fixed = false, description = '', control = null, angle = 0, ang = null, depot = 0, freightYard = false, flyover = false, modules = null }) {
     const def = INFRA_NODES[kind];
     if (!def) throw new Error(`Unknown node kind: ${kind}`);
     const nid = id || this._allocNodeId();
@@ -211,6 +211,8 @@ export class InfraGraph {
       depot: kind === 'station' && depot > 0 ? Math.min(2, Math.round(depot)) : 0,
       // 貨物ホーム（駅に併設。貨物系統がコンテナを積み降ろしできる）
       freightYard: kind === 'station' && !!freightYard,
+      // 鉄道の分岐点の立体交差化（フライオーバー・D2）
+      flyover: def.mode === 'rail' && !!flyover,
       // 計算派生値（保存不要）
       ridership: 0,
       congestion: 0,
@@ -854,6 +856,15 @@ export class InfraGraph {
     return n;
   }
 
+  // 鉄道の分岐点の立体交差化（D2）
+  setFlyover(nodeId, on) {
+    const n = this.nodes.get(nodeId);
+    if (!n || n.mode !== 'rail' || !!n.flyover === !!on) return null;
+    n.flyover = !!on;
+    this._version++;
+    return n;
+  }
+
   setNodeLevel(nodeId, level) {
     const n = this.nodes.get(nodeId);
     const def = n && INFRA_NODES[n.kind];
@@ -1011,6 +1022,7 @@ export class InfraGraph {
         ang: n.angle ? n.angle : undefined,
         depot: n.depot || undefined,
         freightYard: n.freightYard || undefined,
+        flyover: n.flyover || undefined,
         modules: n.modules?.length ? [...n.modules] : undefined,
       })),
       edges: [...this.edges.values()].map((e) => {

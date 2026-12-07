@@ -19,6 +19,7 @@ import { JUNCTION_FORMS, junctionType, formOf, formsFor, formCost, formUpkeep, f
 import { planOverpass } from '../model/overpass.js';
 import { DEPOT_LEVELS, NO_DEPOT_KM } from '../model/fleet.js';
 import { FREIGHT_YARD_COST, FREIGHT_YARD_UPKEEP } from '../model/freight.js';
+import { FLYOVER_COST, FLYOVER_UPKEEP } from '../model/operations.js';
 import { MODULES, modulesFor, hasModule } from '../model/modules.js';
 import { PASSAGE_KINDS, passageCandidates, passageEndpointOk, passageLengthKm, passageTimeMin, walkTransferMin } from '../model/passages.js';
 
@@ -203,6 +204,30 @@ function renderModules(host, obj, formatYen) {
       <button type="button" class="mini-btn${on ? '' : ' on'}" data-module="${id}" data-module-host="${host}" data-module-id="${esc(obj.id)}" data-module-on="${on ? 0 : 1}">${on ? '撤去' : `増設 ${formatYen(m.cost)}`}</button></li>`;
   }).join('');
   return `<div class="depot-box"><div class="upgrade-title"><span>🏗️ 施設の拡張</span></div><ul class="psg-list module-list">${rows}</ul></div>`;
+}
+
+// 鉄道の分岐点の平面交差と立体交差化（D2）
+function renderFlyover(game, n, formatYen) {
+  if (n.mode !== 'rail') return '';
+  const g = game.world.graph;
+  if (g.edgesOf(n.id).filter((e) => e.mode === 'rail').length < 3) return '';
+  const names = (n.junctionLines || []).map((id) => game.world.transit?.get(id)).filter(Boolean);
+  const sw = names.map((l) => `<span class="line-swatch" style="background:${l.color}"></span>${esc(l.name)}`).join('・');
+  if (n.flyover) {
+    return `<div class="depot-box"><div class="upgrade-title"><span>🌉 立体交差（フライオーバー）</span></div>
+      <p class="muted small">分岐していく列車が対向の線路を立体で越えるため、支障なく運転できます。維持費 ${formatYen(FLYOVER_UPKEEP)}/年</p>
+      <span class="psg-btns"><button type="button" class="mini-btn" data-flyover="0" data-node-id="${esc(n.id)}">平面交差に戻す</button></span></div>`;
+  }
+  if (n.gradeSeparated) {
+    return `<div class="depot-box"><div class="upgrade-title"><span>🌉 分岐の交差</span></div><p class="muted small">分かれる線路の高さ（層）が違うため、立体交差になっています。支障はありません。</p></div>`;
+  }
+  const over = n.junctionTph > n.junctionCap;
+  const state = n.flatJunction
+    ? `<p class="small">支障する系統 ${sw}<br>合計 <b class="${over ? 'neg' : ''}">${n.junctionTph}本/時</b>（上限 ${n.junctionCap}本/時）・1列車の待ち <b class="${n.junctionDelayMin >= 1 ? 'neg' : ''}">${n.junctionDelayMin}分</b></p>`
+    : '<p class="muted small">いまは分かれていく系統どうしの支障はありません。</p>';
+  return `<div class="depot-box"><div class="upgrade-title"><span>🔀 平面分岐</span></div>${state}
+    <button type="button" class="mini-btn" data-flyover="1" data-node-id="${esc(n.id)}">立体交差化（${formatYen(FLYOVER_COST)}）</button>
+    <p class="muted small">平面の分岐では、分かれていく列車が対向の線路を横切る間、他の列車が止められます。本数が多いと待ちが増え、上限を超えた分は運転できません。支線を高架・地下（別の層）で敷いても立体交差になります。</p></div>`;
 }
 
 // 貨物ホーム（貨物系統のコンテナ積み降ろし）
@@ -523,7 +548,7 @@ export function renderInspector({ el, game, selected, formatYen, formatPeople, o
         <button type="button" class="mini-btn" data-hub-rotate="-5" data-node-id="${esc(n.id)}">⟳ 5°</button>
         <button type="button" class="mini-btn" data-hub-rotate="5" data-node-id="${esc(n.id)}">⟲ 5°</button>
         <button type="button" class="mini-btn" data-hub-rotate="15" data-node-id="${esc(n.id)}" title="15°反時計回り">⟲ 15°</button>
-        <button type="button" class="mini-btn" data-hub-rotate="90" data-node-id="${esc(n.id)}" title="90°回転">↻ 90°</button></div>` : ''}${svc.warn}${renderStationODHTML(game, n, formatPeople)}${renderStationLevels(n, formatYen)}${renderDepot(game, n, formatYen)}${renderFreightYard(game, n, formatYen)}${renderModules('node', n, formatYen)}${renderPassages(g, n, formatYen)}${n.kind === 'ic' ? renderJunctionForms(g, n, formatYen) : ''}${n.kind === 'ic' ? `<p class="muted small">${g.edgesOf(n.id).some((e) => INFRA_EDGES[e.kind]?.directAccess) ? '一般道が直結しています。' : rampLinks(g).some((r) => r.from === n.id) ? '近くの一般道とランプで接続しています。' : '<span class="minus">一般道とつながっていません。</span>道路ツールで一般道をこのICまで引くと高速に乗り降りできます。'}</p>` : ''}${congPct >= 95 ? '<p class="warn-box">拠点の処理容量に近づいています。周辺にバイパス路線や別拠点を分散配置すると混雑が緩和します。</p>' : ''}${n.description ? `<p class="muted small">${esc(n.description)}</p>` : ''}${backBtn}`;
+        <button type="button" class="mini-btn" data-hub-rotate="90" data-node-id="${esc(n.id)}" title="90°回転">↻ 90°</button></div>` : ''}${svc.warn}${renderStationODHTML(game, n, formatPeople)}${renderStationLevels(n, formatYen)}${renderDepot(game, n, formatYen)}${renderFreightYard(game, n, formatYen)}${renderFlyover(game, n, formatYen)}${renderModules('node', n, formatYen)}${renderPassages(g, n, formatYen)}${n.kind === 'ic' ? renderJunctionForms(g, n, formatYen) : ''}${n.kind === 'ic' ? `<p class="muted small">${g.edgesOf(n.id).some((e) => INFRA_EDGES[e.kind]?.directAccess) ? '一般道が直結しています。' : rampLinks(g).some((r) => r.from === n.id) ? '近くの一般道とランプで接続しています。' : '<span class="minus">一般道とつながっていません。</span>道路ツールで一般道をこのICまで引くと高速に乗り降りできます。'}</p>` : ''}${congPct >= 95 ? '<p class="warn-box">拠点の処理容量に近づいています。周辺にバイパス路線や別拠点を分散配置すると混雑が緩和します。</p>' : ''}${n.description ? `<p class="muted small">${esc(n.description)}</p>` : ''}${backBtn}`;
     return;
   }
 

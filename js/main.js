@@ -557,6 +557,12 @@ $('info').addEventListener('click', (e) => {
     if (res.ok) { recomputeDerivedState(game); refreshInfo({ force: true }); }
     return;
   }
+  const fo = e.target.closest('[data-flyover]');
+  if (fo && game) {
+    const res = tools.setFlyover(fo.dataset.nodeId, fo.dataset.flyover === '1');
+    if (res.ok) { recomputeDerivedState(game); refreshInfo({ force: true }); }
+    return;
+  }
   const fy = e.target.closest('[data-freight-yard]');
   if (fy && game) {
     const res = tools.setFreightYard(fy.dataset.nodeId, fy.dataset.freightYard === '1');

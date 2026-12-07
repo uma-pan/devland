@@ -140,3 +140,116 @@ export function applyOvertaking(graph, lines) {
     F.passDelayMin = Math.round(F.passDelayMin * 10) / 10;
   }
 }
+
+// ---------- 平面交差の支障と立体交差化（D2） ----------
+// 複線の分岐・合流を平面で組むと、分岐していく列車が反対方向の線路を横切るため、
+// その間は対向列車が通れない。分岐点を通る系統の本数の合計が多いほど待ちが増え、上限を超えると運転できない。
+// 立体交差（フライオーバー）にすると支障はなくなる。分岐する線路どうしの層（D1）が違えば最初から立体交差
+export const FLAT_JUNCTION_TPH = 30;
+export const FLYOVER_COST = 6e9;
+export const FLYOVER_UPKEEP = 6e7;
+const MAX_JUNCTION_DELAY_MIN = 4;
+
+const edgeLevel = (e) => e?.lvl ?? (e?.grade === 'elevated' ? 1 : e?.grade === 'underground' ? -1 : 0);
+
+// 支障の度合い ρ（本数 / 上限）から、1 列車あたりの平均の待ち時間（分）
+export function junctionDelayMin(tph, cap = FLAT_JUNCTION_TPH) {
+  const rho = tph / Math.max(1, cap);
+  if (rho <= 0) return 0;
+  if (rho >= 0.95) return MAX_JUNCTION_DELAY_MIN;
+  return Math.min(MAX_JUNCTION_DELAY_MIN, (rho * rho) / (1 - rho));
+}
+
+// 系統ごとの分岐点の通り方（入ってくる線路 → 出ていく線路）
+function junctionMoves(line) {
+  const r = line.route;
+  const out = [];
+  const n = r.edgeIds.length;
+  for (let i = 1; i < n; i++) out.push({ nodeId: r.nodeIds[i], a: r.edgeIds[i - 1], b: r.edgeIds[i] });
+  if (line.loop && n >= 2) out.push({ nodeId: r.nodeIds[0], a: r.edgeIds[n - 1], b: r.edgeIds[0] });
+  return out;
+}
+
+// → node.flatJunction / junctionTph / junctionCap / junctionDelayMin / junctionLines、
+//    line.junctionDelays = [{ nodeId, delayMin }]、line.passDelayMin に加算、上限超過は line.turnFactor を絞る
+export function applyJunctionConflicts(graph, lines) {
+  for (const n of graph.nodes.values()) {
+    if (n.mode !== 'rail') continue;
+    n.flatJunction = false;
+    n.gradeSeparated = false;
+    n.junctionTph = 0;
+    n.junctionCap = FLAT_JUNCTION_TPH;
+    n.junctionDelayMin = 0;
+    n.junctionLines = [];
+  }
+  const byNode = new Map();
+  for (const l of lines) {
+    l.junctionDelays = [];
+    l.junctionLimit = null;
+    if (!l.valid || !l.route) continue;
+    for (const m of junctionMoves(l)) {
+      if (m.a === m.b) continue;
+      if (!byNode.has(m.nodeId)) byNode.set(m.nodeId, []);
+      byNode.get(m.nodeId).push({ line: l, a: m.a, b: m.b });
+    }
+  }
+  const out = [];
+  for (const [nid, moves] of byNode) {
+    const n = graph.getNode(nid);
+    if (!n) continue;
+    const railEdges = graph.edgesOf(nid).filter((e) => e.mode === 'rail');
+    if (railEdges.length < 3) continue;
+    // 互いに支障する通り方：1 本の線路を共有し、もう 1 本が違う（同じ線路から別々の方向へ分かれる・合流する）
+    const involved = new Set();
+    let separated = false;
+    for (let i = 0; i < moves.length; i++) {
+      for (let j = i + 1; j < moves.length; j++) {
+        const p = moves[i], q = moves[j];
+        if (p.line === q.line) continue;
+        const ps = [p.a, p.b], qs = [q.a, q.b];
+        const shared = ps.filter((x) => qs.includes(x));
+        if (shared.length !== 1) continue;
+        const pOther = graph.getEdge(ps.find((x) => x !== shared[0]));
+        const qOther = graph.getEdge(qs.find((x) => x !== shared[0]));
+        const sh = graph.getEdge(shared[0]);
+        // 単線どうしの分岐は単線区間の制約で扱う
+        if ((sh?.tracks || 2) < 2) continue;
+        if (n.flyover || edgeLevel(pOther) !== edgeLevel(qOther)) { separated = true; continue; }
+        involved.add(p.line);
+        involved.add(q.line);
+      }
+    }
+    if (separated && !involved.size) n.gradeSeparated = true;
+    if (!involved.size) continue;
+    const ls = [...involved];
+    const tph = ls.reduce((a, l) => a + (l.tph || 0) * (l.turnFactor ?? 1), 0);
+    const cap = FLAT_JUNCTION_TPH;
+    const d = Math.round(junctionDelayMin(tph, cap) * 10) / 10;
+    n.flatJunction = true;
+    n.junctionTph = Math.round(tph * 10) / 10;
+    n.junctionCap = cap;
+    n.junctionDelayMin = d;
+    n.junctionLines = ls.map((l) => l.id);
+    out.push({ nodeId: nid, tph, cap, delayMin: d });
+    for (const l of ls) {
+      if (d > 0) {
+        l.junctionDelays.push({ nodeId: nid, delayMin: d });
+        l.passDelayMin = Math.round(((l.passDelayMin || 0) + d) * 10) / 10;
+      }
+      if (tph > cap) {
+        const f = (l.turnFactor ?? 1) * (cap / tph);
+        if (f < (l.turnFactor ?? 1)) {
+          l.turnFactor = f;
+          l.junctionLimit = { nodeId: nid, cap, tph };
+        }
+      }
+    }
+  }
+  return out;
+}
+
+export function flyoverUpkeepPerYear(graph) {
+  let s = 0;
+  for (const n of graph.nodes.values()) if (n.flyover) s += FLYOVER_UPKEEP;
+  return s;
+}
