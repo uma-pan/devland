@@ -16,6 +16,7 @@ import { analyzeProfile, profileSVG } from '../model/profile.js';
 import { planInterchange, buildInterchange, IC_FORMS, IC_FORM_IDS } from '../model/interchange.js';
 import { planOverpass, buildOverpass } from '../model/overpass.js';
 import { JUNCTION_FORMS, formOf, formsFor, formCost, junctionType } from '../model/junctions.js';
+import { emptySelection, selectionSize, collectInRect, mergeSelection, pruneSelection, summarizeSelection, planBulkUpgrade, normRect, BULK_OPS } from '../model/selection.js';
 
 const EMPTY = { type: 'FeatureCollection', features: [] };
 const esc = (s) => String(s ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
@@ -1597,6 +1598,7 @@ export function createToolController({
   function setTool(t) {
     const game = getGame();
     if (!game?.ready) return;
+    if (tool === 'select' && t !== 'select') { selection = emptySelection(); refreshSelLayer(); }
     tool = t;
     endChain();
     cancelIcPick();
@@ -1988,7 +1990,9 @@ export function createToolController({
     if (e.ctrlKey || e.metaKey) return;
 
     const lk = e.key.toLowerCase();
-    const keys = { 1: 'road', 2: 'rail', 3: 'facility', 4: 'hub', 5: 'zone', 6: 'remove', 7: 'building', 8: 'line' };
+    const keys = { 1: 'road', 2: 'rail', 3: 'facility', 4: 'hub', 5: 'zone', 6: 'remove', 7: 'building', 8: 'line', 9: 'select' };
+    if (tool === 'select' && (e.key === 'Delete' || e.key === 'Backspace') && selectionSize(selection)) { e.preventDefault(); bulkRemove(); return; }
+    if (tool === 'select' && e.key === 'Escape' && selectionSize(selection)) { clearSelection(); return; }
     if (keys[e.key]) setTool(keys[e.key]);
     else if (e.key === 'Escape') {
       if (icPick) cancelIcPick();
@@ -2037,8 +2041,179 @@ export function createToolController({
     }
   });
 
+  // ---------- 範囲選択ツール（9）：ドラッグした矩形にかかるエッジ・施設・建物を選び、一括撤去・一括改良 ----------
+  let selection = emptySelection();
+  let selBox = null; // { a:[x,y], b:[x,y], mode:'set'|'add'|'sub' }
+  const selFilter = { road: true, rail: true, facility: true, building: true };
+  let selBoxEl = null;
+  function selBoxDiv() {
+    if (selBoxEl) return selBoxEl;
+    selBoxEl = document.createElement('div');
+    selBoxEl.className = 'sel-box';
+    selBoxEl.hidden = true;
+    map.getContainer().appendChild(selBoxEl);
+    return selBoxEl;
+  }
+  function ensureSelLayers() {
+    if (map.getSource('sel-hl')) return;
+    map.addSource('sel-hl', { type: 'geojson', data: EMPTY });
+    map.addLayer({ id: 'sel-hl-line', type: 'line', source: 'sel-hl', filter: ['==', ['geometry-type'], 'LineString'],
+      layout: { 'line-cap': 'round', 'line-join': 'round' },
+      paint: { 'line-color': '#f97316', 'line-opacity': 0.55, 'line-width': ['interpolate', ['linear'], ['zoom'], 8, 5, 15, 14] } });
+    map.addLayer({ id: 'sel-hl-pt', type: 'circle', source: 'sel-hl', filter: ['==', ['geometry-type'], 'Point'],
+      paint: { 'circle-radius': ['interpolate', ['linear'], ['zoom'], 8, 6, 15, 13], 'circle-color': 'rgba(249,115,22,0.25)', 'circle-stroke-color': '#f97316', 'circle-stroke-width': 2.5 } });
+  }
+  function refreshSelLayer() {
+    const game = getGame();
+    if (!game?.world) return;
+    ensureSelLayers();
+    pruneSelection(game.world, selection);
+    const g = game.world.graph;
+    const feats = [];
+    for (const id of selection.edgeIds) { const e = g.getEdge(id); if (e) feats.push({ type: 'Feature', properties: {}, geometry: { type: 'LineString', coordinates: e.path } }); }
+    for (const id of selection.nodeIds) { const n = g.getNode(id); if (n) feats.push({ type: 'Feature', properties: {}, geometry: { type: 'Point', coordinates: n.ll } }); }
+    const bmap = new Map((game.world.buildings?.all() || []).map((b) => [b.id, b]));
+    for (const id of selection.buildingIds) { const b = bmap.get(id); if (b) feats.push({ type: 'Feature', properties: {}, geometry: { type: 'Point', coordinates: b.ll } }); }
+    map.getSource('sel-hl')?.setData(fc(feats));
+  }
+  function setSelection(next) {
+    selection = next;
+    refreshSelLayer();
+    onUIUpdate();
+  }
+  function clearSelection() { setSelection(emptySelection()); }
+  const projectPx = (ll) => { const p = map.project(ll); return [p.x, p.y]; };
+  // クリック（ほぼ動かさない）：その地点の 1 要素を選ぶ（Shift で追加・Alt で外す）
+  function pickOneAt(px) {
+    const game = getGame();
+    const ll = map.unproject(px);
+    const lngLat = { lng: ll.lng, lat: ll.lat };
+    const rKm = snapKmAt(lngLat, 12, { minKm: 0.006, maxKm: 1.2 });
+    const one = emptySelection();
+    const P = [ll.lng, ll.lat];
+    const b = selFilter.building ? game.world.buildings?.findNearest(P, Math.max(0.02, rKm * 1.2)) : null;
+    if (b) { one.buildingIds.add(b.building.id); return one; }
+    const n = selFilter.facility ? game.world.graph.findNearestNode(P, rKm, (x) => INFRA_NODES[x.kind]?.isFacility && !x.fixed) : null;
+    if (n) { one.nodeIds.add(n.node.id); return one; }
+    const e = game.world.graph.findNearestEdgePoint(P, rKm);
+    if (e && (e.edge.mode === 'rail' ? selFilter.rail : selFilter.road)) one.edgeIds.add(e.edge.id);
+    return one;
+  }
+  function finishSelBox() {
+    const box = selBox;
+    selBox = null;
+    selBoxDiv().hidden = true;
+    map.dragPan.enable();
+    const game = getGame();
+    if (!box || !game?.world) return;
+    const small = Math.hypot(box.b[0] - box.a[0], box.b[1] - box.a[1]) < 5;
+    const picked = small ? pickOneAt(box.b) : collectInRect(game.world, normRect(box.a, box.b), projectPx, selFilter);
+    if (box.mode === 'add') setSelection(mergeSelection(selection, picked));
+    else if (box.mode === 'sub') {
+      const next = mergeSelection(selection, emptySelection());
+      for (const k of ['edgeIds', 'nodeIds', 'buildingIds']) for (const id of picked[k]) next[k].delete(id);
+      setSelection(next);
+    } else setSelection(picked);
+    if (selectionSize(selection)) sfx('click', {});
+  }
+  const canvasXY = (ev) => { const r = canvas.getBoundingClientRect(); return [ev.clientX - r.left, ev.clientY - r.top]; };
+  canvas.addEventListener('mousedown', (ev) => {
+    const game = getGame();
+    if (!game?.ready || tool !== 'select' || ev.button !== 0) return;
+    map.dragPan.disable();
+    const p = canvasXY(ev);
+    selBox = { a: p, b: p, mode: ev.shiftKey ? 'add' : ev.altKey ? 'sub' : 'set' };
+  }, true);
+  window.addEventListener('mousemove', (ev) => {
+    if (!selBox) return;
+    selBox.b = canvasXY(ev);
+    const r = normRect(selBox.a, selBox.b);
+    const el = selBoxDiv();
+    el.hidden = (r.x1 - r.x0) + (r.y1 - r.y0) < 6;
+    el.classList.toggle('sub', selBox.mode === 'sub');
+    Object.assign(el.style, { left: `${r.x0}px`, top: `${r.y0}px`, width: `${r.x1 - r.x0}px`, height: `${r.y1 - r.y0}px` });
+  });
+  window.addEventListener('mouseup', () => { if (selBox) finishSelBox(); });
+
+  function selectionInfo() {
+    const game = getGame();
+    if (!game?.world) return null;
+    pruneSelection(game.world, selection);
+    const size = selectionSize(selection);
+    const summary = summarizeSelection(game.world, selection, SALVAGE_RATE);
+    const ops = {};
+    for (const [op, label] of BULK_OPS) {
+      const p = planBulkUpgrade(game.world.graph, selection.edgeIds, op);
+      ops[op] = { label, n: p.edges.length, cost: p.cost };
+    }
+    return { size, summary, ops, filter: { ...selFilter } };
+  }
+  function setSelFilter(key, val) {
+    if (!(key in selFilter)) return;
+    selFilter[key] = !!val;
+    onUIUpdate();
+  }
+  // 一括撤去：建物・施設・路線をまとめて撤去し、Undo 1 回で戻せる
+  function bulkRemove() {
+    const game = getGame();
+    if (!game?.world || !selectionSize(selection)) return;
+    const g = game.world.graph;
+    const B = game.world.buildings;
+    const sum = summarizeSelection(game.world, selection, SALVAGE_RATE);
+    const beforeG = g.serialize();
+    const beforeB = B ? B.serialize() : null;
+    for (const id of selection.buildingIds) B?.remove(id);
+    for (const id of selection.nodeIds) if (g.getNode(id)) g.removeNode(id);
+    for (const id of selection.edgeIds) if (g.getEdge(id)) g.removeEdge(id);
+    const afterG = g.serialize();
+    const afterB = B ? B.serialize() : null;
+    const refund = sum.refund;
+    game.money += refund;
+    doAction({
+      already: true,
+      cost: -refund,
+      do: () => { game.world.graph.deserialize(afterG); if (afterB) game.world.buildings.deserialize(afterB); game.money += refund; },
+      undo: () => { game.world.graph.deserialize(beforeG); if (beforeB) game.world.buildings.deserialize(beforeB); game.money -= refund; },
+    });
+    const parts = [];
+    if (sum.railN) parts.push(`鉄道${sum.railN}区間`);
+    if (sum.roadN) parts.push(`道路${sum.roadN}区間`);
+    if (sum.facilities) parts.push(`施設${sum.facilities}か所`);
+    if (sum.buildings) parts.push(`建物${sum.buildings}棟`);
+    log(`🗑️ ${parts.join('・')}を一括撤去しました${refund > 0 ? `（売却益 +${formatYen(refund)}）` : ''}`);
+    sfx('demolish', { size: Math.min(1, 0.4 + selectionSize(selection) * 0.05) });
+    selection = emptySelection();
+    refreshSelLayer();
+    onChanged({ mesh: true, graph: true, buildings: true, top: true, info: true });
+  }
+  function bulkUpgrade(op) {
+    const game = getGame();
+    if (!game?.world || !selection.edgeIds.size) return;
+    const plan = planBulkUpgrade(game.world.graph, selection.edgeIds, op);
+    const label = BULK_OPS.find(([k]) => k === op)?.[1] || op;
+    if (!plan.edges.length) { log(`${label}：対象になる区間がありません（すでに上限、または対応していない種別です）`); return; }
+    if (plan.cost > game.money) { log(`資金が足りません（${label} ${formatYen(plan.cost)}）`); return; }
+    const done = commitGraphAction((gr) => {
+      let n = 0;
+      for (const x of plan.edges) if (gr.upgradeEdge(x.id, x.spec)?.changed) n++;
+      return n || null;
+    }, plan.cost);
+    if (!done) return;
+    log(`🔧 ${done}区間を${label}しました（${formatYen(plan.cost)}${plan.skipped ? `・対象外 ${plan.skipped}区間` : ''}）`);
+    const e0 = game.world.graph.getEdge(plan.edges[0].id);
+    if (e0) sfx(e0.mode === 'rail' ? 'layRail' : 'layRoad', { ll: e0.path[0], kind: e0.kind, grade: e0.grade });
+    refreshSelLayer();
+    onChanged({ graph: true, top: true, info: true });
+  }
+
   return {
     getTool: () => tool,
+    selectionInfo,
+    setSelFilter,
+    clearSelection,
+    bulkRemove,
+    bulkUpgrade,
+    refreshSelection: refreshSelLayer,
     getOpt: () => opt,
     isPainting: () => !!painting,
     isChaining: () => !!chain,

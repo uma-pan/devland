@@ -1098,3 +1098,20 @@ body.has-plans .tutorial { top: calc(var(--top) + 64px); }
 #overlayLegend .lg-rank .pos { color: #15803d; }
 #overlayLegend .lg-rank em { font-style: normal; white-space: nowrap; }
 #overlayLegend .lg-rank em small { color: var(--sub); margin-left: 4px; }
+
+/* 範囲選択 */
+.bdock-summary:has(.sel-panel) { white-space: normal; overflow: visible; }
+.sel-panel { line-height: 1.5; }
+.sel-box { position: absolute; border: 1.5px solid #f97316; background: rgba(249, 115, 22, .10); pointer-events: none; z-index: 5; }
+.sel-box.sub { border-color: #64748b; background: rgba(100, 116, 139, .12); border-style: dashed; }
+.sel-filts { display: inline-flex; flex-wrap: wrap; gap: 8px; margin-left: 8px; }
+.sel-filt { display: inline-flex; align-items: center; gap: 3px; cursor: pointer; }
+.sel-sum { margin-top: 6px; }
+.sel-sum small { color: var(--sub); margin-left: 6px; }
+.sel-ops { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 6px; }
+.sel-op { flex: none; width: auto; white-space: nowrap; display: inline-flex; flex-direction: column; align-items: flex-start; gap: 1px; padding: 5px 10px; border: 1px solid var(--line, #d4d4d8); border-radius: 8px; background: #fff; font: inherit; font-weight: 600; cursor: pointer; }
+.sel-op small { font-weight: 400; color: var(--sub); font-variant-numeric: tabular-nums; }
+.sel-op:hover { border-color: var(--ink); }
+.sel-op.short small { color: #dc2626; }
+.sel-op.danger { color: #b91c1c; border-color: #fecaca; }
+.sel-op.ghost { background: none; width: auto; margin-top: 0; padding: 5px 10px; }

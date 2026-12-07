@@ -37,6 +37,7 @@ import { createCeremonyController } from './view/ceremony.js';
 import { createVehicleLayer } from './view/vehicles.js';
 import { createAudio } from './view/audio.js';
 import { rankSections } from './sim/finance.js';
+import { SELECT_FILTER_KEYS } from './model/selection.js';
 import { createTransitLayer } from './view/transitLayer.js';
 import { createLineEditor } from './view/lineEditor.js';
 import { createChirper } from './view/chirper.js';
@@ -618,6 +619,7 @@ const HINTS = {
   hub: '海岸沿いに港湾、平坦な陸地に空港を配置します。',
   zone: 'ドラッグで日本式用途地域を指定します（WASD / 中ボタンドラッグ / 2本指で移動）。',
   building: 'マップ下部の建物カタログから選び、平坦な陸地をクリックして建設します（Escで閉じる）。',
+  select: 'ドラッグで囲んだ路線・駅・建物をまとめて選び、一括撤去・複線化/車線増・高架化/地下化・速度向上ができます（費用は事前に表示、Ctrl+Z 1 回で戻せます）。',
   remove: '路線・駅・IC・港湾・空港・特別建物をタップ/クリックして撤去します（路線・施設は建設費の2割が売却益として戻ります）。初期ゲートウェイは撤去できません。',
 };
 
@@ -737,6 +739,14 @@ function initBottomDock() {
   $('ddSummary')?.addEventListener('click', (e) => {
     const b = e.target.closest('button[data-ic-form]');
     if (b) tools.setOption('icForm', b.dataset.icForm);
+    const op = e.target.closest('button[data-sel-op]')?.dataset.selOp;
+    if (op === 'remove') tools.bulkRemove();
+    else if (op === 'clear') tools.clearSelection();
+    else if (op) tools.bulkUpgrade(op);
+  });
+  $('ddSummary')?.addEventListener('change', (e) => {
+    const k = e.target.closest('[data-sel-filter]')?.dataset.selFilter;
+    if (k) tools.setSelFilter(k, e.target.checked);
   });
   $('ddClose')?.addEventListener('click', () => tools.setTool('view'));
   $('dUndoBtn')?.addEventListener('click', () => tools.undo());
@@ -866,7 +876,29 @@ function dockSummaryHTML(tool, opt) {
   if (tool === 'remove') {
     return '<b>🗑️ 撤去モード</b>路線・駅・IC・港湾・空港・特別建物をクリックして撤去します（初期ゲートウェイは撤去不可）。';
   }
+  if (tool === 'select') return selectionPanelHTML();
   return '';
+}
+
+// 範囲選択ツール：選択内容と一括操作（費用つき）
+function selectionPanelHTML() {
+  const info = tools.selectionInfo();
+  if (!info) return '';
+  const filt = SELECT_FILTER_KEYS.map(([k, l]) => `<label class="sel-filt"><input type="checkbox" data-sel-filter="${k}" ${info.filter[k] ? 'checked' : ''}>${l}</label>`).join('');
+  const head = '<b>⬚ 範囲選択</b>ドラッグで囲んで選択（Shift で追加・Alt で除外・クリックで 1 つ）。';
+  if (!info.size) return `<div class="sel-panel">${head}<span class="sel-filts">対象：${filt}</span></div>`;
+  const s = info.summary;
+  const parts = [];
+  if (s.railN) parts.push(`鉄道 ${s.railN}区間 ${s.railKm.toFixed(1)}km`);
+  if (s.roadN) parts.push(`道路 ${s.roadN}区間 ${s.roadKm.toFixed(1)}km`);
+  if (s.facilities) parts.push(`施設 ${s.facilities}${s.stations ? `（駅 ${s.stations}）` : ''}`);
+  if (s.buildings) parts.push(`建物 ${s.buildings}`);
+  const money = game?.money ?? 0;
+  const opBtns = Object.entries(info.ops).filter(([, o]) => o.n > 0)
+    .map(([op, o]) => `<button type="button" class="sel-op${o.cost > money ? ' short' : ''}" data-sel-op="${op}">${o.label}<small>${o.n}区間・${yen(o.cost)}</small></button>`).join('');
+  return `<div class="sel-panel">${head}<span class="sel-filts">対象：${filt}</span>
+    <div class="sel-sum">選択中：<b>${parts.join('・') || 'なし'}</b>${s.upkeep ? `<small>（年維持費 ${yen(s.upkeep)}）</small>` : ''}</div>
+    <div class="sel-ops">${opBtns}<button type="button" class="sel-op danger" data-sel-op="remove">一括撤去<small>${s.refund > 0 ? `売却益 +${yen(s.refund)}` : 'Delete'}</small></button><button type="button" class="sel-op ghost" data-sel-op="clear">選択解除<small>Esc</small></button></div></div>`;
 }
 
 function syncSpecControls(t, opt, showSpecBar) {
@@ -935,7 +967,7 @@ function refreshBottomDock(t, opt) {
   const showDrawer = mobile
     ? (t === 'building' || t === 'road' || t === 'rail' || t === 'line')
     : (t !== 'view');
-  const compact = t === 'remove' || (mobile && (t === 'road' || t === 'rail'));
+  const compact = t === 'remove' || t === 'select' || (mobile && (t === 'road' || t === 'rail'));
   const showSpecBar = showDrawer && !compact && (t === 'road' || t === 'rail');
 
   drawer.hidden = !showDrawer;
