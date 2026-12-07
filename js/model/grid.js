@@ -25,6 +25,32 @@ export function llToGrid(lon, lat) {
   return xyToGrid(x, y);
 }
 
+// 沿道ブラシ（D6）：折れ線（経緯度）から widthKm 以内に中心があるセル
+export function gridCoordsAlongPath(pathLL, widthKm) {
+  const xy = pathLL.map(toXY);
+  const seen = new Set();
+  const out = [];
+  const w2 = widthKm * widthKm;
+  for (let i = 0; i < xy.length - 1; i++) {
+    const [ax, ay] = xy[i], [bx, by] = xy[i + 1];
+    const [g0x, g0y] = xyToGrid(Math.min(ax, bx) - widthKm, Math.min(ay, by) - widthKm);
+    const [g1x, g1y] = xyToGrid(Math.max(ax, bx) + widthKm, Math.max(ay, by) + widthKm);
+    const dx = bx - ax, dy = by - ay;
+    const L2 = dx * dx + dy * dy || 1e-12;
+    for (let gx = g0x; gx <= g1x; gx++) {
+      for (let gy = g0y; gy <= g1y; gy++) {
+        const key = `${gx},${gy}`;
+        if (seen.has(key)) continue;
+        const [cx, cy] = gridCenterXY(gx, gy);
+        const u = Math.max(0, Math.min(1, ((cx - ax) * dx + (cy - ay) * dy) / L2));
+        const ex = ax + dx * u - cx, ey = ay + dy * u - cy;
+        if (ex * ex + ey * ey <= w2) { seen.add(key); out.push([gx, gy]); }
+      }
+    }
+  }
+  return out;
+}
+
 export function gridCenterXY(gx, gy) {
   return [(gx + 0.5) * CELL_KM, (gy + 0.5) * CELL_KM];
 }

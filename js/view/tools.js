@@ -2,7 +2,7 @@
 import { distKm, arcThenStraight, headingAt, toXY, toLL } from '../geo.js';
 import { elevation, sampleTerrain, ensureAround, ensurePath } from '../terrain.js';
 import { corridorFrom, projectOnCorridor, planParallel, commitParallel, snapSToNode, PARALLEL_SPACING } from '../model/parallel.js';
-import { INFRA_EDGES, INFRA_NODES, INFRA_GRADES, MESH_ZONES, levelLabel } from '../config/constants.js';
+import { INFRA_EDGES, INFRA_NODES, INFRA_GRADES, MESH_ZONES, levelLabel, CELL_KM } from '../config/constants.js';
 import { PASSAGE_KINDS, passageCost, passageLengthKm } from '../model/passages.js';
 import { DEPOT_LEVELS } from '../model/fleet.js';
 import { FREIGHT_YARD_COST } from '../model/freight.js';
@@ -15,7 +15,7 @@ import { evaluateInfraEdge, evaluateUpgradeCost, resolveEdgeGrade } from '../mod
 import { edgeKindsCompatible, nodeAcceptsKind, normAngle } from '../model/graph.js';
 import { hubFootprintPreview } from '../model/buildings.js';
 import { snapBuildingToRoad, buildingFootprintRing } from '../model/roadSnap.js';
-import { parseCellKey } from '../model/grid.js';
+import { parseCellKey, gridCoordsAlongPath, gridCenterXY } from '../model/grid.js';
 import { buildRefGraph, snapToRefGraph, traceRefPath } from '../model/refTrace.js';
 import { REF_ROAD_LAYERS, REF_RAIL_LAYERS } from './mapLayers.js';
 import { stationSiteInfo, nearestStationFromNode, STATION_LEVELS } from '../sim/stationInfo.js';
@@ -28,7 +28,10 @@ import { emptySelection, selectionSize, collectInRect, mergeSelection, pruneSele
 const EMPTY = { type: 'FeatureCollection', features: [] };
 const esc = (s) => String(s ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
 const fc = (features) => ({ type: 'FeatureCollection', features });
-const BRUSH_KM = { s: 0.25, m: 0.6, l: 1.2 };
+const BRUSH_KM = { s: 0.25, m: 0.6, l: 1.2, r1: 0.6, r2: 0.6 };
+// 沿道ブラシ（D6）：道路の中心線から塗る幅（片側 km）。r1＝沿道 1 列（約 250m）、r2＝2 列（約 500m）
+const ROADSIDE_KM = { r1: 0.2, r2: 0.42 };
+const isRoadsideBrush = (b) => b === 'r1' || b === 'r2';
 // 撤去時に戻ってくる建設費の割合（用地・資材の売却）
 const SALVAGE_RATE = 0.2;
 
@@ -1349,6 +1352,34 @@ export function createToolController({
     }, 60);
   }
 
+  // 沿道ブラシ（D6）：カーソル近くの一般道（交差点から交差点まで）の両側のセル
+  function roadsideTarget(ll) {
+    const game = getGame();
+    const g = game?.world?.graph;
+    if (!g) return null;
+    const hit = g.findNearestEdgePoint(ll, 0.5, (e) => e.mode === 'road' && !!INFRA_EDGES[e.kind]?.directAccess && e.grade !== 'underground');
+    if (!hit) return null;
+    const coords = gridCoordsAlongPath(hit.edge.path, ROADSIDE_KM[opt.brush] || 0.2);
+    return { edge: hit.edge, coords };
+  }
+  function roadsidePreview(t) {
+    if (!t) return null;
+    const h = CELL_KM / 2;
+    const feats = t.coords.map(([gx, gy]) => {
+      const [cx, cy] = gridCenterXY(gx, gy);
+      const ring = [[cx - h, cy - h], [cx + h, cy - h], [cx + h, cy + h], [cx - h, cy + h], [cx - h, cy - h]].map(toLL);
+      return { type: 'Feature', properties: {}, geometry: { type: 'Polygon', coordinates: [ring] } };
+    });
+    return fc(feats);
+  }
+  function brushPreview(ll) {
+    return isRoadsideBrush(opt.brush) ? roadsidePreview(roadsideTarget(ll)) : brushCircle(ll, BRUSH_KM[opt.brush]);
+  }
+  function brushCoords(mesh, ll) {
+    if (isRoadsideBrush(opt.brush)) return roadsideTarget(ll)?.coords || [];
+    return mesh.gridCoordsInRadius(ll, BRUSH_KM[opt.brush]);
+  }
+
   function paintMeshAt(ll) {
     const game = getGame();
     const mesh = game.world.mesh;
@@ -1357,7 +1388,7 @@ export function createToolController({
       const ds = game.world.districts;
       const id = opt.zone === 'D:X' ? null : opt.zone.slice(2);
       if (id && !ds.get(id)) return;
-      for (const [gx, gy] of mesh.gridCoordsInRadius(ll, BRUSH_KM[opt.brush])) {
+      for (const [gx, gy] of brushCoords(mesh, ll)) {
         const prev = ds.setCell(gx, gy, id);
         if (prev === undefined) continue;
         const key = `D${gx},${gy}`;
@@ -1368,7 +1399,7 @@ export function createToolController({
       return;
     }
     const targetZone = opt.zone === 'X' ? null : opt.zone;
-    const coords = mesh.gridCoordsInRadius(ll, BRUSH_KM[opt.brush]);
+    const coords = brushCoords(mesh, ll);
     for (const [gx, gy] of coords) {
       const existing = mesh.get(gx, gy);
       const prevZone = existing ? existing.zone : null;
@@ -1975,6 +2006,7 @@ export function createToolController({
     painting = { changes: new Map(), dirty: false };
     const ll = [e.lngLat.lng, e.lngLat.lat];
     await ensureAround(ll[0], ll[1], BRUSH_KM[opt.brush] + 0.5);
+    if (isRoadsideBrush(opt.brush)) { const rt = roadsideTarget(ll); if (rt) await ensurePath(rt.edge.path, 0.6); }
     if (!painting) return;
     paintMeshAt(ll);
     onChanged({ meshCellsOnly: true });
@@ -1994,8 +2026,9 @@ export function createToolController({
     map.dragPan.disable();
     painting = { changes: new Map(), dirty: false };
     const ll = [e.lngLat.lng, e.lngLat.lat];
-    setBrushData(brushCircle(ll, BRUSH_KM[opt.brush]));
+    setBrushData(brushPreview(ll));
     await ensureAround(ll[0], ll[1], BRUSH_KM[opt.brush] + 0.5);
+    if (isRoadsideBrush(opt.brush)) { const rt = roadsideTarget(ll); if (rt) await ensurePath(rt.edge.path, 0.6); }
     if (!painting) return;
     paintMeshAt(ll);
     onChanged({ meshCellsOnly: true });
@@ -2012,7 +2045,7 @@ export function createToolController({
     if (!painting) return;
     e.preventDefault();
     const ll = [e.lngLat.lng, e.lngLat.lat];
-    setBrushData(brushCircle(ll, BRUSH_KM[opt.brush]));
+    setBrushData(brushPreview(ll));
     paintMeshAt(ll);
     if (painting.dirty) { painting.dirty = false; throttleMeshPaint(); }
   });
@@ -2054,7 +2087,7 @@ export function createToolController({
       }
       setBrushData(null);
     } else if (tool === 'zone') {
-      setBrushData(brushCircle(ll, BRUSH_KM[opt.brush]));
+      setBrushData(brushPreview(ll));
     } else if (tool === 'facility' && opt.facility === 'ic') {
       icHover(e);
       return;
