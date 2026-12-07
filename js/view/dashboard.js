@@ -141,7 +141,7 @@ export function createDashboardController({ containerEl, toggleBtnEl, getGame, f
     ];
 
     // 現実の都道府県・市区町村別集計
-    const { prefectures, municipalities } = aggregateAdminStats(mesh, graph);
+    const { prefectures, municipalities } = aggregateAdminStats(mesh, graph, game.world.originMode);
 
     // ランキング1: 乗降客数・取扱量トップ拠点
     const topNodes = [...graph.nodes.values()]
@@ -174,7 +174,7 @@ export function createDashboardController({ containerEl, toggleBtnEl, getGame, f
     const renderAdminTable = (rows, { showPref = false, limit = 12 } = {}) => {
       if (!rows.length) return '<p class="muted small">用途地域を指定すると都道府県・市区町村別に自動集計されます。</p>';
       return `<div class="admin-table-wrap"><table class="admin-table">
-        <thead><tr><th>名称</th><th>人口</th><th>昼間</th><th>従業者</th><th>GDP</th><th>地価</th></tr></thead>
+        <thead><tr><th>名称</th><th>人口</th><th>昼間</th><th>従業者</th><th>GDP</th><th>地価</th><th title="発生トリップに占める鉄道（在来線・新幹線）の割合。★3＝地方中核都市、★5＝大都市の都心並み">鉄道分担</th></tr></thead>
         <tbody>${rows.slice(0, limit).map((r) => `<tr data-jump-lon="${r.centerLL[0]}" data-jump-lat="${r.centerLL[1]}" data-jump-kind="area" data-jump-id="${esc(r.name)}">
           <td><b>${esc(r.name)}</b>${showPref ? `<small class="admin-pref">${esc(r.pref)}</small>` : ''}</td>
           <td>${formatPeople(r.pop)}</td>
@@ -182,6 +182,7 @@ export function createDashboardController({ containerEl, toggleBtnEl, getGame, f
           <td>${formatPeople(r.jobs)}</td>
           <td>${formatYen(r.gdp)}</td>
           <td>${r.avgLandValue ? `${Math.round(r.avgLandValue / 10000).toLocaleString()}万` : '—'}</td>
+          <td>${r.railStars ? `<span class="stars">${'★'.repeat(r.railStars)}<s>${'★'.repeat(5 - r.railStars)}</s></span> <small>${(r.railShare * 100).toFixed(1)}%</small>` : '—'}</td>
         </tr>`).join('')}</tbody>
       </table></div>`;
     };

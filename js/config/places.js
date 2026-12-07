@@ -569,7 +569,15 @@ export function suggestFacilityName({ ll, kind, suffix = null, isMajor = false, 
 }
 
 // 全250mセルと拠点を行政区分（都道府県・市区町村）ごとに集計して統計テーブル用データを返す
-export function aggregateAdminStats(mesh, graph = null) {
+// 鉄道分担率（鉄道＋新幹線のトリップ割合）の星評価：目安は ★3 で地方中核都市、★5 で大都市圏の都心並み
+export const RAIL_STAR_THRESHOLDS = [0.03, 0.08, 0.16, 0.28];
+export function railStars(share) {
+  let k = 1;
+  for (const t of RAIL_STAR_THRESHOLDS) if (share >= t) k++;
+  return k;
+}
+
+export function aggregateAdminStats(mesh, graph = null, originMode = null) {
   const prefMap = new Map();
   const muniMap = new Map();
 
@@ -589,6 +597,9 @@ export function aggregateAdminStats(mesh, graph = null) {
         latSum: 0,
         weightSum: 0,
         facilities: 0,
+        mRail: 0,
+        mRoad: 0,
+        mWalk: 0,
       };
       map.set(key, it);
     }
@@ -642,6 +653,19 @@ export function aggregateAdminStats(mesh, graph = null) {
     }
   }
 
+  if (graph?.nodes && originMode) {
+    for (const [nid, m] of originMode) {
+      const n = graph.getNode(nid);
+      if (!n) continue;
+      if (!n._admin) n._admin = resolveAdminAt(n.ll[0], n.ll[1]);
+      const a = n._admin;
+      for (const it of [prefMap.get(a.pref), muniMap.get(`${a.pref}:${a.muni}`)]) {
+        if (!it) continue;
+        it.mRail += m.rail; it.mRoad += m.road; it.mWalk += m.walk;
+      }
+    }
+  }
+
   const finalize = (map) => [...map.values()]
     .map((it) => ({
       name: it.name,
@@ -653,6 +677,9 @@ export function aggregateAdminStats(mesh, graph = null) {
       cells: it.cells,
       facilities: it.facilities,
       avgLandValue: it.lvCount > 0 ? Math.round(it.lvSum / it.lvCount) : 0,
+      trips: Math.round(it.mRail + it.mRoad + it.mWalk),
+      railShare: it.mRail + it.mRoad + it.mWalk > 0 ? it.mRail / (it.mRail + it.mRoad + it.mWalk) : 0,
+      railStars: it.mRail + it.mRoad + it.mWalk > 0 ? railStars(it.mRail / (it.mRail + it.mRoad + it.mWalk)) : 0,
       centerLL: it.weightSum > 0 ? [it.lonSum / it.weightSum, it.latSum / it.weightSum] : [141.35, 43.06],
     }))
     .sort((a, b) => (b.pop + b.jobs) - (a.pop + a.jobs) || b.gdp - a.gdp || b.cells - a.cells);

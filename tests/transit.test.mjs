@@ -342,3 +342,19 @@ test('区間損益：列車運行費を区間長で按分し、駅間ごとに�
   assert.equal(f.rv, 1);
   assert.ok(f.pk < 0);
 });
+
+test('駅 OD：駅ペア別の流量と市区町村の鉄道分担率', async () => {
+  const { buildStationOD } = await import('../js/sim/traffic.js');
+  const { railStars } = await import('../js/config/places.js');
+  const nodes = [{ id: 'a' }, { id: 'b' }, { id: 'c' }];
+  const m = new Map([[0, Float64Array.from([0, 30, 10])], [1, Float64Array.from([25, 0, 0])]]);
+  const od = buildStationOD(m, new Map([[0, { walk: 40, road: 0, hub: 0, transfer: 5 }]]), nodes);
+  assert.equal(od.get('a').total, 30 + 10 + 25);
+  assert.deepEqual(od.get('a').dest.map((x) => x.id), ['b', 'c']);
+  assert.deepEqual(od.get('a').orig.map((x) => x.id), ['b']);
+  assert.equal(od.get('c').orig[0].trips, 10);
+  assert.equal(od.get('a').access.walk, 40);
+  assert.equal(railStars(0.01), 1);
+  assert.equal(railStars(0.2), 4);
+  assert.equal(railStars(0.5), 5);
+});

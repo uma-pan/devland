@@ -159,6 +159,21 @@ export function stepTraffic(world, network, accessInfo, { policy = null } = {}) 
   }
 
   const tripsByMode = { rail: 0, shinkansen: 0, road: 0, walk: 0 };
+  // 発ノード別の手段トリップ（市区町村別の鉄道分担率に使う）
+  const originMode = new Map();
+  const addOrigin = (id, k, v) => {
+    let m = originMode.get(id);
+    if (!m) { m = { rail: 0, road: 0, walk: 0 }; originMode.set(id, m); }
+    m[k] += v;
+  };
+  // 駅ごとのアクセス手段・乗換（駅 OD バブル用）
+  const stAccess = new Map(); // stationIdx → { walk, road, hub, transfer }
+  const addAccess = (idx, k, v) => {
+    let a = stAccess.get(idx);
+    if (!a) { a = { walk: 0, road: 0, hub: 0, transfer: 0 }; stAccess.set(idx, a); }
+    a[k] += v;
+  };
+  const accessKind = (N0, gw) => (N0.node.id === gw.nodeId ? 'walk' : (N0.node.kind === 'port' || N0.node.kind === 'airport') ? 'hub' : 'road');
   const pkmByMode = { rail: 0, shinkansen: 0, road: 0, walk: 0 };
 
   const matMulti = byMode.multimodal;
@@ -250,6 +265,7 @@ export function stepTraffic(world, network, accessInfo, { policy = null } = {}) 
 
     if (eWalk > 0) {
       const tw = trips * (eWalk * invSum);
+      addOrigin(O.node.id, 'walk', tw);
       tripsByMode.walk += tw;
       pkmByMode.walk += tw * straightKm;
     }
@@ -264,12 +280,17 @@ export function stepTraffic(world, network, accessInfo, { policy = null } = {}) 
         pkmByMode.rail += tr * straightKm;
       }
       getBuf(railDemandBySrc, rgO.idx)[rgD.idx] += tr;
+      addOrigin(O.node.id, 'rail', tr);
+      addAccess(rgO.idx, accessKind(O, rgO), tr);
+      addAccess(rgD.idx, accessKind(D, rgD), tr);
+      if (railTree.transfers[rgD.idx] > 0) { addAccess(rgO.idx, 'transfer', tr); addAccess(rgD.idx, 'transfer', tr); }
       nodeRideArr[rgO.idx] += tr;
       nodeRideArr[rgD.idx] += tr;
     }
 
     if (eRoad > 0) {
       const tc = trips * (eRoad * invSum);
+      addOrigin(O.node.id, 'road', tc);
       tripsByMode.road += tc;
       pkmByMode.road += tc * straightKm;
       if (hasRoadPath && tRoad <= tLocalFallback) {
@@ -323,6 +344,7 @@ export function stepTraffic(world, network, accessInfo, { policy = null } = {}) 
       nodeInflow.set(D.node.id, (nodeInflow.get(D.node.id) || 0) + trips);
 
       if (i === j) {
+        addOrigin(O.node.id, 'walk', trips);
         tripsByMode.walk += trips;
         pkmByMode.walk += trips * 0.8;
         continue;
@@ -416,6 +438,10 @@ export function stepTraffic(world, network, accessInfo, { policy = null } = {}) 
     }
   }
 
+  // 2.4 駅ペア別の流量（乗車駅 × 降車駅）を駅ごとに集計（flush で上書きされる前に読む）
+  world.stationOD = buildStationOD(railDemandBySrc, stAccess, idxToNode);
+  world.originMode = originMode;
+
   // 2.5 蓄積した OD 需要を最短経路木の逆順 1 パスでエッジ流量へ一括展開
   flushTreeDemands(railDemandBySrc, matRail, edgePassArr);
   flushTreeDemands(roadDemandBySrc, matRoad, edgePassArr);
@@ -491,5 +517,39 @@ export function stepTraffic(world, network, accessInfo, { policy = null } = {}) 
     },
     nodeInflow,
     nodeOutflow,
+    originMode,
   };
+}
+
+// 駅ごと：{ total, dest:[{id,trips}], orig:[{id,trips}], access:{walk,road,hub,transfer} }（人/日）
+const OD_TOP = 14;
+export function buildStationOD(railDemandBySrc, stAccess, idxToNode) {
+  const by = new Map();
+  const ent = (idx) => {
+    const n = idxToNode[idx];
+    let e = by.get(n.id);
+    if (!e) { e = { total: 0, dest: new Map(), orig: new Map(), access: { walk: 0, road: 0, hub: 0, transfer: 0 } }; by.set(n.id, e); }
+    return e;
+  };
+  for (const [o, arr] of railDemandBySrc) {
+    const oid = idxToNode[o].id;
+    for (let d = 0; d < arr.length; d++) {
+      const v = arr[d];
+      if (!(v > 0)) continue;
+      const did = idxToNode[d].id;
+      const eo = ent(o), ed = ent(d);
+      eo.dest.set(did, (eo.dest.get(did) || 0) + v);
+      eo.total += v;
+      ed.orig.set(oid, (ed.orig.get(oid) || 0) + v);
+      ed.total += v;
+    }
+  }
+  for (const [idx, a] of stAccess) {
+    const e = ent(idx);
+    for (const k of Object.keys(a)) e.access[k] = Math.round(a[k]);
+  }
+  const top = (m) => [...m.entries()].sort((a, b) => b[1] - a[1]).slice(0, OD_TOP).map(([id, trips]) => ({ id, trips: Math.round(trips) }));
+  const out = new Map();
+  for (const [id, e] of by) out.set(id, { total: Math.round(e.total), dest: top(e.dest), orig: top(e.orig), access: e.access });
+  return out;
 }

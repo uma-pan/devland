@@ -44,6 +44,7 @@ import { createLineEditor } from './view/lineEditor.js';
 import { createChirper } from './view/chirper.js';
 import { createTutorial } from './view/tutorial.js';
 import { createDemandLayer } from './view/demandLayer.js';
+import { createStationODLayer, setODDir } from './view/stationOD.js';
 import { createYearReport } from './view/yearReport.js';
 import { createFarePops } from './view/farePops.js';
 import { createTimelapseController } from './view/timelapse.js';
@@ -453,6 +454,7 @@ syncLayoutMetrics();
 
 // ---------- インスペクタ ----------
 let selected = null;
+let stationOD = null;
 function refreshInfo({ force = false } = {}) {
   if (!force && document.activeElement?.closest?.('.rename-form, .upgrade-box')) return;
   renderInspector({
@@ -466,6 +468,7 @@ function refreshInfo({ force = false } = {}) {
       refreshInfo({ force: true });
     },
   });
+  stationOD?.sync(game, selected);
   updateSheetSummary();
 }
 
@@ -477,6 +480,12 @@ $('info').addEventListener('change', (e) => {
 });
 
 $('info').addEventListener('click', (e) => {
+  const odBtn = e.target.closest('[data-od-dir]');
+  if (odBtn) {
+    setODDir(odBtn.dataset.odDir);
+    refreshInfo({ force: true });
+    return;
+  }
   if (e.target.closest('[data-back]')) {
     selected = null;
     refreshInfo({ force: true });
@@ -1393,6 +1402,7 @@ const yearReport = createYearReport({ rootEl: $('yearReport'), getGame: () => ga
 const farePops = createFarePops({ map, maplibregl, getGame: () => game, isActive: () => speed > 0 && vehicles.isEnabled() });
 farePops.start();
 const demandLayer = createDemandLayer(map, { legendEl: $('demandLegend'), formatPeople: people });
+stationOD = createStationODLayer(map);
 $('demandBtn')?.addEventListener('click', () => {
   demandLayer.setEnabled(!demandLayer.isEnabled(), game?.world);
   $('demandBtn').classList.toggle('on', demandLayer.isEnabled());

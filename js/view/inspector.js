@@ -1,4 +1,5 @@
 // サイドバー詳細インスペクタ（地域サマリー・施設ノード・路線エッジ・特別建物・250mセル・未開発地点＋名称変更）
+import { renderStationODHTML } from './stationOD.js';
 import { getRegion } from '../config/regions.js';
 import { INFRA_EDGES, INFRA_NODES, INFRA_GRADES, INFRA_GRADE_KEYS, ROAD_EDGE_KINDS, RAIL_EDGE_KINDS, MESH_ZONES } from '../config/constants.js';
 import { SPECIAL_BUILDINGS } from '../config/buildings.js';
@@ -354,7 +355,7 @@ export function renderInspector({ el, game, selected, formatYen, formatPeople, o
     const hubs = [...g.nodes.values()].filter((n) => n.kind === 'port' || n.kind === 'airport');
     const bCount = buildings ? buildings.size : 0;
     const crossingTotal = g.getCrossings ? g.getCrossings().length : 0;
-    const { municipalities } = aggregateAdminStats(mesh, g);
+    const { municipalities } = aggregateAdminStats(mesh, g, game.world.originMode);
     const topMunis = municipalities.slice(0, 6);
     el.innerHTML = `<h3>${esc(region.name)}</h3><dl>
       <dt>夜間 / 昼間人口</dt><dd>${formatPeople(s.pop)} / ${formatPeople(s.dayPop)}</dd>
@@ -368,7 +369,7 @@ export function renderInspector({ el, game, selected, formatYen, formatPeople, o
       </dl><p class="muted small" style="margin:10px 0 4px">広域拠点（港湾・空港）</p>
       <ol class="rank">${hubs.map((h) => `<li data-node="${esc(h.id)}"><span>${esc(h.name)}</span><b>${formatPeople(h.ridership || 0)}/日</b></li>`).join('')}</ol>
       ${topMunis.length ? `<p class="muted small" style="margin:10px 0 4px">発展中の市区町村（統計で全件表示）</p>
-      <ol class="rank">${topMunis.map((m) => `<li data-muni-lon="${m.centerLL[0]}" data-muni-lat="${m.centerLL[1]}"><span>${esc(m.name)}</span><b>${formatPeople(m.pop)}</b></li>`).join('')}</ol>` : ''}
+      <ol class="rank">${topMunis.map((m) => `<li data-muni-lon="${m.centerLL[0]}" data-muni-lat="${m.centerLL[1]}"><span>${esc(m.name)}${m.railStars ? ` <small class="stars" title="鉄道分担率 ${(m.railShare * 100).toFixed(1)}%">${'★'.repeat(m.railStars)}<s>${'★'.repeat(5 - m.railStars)}</s></small>` : ''}</span><b>${formatPeople(m.pop)}</b></li>`).join('')}</ol>` : ''}
       <p class="muted small">日本式用途地域を指定し、幹線・鉄道・特別建物（公園・大学・ドーム・タワー等）で国土を発展させます。</p>`;
     return;
   }
@@ -431,7 +432,7 @@ export function renderInspector({ el, game, selected, formatYen, formatPeople, o
         <button type="button" class="mini-btn" data-hub-rotate="-5" data-node-id="${esc(n.id)}">⟳ 5°</button>
         <button type="button" class="mini-btn" data-hub-rotate="5" data-node-id="${esc(n.id)}">⟲ 5°</button>
         <button type="button" class="mini-btn" data-hub-rotate="15" data-node-id="${esc(n.id)}" title="15°反時計回り">⟲ 15°</button>
-        <button type="button" class="mini-btn" data-hub-rotate="90" data-node-id="${esc(n.id)}" title="90°回転">↻ 90°</button></div>` : ''}${svc.warn}${renderStationLevels(n, formatYen)}${n.kind === 'ic' ? renderJunctionForms(g, n, formatYen) : ''}${n.kind === 'ic' ? `<p class="muted small">${g.edgesOf(n.id).some((e) => INFRA_EDGES[e.kind]?.directAccess) ? '一般道が直結しています。' : rampLinks(g).some((r) => r.from === n.id) ? '近くの一般道とランプで接続しています。' : '<span class="minus">一般道とつながっていません。</span>道路ツールで一般道をこのICまで引くと高速に乗り降りできます。'}</p>` : ''}${congPct >= 95 ? '<p class="warn-box">拠点の処理容量に近づいています。周辺にバイパス路線や別拠点を分散配置すると混雑が緩和します。</p>' : ''}${n.description ? `<p class="muted small">${esc(n.description)}</p>` : ''}${backBtn}`;
+        <button type="button" class="mini-btn" data-hub-rotate="90" data-node-id="${esc(n.id)}" title="90°回転">↻ 90°</button></div>` : ''}${svc.warn}${renderStationODHTML(game, n, formatPeople)}${renderStationLevels(n, formatYen)}${n.kind === 'ic' ? renderJunctionForms(g, n, formatYen) : ''}${n.kind === 'ic' ? `<p class="muted small">${g.edgesOf(n.id).some((e) => INFRA_EDGES[e.kind]?.directAccess) ? '一般道が直結しています。' : rampLinks(g).some((r) => r.from === n.id) ? '近くの一般道とランプで接続しています。' : '<span class="minus">一般道とつながっていません。</span>道路ツールで一般道をこのICまで引くと高速に乗り降りできます。'}</p>` : ''}${congPct >= 95 ? '<p class="warn-box">拠点の処理容量に近づいています。周辺にバイパス路線や別拠点を分散配置すると混雑が緩和します。</p>' : ''}${n.description ? `<p class="muted small">${esc(n.description)}</p>` : ''}${backBtn}`;
     return;
   }
 
