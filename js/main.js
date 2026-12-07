@@ -3,7 +3,7 @@ import { PLANT_COST, FLATTEN_BASE_COST } from './model/landMods.js';
 import { registerBasemap, BASE_SOURCES, BASE_LAYERS } from './basemap.js';
 import { setRefLat } from './geo.js';
 import { ensureAround, ensurePath, ensureTerrain } from './terrain.js';
-import { getRegion, DEFAULT_REGION_ID, REGIONS, REGION_IDS } from './config/regions.js';
+import { getRegion, DEFAULT_REGION_ID, REGIONS, REGION_IDS, JAPAN_AREAS, JAPAN_AREA_IDS } from './config/regions.js';
 import { START_YEAR, INFRA_EDGES, INFRA_NODES, INFRA_GRADES, INFRA_GRADE_KEYS, MESH_ZONES, ROAD_EDGE_KINDS, RAIL_EDGE_KINDS, INFRA_LEVELS, resolveEdgeLevel, levelLabel } from './config/constants.js';
 import { BUILDING_CATEGORIES, SPECIAL_BUILDINGS, SPECIAL_BUILDING_LIST } from './config/buildings.js';
 import { resolveEdgeGrade } from './model/cost.js';
@@ -75,17 +75,47 @@ let ACTIVE_REGION = getRegion((() => {
     return localStorage.getItem(LAST_REGION_KEY) || JSON.parse(localStorage.getItem(SAVE_KEY) || 'null')?.regionId || 'japan';
   } catch { return 'japan'; }
 })());
+const $ = (id) => document.getElementById(id);
 setRefLat(ACTIVE_REGION.refLat);
 function applyRegion(region, { moveCamera = false } = {}) {
   ACTIVE_REGION = region;
   setRefLat(region.refLat);
   try { localStorage.setItem(LAST_REGION_KEY, region.id); } catch (e) { /* なし */ }
+  syncRegionJumpBar(region);
   if (typeof map === 'undefined' || !map) return;
   const b = region.bounds;
   map.setMaxBounds([[b.west - 1, b.south - 0.8], [b.east + 1, b.north + 0.8]]);
   if (moveCamera) map.jumpTo({ ...region.initialCamera, pitch: 36, bearing: 0 });
 }
-const $ = (id) => document.getElementById(id);
+
+let activeJumpArea = 'all';
+function syncRegionJumpBar(region = ACTIVE_REGION) {
+  const bar = $('regionJumpBar');
+  if (!bar) return;
+  const isNationwide = !!region?.nationwide;
+  bar.hidden = !isNationwide;
+  if (!isNationwide) return;
+  if (!bar.dataset.init) {
+    bar.dataset.init = '1';
+    bar.innerHTML = `<button type="button" data-jump-area="all" class="on" title="日本全国を俯瞰">🗾 全国</button>` +
+      JAPAN_AREA_IDS.map((aid) => `<button type="button" data-jump-area="${aid}" title="${JAPAN_AREAS[aid].name}エリアへ移動">${JAPAN_AREAS[aid].name}</button>`).join('');
+    bar.addEventListener('click', (e) => {
+      const btn = e.target.closest('[data-jump-area]');
+      if (!btn || typeof map === 'undefined' || !map) return;
+      const aid = btn.dataset.jumpArea;
+      activeJumpArea = aid;
+      bar.querySelectorAll('[data-jump-area]').forEach((b) => b.classList.toggle('on', b.dataset.jumpArea === aid));
+      if (aid === 'all') {
+        const cam = REGIONS.japan.initialCamera;
+        map.easeTo({ center: cam.center, zoom: cam.zoom, pitch: 36, bearing: 0, duration: 650 });
+      } else {
+        const area = JAPAN_AREAS[aid];
+        if (area) map.easeTo({ center: area.center, zoom: area.zoom, duration: 650 });
+      }
+    });
+  }
+  bar.querySelectorAll('[data-jump-area]').forEach((b) => b.classList.toggle('on', b.dataset.jumpArea === activeJumpArea));
+}
 
 // ---------- 書式 ----------
 function yen(v) {
@@ -1524,6 +1554,7 @@ function toggleTiltView() {
 $('tiltBtn')?.addEventListener('click', toggleTiltView);
 map.on('pitch', syncTiltBtn);
 syncTiltBtn();
+syncRegionJumpBar();
 
 // ---------- 統計ダッシュボード ----------
 const dashboard = createDashboardController({
@@ -1533,7 +1564,14 @@ const dashboard = createDashboardController({
   formatYen: yen,
   formatPeople: people,
   onFocusLocation: (ll, kind, id) => {
-    map.easeTo({ center: ll, zoom: Math.max(map.getZoom(), kind === 'cell' ? 13.5 : 12.5) });
+    if (kind === 'japan-area') {
+      const area = JAPAN_AREAS[id];
+      activeJumpArea = id;
+      syncRegionJumpBar();
+      map.easeTo({ center: ll, zoom: area?.zoom || 9.0, duration: 650 });
+    } else {
+      map.easeTo({ center: ll, zoom: Math.max(map.getZoom(), kind === 'cell' ? 13.5 : 12.5) });
+    }
     if (kind === 'node' || kind === 'edge') {
       selected = { kind, id };
       refreshInfo();
@@ -1975,7 +2013,7 @@ function setSpeed(s) {
     if ((pendingSync.full || pendingSync.buildings || pendingSync.streets) && !isWasdPanning && !map.isMoving() && !tools.isPainting()) {
       flushPendingVisualSync({ force: true });
     }
-    if (selected) refreshInfo();
+    refreshInfo();
     if (dashboard.isOpen()) dashboard.render();
     if (govPanel.isOpen() && !govPanel.isInteracting()) govPanel.render();
   }
@@ -2043,6 +2081,7 @@ function handleSimEvents(events) {
 
 const SLICED_CELL_THRESHOLD = 4000;
 const simRunner = createSimRunner();
+let lastOverviewSync = 0;
 
 function finishMonth(y0, res) {
   handleSimEvents(res?.events);
@@ -2097,7 +2136,15 @@ function animate(now) {
     if (ticked) {
       refreshTop();
       if (now - lastAutoPanelSync >= 400) {
-        if (selected) refreshInfo();
+        if (selected) {
+          refreshInfo();
+        } else {
+          const ovInterval = game.world.mesh.size >= SLICED_CELL_THRESHOLD ? 2500 : 1200;
+          if (now - lastOverviewSync >= ovInterval) {
+            refreshInfo();
+            lastOverviewSync = now;
+          }
+        }
         if (dashboard.isOpen()) dashboard.render();
         if (govPanel.isOpen() && !govPanel.isInteracting()) govPanel.render();
         lastAutoPanelSync = now;

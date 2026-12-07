@@ -8,6 +8,8 @@ import { computeUtilities } from '../js/model/utilities.js';
 import { stepSimulation, createSimRunner, recomputeDerivedState } from '../js/sim/step.js';
 import { compressPayload, decompressPayload } from '../js/model/storage.js';
 import { meshLodForZoom } from '../js/view/mapLayers.js';
+import { resolveAdminAt, suggestFacilityName, aggregateAdminStats } from '../js/config/places.js';
+import { destinationsFor, computeAirRoutes } from '../js/model/airRoutes.js';
 
 function haversineKm([lon1, lat1], [lon2, lat2]) {
   const R = 6371.0088;
@@ -260,4 +262,57 @@ test('createSimRunner produces exact parity with stepSimulation and cleanly rese
   assert.equal(gSliced.monthIndex, monthBefore + 1);
   assert.equal(runner.inProgress(), false);
 });
+
+test('nationwide places resolve urban districts across Japan and aggregate 10-area stats', () => {
+  const checks = [
+    [[139.701, 35.658], '東京都', 'kanto', '渋谷'],
+    [[139.633, 35.458], '神奈川県', 'kanto', 'みなとみらい'],
+    [[136.908, 35.170], '愛知県', 'chubu', '栄'],
+    [[135.498, 34.702], '大阪府', 'kansai', '梅田'],
+    [[132.457, 34.395], '広島県', 'chugoku', '紙屋町'],
+    [[130.399, 33.591], '福岡県', 'kyushu', '天神'],
+    [[127.685, 26.215], '沖縄県', 'okinawa', '国際通り'],
+  ];
+  for (const [ll, pref, areaId, district] of checks) {
+    const a = resolveAdminAt(ll[0], ll[1]);
+    assert.equal(a.pref, pref, `pref mismatch at ${ll}`);
+    assert.equal(a.areaId, areaId, `areaId mismatch at ${ll}`);
+    assert.equal(a.district, district, `district mismatch at ${ll}`);
+    const stName = suggestFacilityName({ ll, kind: 'station' });
+    assert.equal(stName, `${district}駅`);
+  }
+
+  // 10広域エリア別集計が全10エリアを返し、開発したエリアの人口を集計できること
+  const g = createGameState(getRegion('japan'), { difficulty: 'sandbox' });
+  for (const [ll, pop] of [[[139.701, 35.658], 12000], [[135.498, 34.702], 8000], [[130.399, 33.591], 5000]]) {
+    const [gx, gy] = llToGrid(...ll);
+    g.world.mesh.setZone(gx, gy, 'R_HIGH');
+    const c = g.world.mesh.get(gx, gy);
+    c.dev = 0.9;
+    c.pop = pop;
+  }
+  const agg = aggregateAdminStats(g.world.mesh, g.world.graph);
+  assert.equal(agg.areas.length, 10);
+  const byId = Object.fromEntries(agg.areas.map((a) => [a.id, a]));
+  assert.equal(byId.kanto.pop, 12000);
+  assert.equal(byId.kansai.pop, 8000);
+  assert.equal(byId.kyushu.pop, 5000);
+  assert.equal(byId.okinawa.pop, 0);
+});
+
+test('nationwide japan airRoutes provides international hubs and strong domestic inter-airport routes', () => {
+  const dests = destinationsFor('japan');
+  assert.ok(dests.some((d) => d.id === 'ICN' && d.name.includes('ソウル')));
+  assert.ok(dests.some((d) => d.id === 'TPE' && d.name.includes('台北')));
+
+  const g = createGameState(getRegion('japan'), { difficulty: 'sandbox' });
+  const hnd = g.world.graph.addNode({ kind: 'airport', ll: [139.781, 35.549], name: '羽田空港' });
+  const cts = g.world.graph.addNode({ kind: 'airport', ll: [141.692, 42.775], name: '新千歳空港' });
+  const pot = new Map([[hnd.id, 40000], [cts.id, 20000]]);
+  computeAirRoutes(g.world.graph, pot, 'japan');
+  const dom = hnd.airEstimate.find((e) => e.to === `node:${cts.id}`);
+  assert.ok(dom && dom.demand > 1000, `expected strong HND-CTS domestic demand, got ${dom?.demand}`);
+  assert.ok(hnd.airEstimate.some((e) => e.to === 'ICN'), 'expected international estimate to Seoul');
+});
+
 

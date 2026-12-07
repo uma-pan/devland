@@ -1,5 +1,6 @@
 // 統計ダッシュボード（地域GDP・産業構造・輸送分担率・都道府県/市区町村別統計・SVG推移チャート・ランキング）
 import { INFRA_EDGES, INFRA_NODES, MESH_ZONES } from '../config/constants.js';
+import { getRegion } from '../config/regions.js';
 import { resolveAdminAt, aggregateAdminStats } from '../config/places.js';
 
 function pct1(x) {
@@ -140,8 +141,10 @@ export function createDashboardController({ containerEl, toggleBtnEl, getGame, f
       { label: '徒歩・域内', value: ms.walk, color: '#5fc28a' },
     ];
 
-    // 現実の都道府県・市区町村別集計
-    const { prefectures, municipalities } = aggregateAdminStats(mesh, graph, game.world.originMode);
+    // 現実の10広域エリア・都道府県・市区町村別集計
+    const { areas, prefectures, municipalities } = aggregateAdminStats(mesh, graph, game.world.originMode);
+    const isNationwide = !!getRegion(game.regionId).nationwide;
+    const utilByArea = game.world.utilities?.byArea || null;
 
     // ランキング1: 乗降客数・取扱量トップ拠点
     const topNodes = [...graph.nodes.values()]
@@ -171,6 +174,27 @@ export function createDashboardController({ containerEl, toggleBtnEl, getGame, f
       formatMax: formatYen,
     });
 
+    const renderAreaCards = () => {
+      if (!isNationwide || !areas?.length) return '';
+      return `<section class="dash-box dash-areas-box">
+        <div class="dash-areas-head">
+          <h3>全国10エリア別 開発状況</h3>
+          <span class="muted small">クリックで各エリアへカメラ移動</span>
+        </div>
+        <div class="dash-areas-grid">${areas.map((a) => {
+          const ua = utilByArea?.[a.id];
+          const uPct = ua?.active ? Math.round((ua.ratio ?? 1) * 100) : null;
+          const uShort = uPct !== null && uPct < 100;
+          const activeCls = a.cells > 0 || a.pop > 0 ? ' active' : '';
+          return `<button type="button" class="dash-area-card${activeCls}" data-jump-lon="${a.centerLL[0]}" data-jump-lat="${a.centerLL[1]}" data-jump-kind="japan-area" data-jump-id="${esc(a.id)}">
+            <div class="dac-top"><b>${esc(a.name)}</b>${uPct !== null ? `<span class="dac-util${uShort ? ' warn' : ''}" title="ライフライン充足率（電力・水道・下水・ごみ）">⚡${uPct}%</span>` : '<span class="dac-util idle">未開発</span>'}</div>
+            <div class="dac-pop">${formatPeople(a.pop)}</div>
+            <div class="dac-meta"><span>GDP ${formatYen(a.gdp)}</span><span>${a.railStars ? `🚆${(a.railShare * 100).toFixed(0)}%` : '—'}</span></div>
+          </button>`;
+        }).join('')}</div>
+      </section>`;
+    };
+
     const renderAdminTable = (rows, { showPref = false, limit = 12 } = {}) => {
       if (!rows.length) return '<p class="muted small">用途地域を指定すると都道府県・市区町村別に自動集計されます。</p>';
       return `<div class="admin-table-wrap"><table class="admin-table">
@@ -191,7 +215,7 @@ export function createDashboardController({ containerEl, toggleBtnEl, getGame, f
       <div class="dash-head">
         <div>
           <h2>国土・経済統計ダッシュボード</h2>
-          <p class="muted small">都道府県・市区町村別統計・地域GDP・産業構造・交通機関分担率・ボトルネック診断</p>
+          <p class="muted small">${isNationwide ? '全国10エリア・47都道府県・市区町村別統計' : '都道府県・市区町村別統計'}・地域GDP・産業構造・交通機関分担率・ボトルネック診断</p>
         </div>
         <button class="dash-close" data-close-dash="1" title="閉じる（G / Esc）">✕</button>
       </div>
@@ -205,10 +229,12 @@ export function createDashboardController({ containerEl, toggleBtnEl, getGame, f
         <div class="kpi"><span>道路骨格延長</span><b>${(arterialKm + highwayKm).toFixed(1)} km</b><small>一般 ${arterialKm.toFixed(1)} / 高速・高規格 ${highwayKm.toFixed(1)}</small></div>
       </div>
 
+      ${renderAreaCards()}
+
       <div class="dash-grid">
         <section class="dash-box">
           <h3>都道府県別 統計（${prefectures.length}）</h3>
-          ${renderAdminTable(prefectures, { showPref: false, limit: 10 })}
+          ${renderAdminTable(prefectures, { showPref: false, limit: isNationwide ? 15 : 10 })}
         </section>
         <section class="dash-box">
           <h3>市区町村別 統計（上位15 / 全${municipalities.length}）</h3>

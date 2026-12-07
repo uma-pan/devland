@@ -1189,9 +1189,76 @@ ol.od-list li:hover span { color: #2b2fb3; text-decoration: underline; }
 .daynight-btn { padding: 5px 7px; font-variant-numeric: tabular-nums; font-weight: 600; }
 .title-badge, .happy-badge { flex-shrink: 0; }
 @media (max-width: 1680px) { #top { gap: 12px; } }
+@media (max-width: 1440px) and (min-width: 761px) {
+  #top { gap: 7px; padding: 0 10px; }
+  #top .date { font-size: 13.5px; min-width: 82px; }
+  #top .money { min-width: 92px; }
+  #top .money span { font-size: 13.5px; }
+  #top .pop { font-size: 11.5px; }
+  .rci { gap: 4px; }
+  .rci span { width: 11px; }
+  .header-btn { padding: 4px 7px; font-size: 11.5px; }
+  .daynight-btn { padding: 4px 6px; font-size: 11.5px; }
+  .title-badge, .happy-badge { padding: 3px 7px; font-size: 11.5px; }
+  .speed button { padding: 4px 7px; font-size: 11.5px; }
+}
+/* 全国クイックジャンプバー */
+.region-jump-bar {
+  pointer-events: auto;
+  display: flex;
+  flex-wrap: nowrap;
+  align-items: center;
+  gap: 2px;
+  padding: 3px;
+  max-width: calc(100vw - var(--side) - 24px);
+  overflow-x: auto;
+  scrollbar-width: none;
+  background: rgba(255, 255, 255, 0.94);
+  backdrop-filter: blur(6px);
+  border: 1px solid var(--line);
+  border-radius: 9px;
+  box-shadow: 0 2px 10px rgba(35,32,46,.1);
+}
+.region-jump-bar::-webkit-scrollbar { display: none; }
+.region-jump-bar[hidden] { display: none; }
+.region-jump-bar button {
+  flex: none;
+  border: 0;
+  background: transparent;
+  padding: 4px 7px;
+  border-radius: 6px;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--sub);
+  white-space: nowrap;
+}
+.region-jump-bar button:hover { background: var(--bg); color: var(--ink); }
+.region-jump-bar button.on { background: var(--ink); color: #fff; }
+@media (max-width: 760px) {
+  .region-jump-bar { max-width: calc(100vw - 16px); }
+}
+/* ダッシュボード：全国10エリア別カード */
+.dash-areas-box { margin-bottom: 14px; }
+.dash-areas-head { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; margin-bottom: 8px; }
+.dash-areas-head h3 { margin: 0; }
+.dash-areas-grid { display: grid; grid-template-columns: repeat(5, 1fr); gap: 8px; }
+.dash-area-card {
+  display: flex; flex-direction: column; gap: 3px; text-align: left;
+  border: 1px solid var(--line); background: var(--bg); border-radius: 8px;
+  padding: 7px 9px; transition: border-color .15s, background .15s;
+}
+.dash-area-card.active { background: #ffffff; border-color: #cbd5e1; }
+.dash-area-card:hover { border-color: var(--ink); background: #ffffff; }
+.dac-top { display: flex; align-items: center; justify-content: space-between; gap: 4px; font-size: 12px; }
+.dac-util { font-size: 10.5px; font-weight: 700; color: #15803d; background: #dcfce7; padding: 1px 5px; border-radius: 999px; }
+.dac-util.warn { color: #b91c1c; background: #fee2e2; }
+.dac-util.idle { color: var(--sub); background: transparent; font-weight: 500; padding: 0; }
+.dac-pop { font-size: 14px; font-weight: 700; font-variant-numeric: tabular-nums; color: var(--ink); }
+.dac-meta { display: flex; justify-content: space-between; gap: 4px; font-size: 10.5px; color: var(--sub); font-variant-numeric: tabular-nums; }
+@media (max-width: 960px) { .dash-areas-grid { grid-template-columns: repeat(2, 1fr); } }
 /* 地域の選択・サンドボックス（D9） */
 .newgame-h { font-size: 13px; margin: 14px 0 0; color: var(--sub); }
-.region-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; margin-top: 8px; }
+.region-grid { display: grid; grid-template-columns: repeat(2, 1fr); gap: 10px; margin-top: 8px; }
 .region-card { display: flex; flex-direction: column; gap: 4px; text-align: left; border: 2px solid var(--line); background: var(--bg); border-radius: 10px; padding: 10px 12px; cursor: pointer; }
 .region-card small { color: var(--sub); font-size: 11px; line-height: 1.4; }
 .region-card:hover { border-color: var(--ink); }

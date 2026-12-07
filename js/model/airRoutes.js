@@ -31,12 +31,23 @@ export const AIR_DESTINATIONS = {
     { id: 'SDJ', name: '仙台', lon: 140.917, lat: 38.140, w: 0.2 },
     { id: 'KOJ', name: '鹿児島', lon: 130.719, lat: 31.803, w: 0.15 },
   ],
+  // 日本全国モード：域外は国際線主要ハブ、国内線はマップ上の空港どうし（羽田↔新千歳↔伊丹↔福岡↔那覇 等）で結ぶ
+  japan: [
+    { id: 'ICN', name: 'ソウル（仁川）', lon: 126.440, lat: 37.460, w: 0.65 },
+    { id: 'TPE', name: '台北（桃園）', lon: 121.234, lat: 25.079, w: 0.55 },
+    { id: 'PVG', name: '上海（浦東）', lon: 121.805, lat: 31.144, w: 0.45 },
+    { id: 'HKG', name: '香港', lon: 113.918, lat: 22.308, w: 0.35 },
+    { id: 'SIN', name: 'シンガポール', lon: 103.991, lat: 1.364, w: 0.30 },
+    { id: 'HNL', name: 'ホノルル', lon: -157.922, lat: 21.318, w: 0.25 },
+    { id: 'LAX', name: 'ロサンゼルス', lon: -118.408, lat: 33.942, w: 0.30 },
+  ],
 };
 
 export const SEATS_PER_FLIGHT = 166;      // 中型機（B737・A320 クラス）
 export const MAX_FLIGHTS = 40;            // 1路線の往復便数の上限
 export const INTRA_MIN_KM = 100;          // 地域内の空港どうしはこれより遠い組み合わせだけ
 const INTRA_WEIGHT = 0.3;                 // 地域内路線の重み（相手空港の需要の比で按分）
+const INTRA_WEIGHT_NATIONWIDE = 0.55;     // 全国モードでは国内空港間の幹線航空需要を厚めに見積もる
 const FARE_ELASTICITY = 1.3;
 
 const clamp = (x, a, b) => Math.max(a, Math.min(b, x));
@@ -89,7 +100,7 @@ const nodeKey = (id) => `node:${id}`;
 const isNodeKey = (to) => typeof to === 'string' && to.startsWith('node:');
 
 // 空港 a から見た行き先の候補（地域外＋地域内の別の空港）と、それぞれの重み
-function candidates(a, airports, dests, potential) {
+function candidates(a, airports, dests, potential, intraW = INTRA_WEIGHT) {
   const out = [];
   for (const d of dests) {
     const km = greatCircleKm(a.ll[0], a.ll[1], d.lon, d.lat);
@@ -102,15 +113,15 @@ function candidates(a, airports, dests, potential) {
     if (km < INTRA_MIN_KM) continue;
     const pb = potential.get(b.id) || 0;
     const rel = pa + pb > 0 ? pb / (pa + pb) : 0;
-    out.push({ to: nodeKey(b.id), name: b.name, km, w: INTRA_WEIGHT * rel * distanceFactor(km), nodeId: b.id });
+    out.push({ to: nodeKey(b.id), name: b.name, km, w: intraW * rel * distanceFactor(km), nodeId: b.id });
   }
   return out;
 }
 
 // 空港 a の行き先別の需要（乗降計・人/日。運賃・便数は加味しない「素」の需要）
-export function baseDemandByDest(a, airports, dests, potential) {
+export function baseDemandByDest(a, airports, dests, potential, intraW = INTRA_WEIGHT) {
   const P = potential.get(a.id) || 0;
-  const cands = candidates(a, airports, dests, potential);
+  const cands = candidates(a, airports, dests, potential, intraW);
   // 重みの合計が 1 未満なら、残りは行き先が近すぎて飛行機を使わない（飛ばない）需要
   const sum = cands.reduce((s, c) => s + c.w, 0);
   const norm = Math.max(1, sum);
@@ -123,9 +134,10 @@ export function baseDemandByDest(a, airports, dests, potential) {
 export function computeAirRoutes(graph, potential, regionId) {
   const airports = [...graph.nodes.values()].filter((n) => n.kind === 'airport');
   const dests = destinationsFor(regionId);
+  const intraW = regionId === 'japan' ? INTRA_WEIGHT_NATIONWIDE : INTRA_WEIGHT;
   const destById = new Map(dests.map((d) => [d.id, d]));
   const byAirport = new Map();
-  for (const a of airports) byAirport.set(a.id, baseDemandByDest(a, airports, dests, potential));
+  for (const a of airports) byAirport.set(a.id, baseDemandByDest(a, airports, dests, potential, intraW));
   const ride = new Map();
   let revenue = 0, cost = 0, pax = 0, flights = 0;
   const intraDone = new Set();

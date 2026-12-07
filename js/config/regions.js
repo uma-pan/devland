@@ -1,17 +1,17 @@
 // プレイ可能地域の定義（日本全国同時開発＋地方圏プリセット）
 
-// 日本全国モードでの10広域エリア（電力エリア・地域経済圏の単位）
+// 日本全国モードでの10広域エリア（電力エリア・地域経済圏の単位＋クイックジャンプ座標）
 export const JAPAN_AREAS = {
-  hokkaido: { id: 'hokkaido', name: '北海道' },
-  tohoku:   { id: 'tohoku',   name: '東北' },
-  kanto:    { id: 'kanto',    name: '関東' },
-  hokuriku: { id: 'hokuriku', name: '北陸' },
-  chubu:    { id: 'chubu',    name: '中部' },
-  kansai:   { id: 'kansai',   name: '関西' },
-  chugoku:  { id: 'chugoku',  name: '中国' },
-  shikoku:  { id: 'shikoku',  name: '四国' },
-  kyushu:   { id: 'kyushu',   name: '九州' },
-  okinawa:  { id: 'okinawa',  name: '沖縄' },
+  hokkaido: { id: 'hokkaido', name: '北海道', center: [141.35, 43.06], zoom: 8.6 },
+  tohoku:   { id: 'tohoku',   name: '東北',   center: [140.87, 38.27], zoom: 8.6 },
+  kanto:    { id: 'kanto',    name: '関東',   center: [139.75, 35.66], zoom: 9.4 },
+  hokuriku: { id: 'hokuriku', name: '北陸',   center: [136.65, 36.60], zoom: 8.8 },
+  chubu:    { id: 'chubu',    name: '中部',   center: [136.91, 35.17], zoom: 9.0 },
+  kansai:   { id: 'kansai',   name: '関西',   center: [135.48, 34.69], zoom: 9.3 },
+  chugoku:  { id: 'chugoku',  name: '中国',   center: [132.46, 34.40], zoom: 8.8 },
+  shikoku:  { id: 'shikoku',  name: '四国',   center: [133.80, 33.90], zoom: 8.5 },
+  kyushu:   { id: 'kyushu',   name: '九州',   center: [130.42, 33.59], zoom: 8.8 },
+  okinawa:  { id: 'okinawa',  name: '沖縄',   center: [127.68, 26.21], zoom: 9.8 },
 };
 export const JAPAN_AREA_IDS = Object.keys(JAPAN_AREAS);
 
