@@ -44,29 +44,45 @@ export function statusOf(distress, prev = 0) {
 
 // 月 1 回：段階と衰退を進める。戻り値は状態（0..3）
 export function stepBuildingLevel(cell, group, taxRate) {
-  if (group === 'A' || !(cell.dev > 0.04)) {
+  const dev = cell.dev || 0;
+  if (group === 'A' || !(dev > 0.04)) {
     cell.blv = 1; cell.blvT = 0; cell.distress = 0; cell.bst = 0;
     return 0;
   }
-  const p = distressPressure(cell, group, taxRate);
-  cell.distressCause = p.tax >= p.svc ? 'tax' : 'svc';
+  const taxTerm = taxRate > 12 ? (taxRate - 12) / 6 : 0;
+  let svcTerm = 0;
+  if ((group === 'R' || group === 'C' || group === 'O') && dev > 0.6 && Number.isFinite(cell.svcCov)) {
+    svcTerm = cell.svcCov < 0.35 ? ((0.35 - cell.svcCov) / 0.35) * 0.6 : 0;
+  }
+  const totalP = taxTerm + svcTerm;
+  cell.distressCause = taxTerm >= svcTerm ? 'tax' : 'svc';
   let d = cell.distress || 0;
-  d = p.total > 0.2 ? d + 0.05 * Math.min(2, p.total) : d - 0.06;
-  cell.distress = clamp(d, 0, 1.2);
-  cell.bst = statusOf(cell.distress, cell.bst || 0);
+  d = totalP > 0.2 ? d + 0.05 * (totalP < 2 ? totalP : 2) : d - 0.06;
+  cell.distress = d < 0 ? 0 : d > 1.2 ? 1.2 : d;
+  const prevBst = cell.bst || 0;
+  const bst = cell.distress >= 1 || (prevBst === 3 && cell.distress >= 0.7) ? 3
+    : cell.distress >= 0.6 ? 2
+    : cell.distress >= 0.25 ? 1 : 0;
+  cell.bst = bst;
 
   const cur = cell.blv || 1;
-  let tgt = targetLevel(cell);
-  if (cell.bst >= 2) tgt = Math.min(tgt, cur);
+  const lv = cell.landValue > 0 ? cell.landValue : 15000;
+  const lvNorm = clamp((Math.log10(lv) - 4.2) / 1.6, 0, 1);
+  const edu = Number.isFinite(cell.svc?.education) ? cell.svc.education : 0;
+  const effCov = Number.isFinite(cell.svcCov) && cell.svcCov > 0.25 ? cell.svcCov : 0.25;
+  const score = 0.35 * lvNorm + 0.35 * effCov + 0.15 * edu + 0.15 * dev;
+  let tgt = 1 + Math.floor(score * MAX_LEVEL);
+  if (tgt < 1) tgt = 1; else if (tgt > MAX_LEVEL) tgt = MAX_LEVEL;
+  if (bst >= 2 && tgt > cur) tgt = cur;
   let t = cell.blvT || 0;
-  if (tgt > cur) t = Math.max(0, t) + 1;
-  else if (tgt < cur) t = Math.min(0, t) - 1;
+  if (tgt > cur) t = (t > 0 ? t : 0) + 1;
+  else if (tgt < cur) t = (t < 0 ? t : 0) - 1;
   else t = 0;
   if (t >= LEVEL_UP_MONTHS) { cell.blv = cur + 1; t = 0; }
   else if (t <= -LEVEL_DOWN_MONTHS) { cell.blv = cur - 1; t = 0; }
   else cell.blv = cur;
   cell.blvT = t;
-  return cell.bst;
+  return bst;
 }
 
 export const occupancyOf = (cell) => OCCUPANCY[cell.bst || 0] ?? 1;

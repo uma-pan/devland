@@ -18,7 +18,7 @@ function buildNodeSpatialIndex(nodes) {
     const k = nKey(Math.floor(n.xy[0] * INV_NODE_CELL_KM), Math.floor(n.xy[1] * INV_NODE_CELL_KM));
     let arr = buckets.get(k);
     if (!arr) { arr = []; buckets.set(k, arr); }
-    arr.push(n);
+    arr.push({ node: n, ai: i });
   }
   return {
     near(xy, radiusKm) {
@@ -33,10 +33,11 @@ function buildNodeSpatialIndex(nodes) {
           const arr = buckets.get(nKey(bx + dx, by + dy));
           if (!arr) continue;
           for (let i = 0; i < arr.length; i++) {
-            const n = arr[i];
+            const item = arr[i];
+            const n = item.node;
             const ddx = n.xy[0] - x, ddy = n.xy[1] - y;
             const d2 = ddx * ddx + ddy * ddy;
-            if (d2 <= r2) out.push({ node: n, distKm: Math.sqrt(d2) });
+            if (d2 <= r2) out.push({ node: n, ai: item.ai, distKm: Math.sqrt(d2) });
           }
         }
       }
@@ -70,102 +71,142 @@ const LAMBDA_JOB = 0.045;
 const LAMBDA_MARKET = 0.040;
 const LAMBDA_FREIGHT = 0.028;
 
-// グラフトポロジー（graph._version）が変わらない間、各セルの近傍拠点ノードとフィーダー減衰係数をキャッシュ
+// グラフトポロジー（graph._version）が変わらない間、各セルの近傍拠点ノードとフィーダー減衰係数を直接セルへキャッシュ
 const feederCacheByGraph = new WeakMap();
+let nextFeederTag = 1;
 
 export function computeAccessibility(world, network) {
   const { mesh, graph } = world;
   const accessNodes = network.accessNodes;
+  const M = accessNodes.length;
   const gVer = graph._version ?? -1;
+  const firstId = M > 0 ? accessNodes[0].id : null;
+  const lastId = M > 0 ? accessNodes[M - 1].id : null;
 
   let gCache = feederCacheByGraph.get(graph);
-  if (!gCache || gCache.version !== gVer || gCache.nodeCount !== accessNodes.length) {
+  if (!gCache || gCache.version !== gVer || gCache.nodeCount !== M || gCache.firstId !== firstId || gCache.lastId !== lastId) {
     gCache = {
+      tag: nextFeederTag++,
       version: gVer,
-      nodeCount: accessNodes.length,
+      nodeCount: M,
+      firstId,
+      lastId,
       nodeIndex: buildNodeSpatialIndex(accessNodes),
-      byCell: new Map(), // cell -> { primaryId, nearestRail, nearestRoad, nearestAny, links: [{ id, jCoef, mCoef, fCoef }] }
     };
     feederCacheByGraph.set(graph, gCache);
   }
-  const { nodeIndex, byCell } = gCache;
+  const { nodeIndex, tag } = gCache;
 
-  // 1. 1km TAZ 集約（下流の集積度・OD推計にも流用）
-  const tazMap = mesh.aggregateToMacro(TAZ_STRIDE);
+  // 1. 1km TAZ 集約（シミュレーション専用軽量パス：toLL・文字列生成ゼロ）
+  const tazMap = mesh.aggregateToMacro(TAZ_STRIDE, null, { simOnly: true });
 
-  // 2. 250m セル → 最寄り拠点ノードへの勢圏集計（O(N)）
+  // 2. 250m セル → 最寄り拠点ノードへの勢圏集計（O(N)、Map 検索ゼロ）
+  const nodeStatsArr = new Array(M);
   /** @type {Map<string, { pop: number, jobs: number, commercial: number, office: number, industry: number, cellCount: number }>} */
   const nodeStats = new Map();
-  for (let i = 0; i < accessNodes.length; i++) {
-    nodeStats.set(accessNodes[i].id, { pop: 0, jobs: 0, commercial: 0, office: 0, industry: 0, agriculture: 0, parking: 0, cellCount: 0 });
+  for (let i = 0; i < M; i++) {
+    const st = { pop: 0, jobs: 0, commercial: 0, office: 0, industry: 0, agriculture: 0, parking: 0, cellCount: 0 };
+    nodeStatsArr[i] = st;
+    nodeStats.set(accessNodes[i].id, st);
   }
 
   for (const cell of mesh.cells.values()) {
-    let entry = byCell.get(cell);
-    if (entry === undefined) {
+    let entry;
+    if (cell._fTag === tag) {
+      entry = cell._feeder;
+    } else {
       const near = nodeIndex.near(cell.xy, MAX_FEEDER_KM);
       if (!near.length) {
         entry = null;
       } else {
-        let primaryId = null;
+        let primaryAi = -1;
         let primaryDist = Infinity;
         let nearestRail = null;
+        let nearestRailAi = -1;
+        let nearestRailObj = null;
         let nearestRailD = Infinity;
         let nearestRoad = null;
+        let nearestRoadAi = -1;
+        let nearestRoadObj = null;
         let nearestRoadD = Infinity;
         let nearestAny = null;
+        let nearestAnyAi = -1;
+        let nearestAnyObj = null;
         let nearestAnyD = Infinity;
-        const links = new Array(near.length);
+        const len = near.length;
+        const linkAi = new Int32Array(len);
+        const linkJ = new Float32Array(len);
+        const linkM = new Float32Array(len);
+        const linkF = new Float32Array(len);
 
-        for (let i = 0; i < near.length; i++) {
-          const { node, distKm } = near[i];
+        for (let i = 0; i < len; i++) {
+          const { node, ai, distKm } = near[i];
           const catchKm = Math.max(0.8, INFRA_NODES[node.kind]?.catchmentKm || 0.8);
           if (distKm <= catchKm && distKm < primaryDist) {
             primaryDist = distKm;
-            primaryId = node.id;
+            primaryAi = ai;
           }
           const fTime = feederTimeMin(distKm, node.kind);
           const extraPenalty = distKm > catchKm ? Math.exp(-(distKm - catchKm) * 0.7) : 1;
-          links[i] = {
-            id: node.id,
-            jCoef: Math.exp(-LAMBDA_JOB * fTime) * extraPenalty,
-            mCoef: Math.exp(-LAMBDA_MARKET * fTime) * extraPenalty,
-            fCoef: Math.exp(-LAMBDA_FREIGHT * fTime) * extraPenalty,
-          };
-          if (distKm < nearestAnyD) { nearestAnyD = distKm; nearestAny = node.id; }
+          linkAi[i] = ai;
+          linkJ[i] = Math.exp(-LAMBDA_JOB * fTime) * extraPenalty;
+          linkM[i] = Math.exp(-LAMBDA_MARKET * fTime) * extraPenalty;
+          linkF[i] = Math.exp(-LAMBDA_FREIGHT * fTime) * extraPenalty;
+          if (distKm < nearestAnyD) { nearestAnyD = distKm; nearestAny = node.id; nearestAnyAi = ai; nearestAnyObj = node; }
           if ((node.kind === 'station' || node.kind === 'shinkansen_station') && distKm < nearestRailD) {
             nearestRailD = distKm;
             nearestRail = node.id;
+            nearestRailAi = ai;
+            nearestRailObj = node;
           }
           if ((node.kind === 'junction' || node.kind === 'ic') && distKm < nearestRoadD) {
             nearestRoadD = distKm;
             nearestRoad = node.id;
+            nearestRoadAi = ai;
+            nearestRoadObj = node;
           }
         }
-        entry = { primaryId, nearestRail, nearestRoad, nearestAny, links };
+        const congAi = nearestRailAi >= 0 ? nearestRailAi : (nearestRoadAi >= 0 ? nearestRoadAi : nearestAnyAi);
+        const parkNode = nearestRoadObj || nearestAnyObj;
+        entry = {
+          primaryAi,
+          congAi,
+          parkNode,
+          nearestRail,
+          nearestRailObj,
+          nearestRoad,
+          nearestAny,
+          len,
+          linkAi,
+          linkJ,
+          linkM,
+          linkF,
+        };
       }
-      byCell.set(cell, entry);
+      cell._fTag = tag;
+      cell._feeder = entry;
     }
 
-    if (entry && entry.primaryId) {
-      const st = nodeStats.get(entry.primaryId);
-      if (st) {
-        st.pop += cell.pop || 0;
-        st.jobs += totalJobs(cell);
-        st.commercial += cell.jobs.commercial || 0;
-        st.office += cell.jobs.office || 0;
-        st.industry += cell.jobs.industry || 0;
-        st.agriculture += cell.jobs.agriculture || 0;
-        st.parking += cellParkingSpaces(cell);
-        st.cellCount++;
-      }
+    if (entry && entry.primaryAi >= 0) {
+      const st = nodeStatsArr[entry.primaryAi];
+      const j = cell.jobs;
+      const jc = j.commercial || 0;
+      const jo = j.office || 0;
+      const ji = j.industry || 0;
+      const ja = j.agriculture || 0;
+      st.pop += cell.pop || 0;
+      st.jobs += jc + jo + ji + ja;
+      st.commercial += jc;
+      st.office += jo;
+      st.industry += ji;
+      st.agriculture += ja;
+      st.parking += cellParkingSpaces(cell);
+      st.cellCount++;
     }
   }
 
   // 3. 上位層：拠点 Node 単位で Hansen 型重力ポテンシャルを算出（SparseTree 訪問ノードのみ走査・O(M*k)）
-  const M = accessNodes.length;
   const { N, nodeToIdx, byMode } = network.indexed;
-  const nodeIds = new Array(M);
   const nodeIdxs = new Int32Array(M);
   const jobsByNode = new Float64Array(N);
   const popByNode = new Float64Array(N);
@@ -173,16 +214,18 @@ export function computeAccessibility(world, network) {
   for (let j = 0; j < M; j++) {
     const v = accessNodes[j];
     const vIdx = nodeToIdx.get(v.id) ?? -1;
-    nodeIds[j] = v.id;
     nodeIdxs[j] = vIdx;
     if (vIdx < 0) continue;
-    const st = nodeStats.get(v.id);
+    const st = nodeStatsArr[j];
     const ext = externalHubWeights(v);
-    jobsByNode[vIdx] = (st ? st.jobs : 0) + ext.jobs;
-    popByNode[vIdx] = (st ? st.pop : 0) + ext.pop;
+    jobsByNode[vIdx] = st.jobs + ext.jobs;
+    popByNode[vIdx] = st.pop + ext.pop;
     freightByNode[vIdx] = ext.freight;
   }
 
+  const jobPotArr = new Float64Array(M);
+  const marketPotArr = new Float64Array(M);
+  const freightPotArr = new Float64Array(M);
   /** @type {Map<string, { jobRaw: number, marketRaw: number, freightRaw: number }>} */
   const nodePotentials = new Map();
   const matMulti = byMode.multimodal;
@@ -194,7 +237,6 @@ export function computeAccessibility(world, network) {
   let fStamp = 0;
 
   for (let i = 0; i < M; i++) {
-    const uId = nodeIds[i];
     const uIdx = nodeIdxs[i];
     const treeMulti = matMulti.get(uIdx);
     const treeRoad = matRoad.get(uIdx);
@@ -242,57 +284,62 @@ export function computeAccessibility(world, network) {
       freightRaw += freightByNode[vIdx] * Math.exp(-LAMBDA_FREIGHT * fBestTime[vIdx]);
     }
 
-    nodePotentials.set(uId, { jobRaw, marketRaw, freightRaw });
+    jobPotArr[i] = jobRaw;
+    marketPotArr[i] = marketRaw;
+    freightPotArr[i] = freightRaw;
+    nodePotentials.set(accessNodes[i].id, { jobRaw, marketRaw, freightRaw });
   }
 
-  // 4. 下位層：Node ポテンシャルを事前計算済みフィーダー係数で 250m セルへ還元（O(N)）
+  // 4. 下位層：Node ポテンシャルを事前計算済みフィーダー係数で 250m セルへ還元（O(N)、型付き配列直参照）
   const INV_SCALE_JOB = -1 / 25000;
   const INV_SCALE_MARKET = -1 / 30000;
   const INV_SCALE_FREIGHT = -1 / 15000;
 
   for (const cell of mesh.cells.values()) {
-    const entry = byCell.get(cell);
+    const entry = cell._feeder;
+    const acc = cell.access;
     if (!entry) {
-      cell.access.job = 0;
-      cell.access.market = 0;
-      cell.access.freight = 0;
-      cell.access.nearestRailNode = null;
-      cell.access.nearestRoadNode = null;
-      cell.access.nearestNodeId = null;
+      acc.job = 0;
+      acc.market = 0;
+      acc.freight = 0;
+      acc.nearestRailNode = null;
+      acc.nearestRoadNode = null;
+      acc.nearestNodeId = null;
       continue;
     }
 
     let bestJobRaw = 0;
     let bestMarketRaw = 0;
     let bestFreightRaw = 0;
-    const links = entry.links;
+    const len = entry.len;
+    const linkAi = entry.linkAi;
+    const linkJ = entry.linkJ;
+    const linkM = entry.linkM;
+    const linkF = entry.linkF;
 
-    for (let i = 0; i < links.length; i++) {
-      const lk = links[i];
-      const pot = nodePotentials.get(lk.id);
-      if (!pot) continue;
-
-      const jVal = pot.jobRaw * lk.jCoef;
-      const mVal = pot.marketRaw * lk.mCoef;
-      const fVal = pot.freightRaw * lk.fCoef;
-
+    for (let i = 0; i < len; i++) {
+      const ai = linkAi[i];
+      const jVal = jobPotArr[ai] * linkJ[i];
+      const mVal = marketPotArr[ai] * linkM[i];
+      const fVal = freightPotArr[ai] * linkF[i];
       if (jVal > bestJobRaw) bestJobRaw = jVal;
       if (mVal > bestMarketRaw) bestMarketRaw = mVal;
       if (fVal > bestFreightRaw) bestFreightRaw = fVal;
     }
 
-    cell.access.job = 1 - Math.exp(bestJobRaw * INV_SCALE_JOB);
-    cell.access.market = 1 - Math.exp(bestMarketRaw * INV_SCALE_MARKET);
-    cell.access.freight = 1 - Math.exp(bestFreightRaw * INV_SCALE_FREIGHT);
-    cell.access.nearestRailNode = entry.nearestRail;
-    cell.access.nearestRoadNode = entry.nearestRoad;
-    cell.access.nearestNodeId = entry.nearestAny;
+    acc.job = 1 - Math.exp(bestJobRaw * INV_SCALE_JOB);
+    acc.market = 1 - Math.exp(bestMarketRaw * INV_SCALE_MARKET);
+    acc.freight = 1 - Math.exp(bestFreightRaw * INV_SCALE_FREIGHT);
+    acc.nearestRailNode = entry.nearestRail;
+    acc.nearestRoadNode = entry.nearestRoad;
+    acc.nearestNodeId = entry.nearestAny;
   }
 
   return {
     tazMap,
     nodeStats,
     nodePotentials,
+    feederTag: tag,
     graphNodeCount: graph.nodes.size,
   };
 }

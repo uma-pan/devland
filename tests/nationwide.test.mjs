@@ -5,7 +5,7 @@ import { getRegion } from '../js/config/regions.js';
 import { createGameState, serializeGame, deserializeGame } from '../js/model/world.js';
 import { MeshGrid, llToGrid } from '../js/model/grid.js';
 import { computeUtilities } from '../js/model/utilities.js';
-import { stepSimulation } from '../js/sim/step.js';
+import { stepSimulation, createSimRunner, recomputeDerivedState } from '../js/sim/step.js';
 import { compressPayload, decompressPayload } from '../js/model/storage.js';
 import { meshLodForZoom } from '../js/view/mapLayers.js';
 
@@ -188,3 +188,76 @@ test('100-million-population nationwide simulation (10 metros, 50k+ cells, 500+ 
   assert.equal(restored.world.mesh.size, g.world.mesh.size);
   assert.equal(restored.regionId, 'japan');
 });
+
+test('createSimRunner produces exact parity with stepSimulation and cleanly resets on mid-month edits', () => {
+  const buildTwin = () => {
+    const g = createGameState(getRegion('japan'), { difficulty: 'normal' });
+    const tokyo = [139.77, 35.68];
+    const osaka = [135.50, 34.69];
+    const [tgx, tgy] = llToGrid(...tokyo);
+    const [ogx, ogy] = llToGrid(...osaka);
+    for (let dx = -2; dx <= 2; dx++) {
+      for (let dy = -2; dy <= 2; dy++) {
+        g.world.mesh.setZone(tgx + dx, tgy + dy, dx === 0 && dy === 0 ? 'O_HIGH' : 'R_HIGH');
+        g.world.mesh.setZone(ogx + dx, ogy + dy, dx === 0 && dy === 0 ? 'C_HIGH' : 'R_HIGH');
+      }
+    }
+    const tSt = g.world.graph.addNode({ kind: 'shinkansen_station', ll: tokyo, name: '東京駅' });
+    const oSt = g.world.graph.addNode({ kind: 'shinkansen_station', ll: osaka, name: '新大阪駅' });
+    g.world.graph.addEdgePath([tSt.ll, oSt.ll], 'shinkansen');
+    recomputeDerivedState(g);
+    return g;
+  };
+
+  const gSync = buildTwin();
+  const gSliced = buildTwin();
+  const runner = createSimRunner(gSliced);
+
+  // 3ヶ月分を「一括 stepSimulation」vs「1ステージずつ createSimRunner」で完全一致検証
+  for (let m = 0; m < 3; m++) {
+    stepSimulation(gSync);
+    let stages = 0;
+    while (true) {
+      const out = runner.stepStage();
+      stages++;
+      if (out.done) break;
+    }
+    assert.equal(stages, 6);
+    assert.equal(gSliced.monthIndex, gSync.monthIndex);
+    assert.equal(gSliced.stats.pop, gSync.stats.pop);
+    assert.equal(gSliced.stats.gdp, gSync.stats.gdp);
+    assert.equal(gSliced.stats.tax, gSync.stats.tax);
+    assert.equal(gSliced.stats.netIncome, gSync.stats.netIncome);
+    assert.equal(Math.round(gSliced.money), Math.round(gSync.money));
+  }
+
+  // 月途中で編集（recomputeDerivedState）が入った場合、月・所持金が壊れずステージ0から安全に再開すること
+  const monthBefore = gSliced.monthIndex;
+  const moneyBefore = gSliced.money;
+  const s1 = runner.stepStage();
+  assert.equal(s1.done, false);
+  assert.equal(runner.inProgress(), true);
+  assert.equal(gSliced.monthIndex, monthBefore);
+
+  // ユーザー編集を模擬
+  const [tgx, tgy] = llToGrid(139.77, 35.68);
+  gSliced.world.mesh.setZone(tgx + 4, tgy, 'I_LIGHT');
+  recomputeDerivedState(gSliced);
+  assert.equal(gSliced.monthIndex, monthBefore);
+  assert.equal(gSliced.money, moneyBefore);
+
+  // 次の stepStage は変更を検知してステージ0からやり直す（1回で完了せず stage===1 に戻る）
+  const afterEdit = runner.stepStage();
+  assert.equal(afterEdit.done, false);
+  assert.equal(afterEdit.stage, 1);
+
+  // stepBudget で残りを完走すると monthIndex がちょうど +1 進む
+  let guard = 0;
+  while (guard++ < 10) {
+    const out = runner.stepBudget(50);
+    if (out.done) break;
+  }
+  assert.equal(gSliced.monthIndex, monthBefore + 1);
+  assert.equal(runner.inProgress(), false);
+});
+

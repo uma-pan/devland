@@ -57,11 +57,21 @@ export function computeUtilities(world, { importPower = false, regional = false 
       out[u.type].facilities++;
       b.utilSupply = s;
     }
+    let pDem = 0, wDem = 0, gDem = 0;
     for (const cell of world.mesh.cells.values()) {
       if (!cell.zone) continue;
-      const d = cellUtilityDemand(cell);
-      for (const id of UTILITY_IDS) out[id].demand += d[id];
+      const pop = cell.pop || 0;
+      const j = cell.jobs;
+      const com = j.commercial || 0, off = j.office || 0, ind = j.industry || 0;
+      const water = pop * 0.3 + (com + off) * 0.08 + ind * 0.5;
+      pDem += (pop * 0.8 + com * 1.5 + off * 1.5 + ind * 4) * 0.001;
+      wDem += water;
+      gDem += pop * 0.0009 + com * 0.0006 + off * 0.0003 + ind * 0.001;
     }
+    out.power.demand += pDem;
+    out.water.demand += wDem;
+    out.sewage.demand += wDem * 0.9;
+    out.garbage.demand += gDem;
     if (importPower) {
       const p = out.power;
       p.imported = Math.max(0, p.demand - p.supply);
@@ -103,8 +113,14 @@ export function computeUtilities(world, { importPower = false, regional = false 
     const aid = areaOfObj(cell);
     const a = byArea[aid];
     a.active = true;
-    const d = cellUtilityDemand(cell);
-    for (const id of UTILITY_IDS) a[id].demand += d[id];
+    const pop = cell.pop || 0;
+    const j = cell.jobs;
+    const com = j.commercial || 0, off = j.office || 0, ind = j.industry || 0;
+    const water = pop * 0.3 + (com + off) * 0.08 + ind * 0.5;
+    a.power.demand += (pop * 0.8 + com * 1.5 + off * 1.5 + ind * 4) * 0.001;
+    a.water.demand += water;
+    a.sewage.demand += water * 0.9;
+    a.garbage.demand += pop * 0.0009 + com * 0.0006 + off * 0.0003 + ind * 0.001;
   }
 
   // 広域電力連系：余剰エリアから不足エリアへ最大 35% を自動融通

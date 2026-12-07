@@ -14,7 +14,7 @@ import {
   deserializeGame,
 } from './model/world.js';
 import { parseCellKey } from './model/grid.js';
-import { stepSimulation, recomputeDerivedState } from './sim/step.js';
+import { stepSimulation, recomputeDerivedState, createSimRunner } from './sim/step.js';
 import { settleFleet } from './model/fleet.js';
 import { UTILITY_TYPES } from './model/utilities.js';
 import { STOCKS } from './config/rollingStock.js';
@@ -2041,9 +2041,10 @@ function handleSimEvents(events) {
   }
 }
 
-function stepMonthNow() {
-  const y0 = yearOf();
-  const res = stepSimulation(game);
+const SLICED_CELL_THRESHOLD = 4000;
+const simRunner = createSimRunner();
+
+function finishMonth(y0, res) {
   handleSimEvents(res?.events);
   logFleetEvents(res?.fleetEvents);
   logUtilityShortage();
@@ -2052,26 +2053,47 @@ function stepMonthNow() {
   return res;
 }
 
+function stepMonthNow() {
+  const y0 = yearOf();
+  return finishMonth(y0, stepSimulation(game));
+}
+
 function animate(now) {
   rafId = 0;
   const dt = Math.min(200, Math.max(0, now - lastT));
   lastT = now;
 
   if (speed && game?.ready && !tools.isPainting()) {
-    // 1フレームにシミュレーションが溜まりすぎて画面が固まるのを防ぐ（最大 2 ステップ / 22ms）
+    // 1フレームにシミュレーションが溜まりすぎて画面が固まるのを防ぐ（大規模都市は協調的フレーム分割）
     acc = Math.min(acc + dt * speed, MONTH_MS * 2.5);
     let ticked = false;
     let totalStreetsAdded = 0;
-    let stepsRun = 0;
-    const simStart = performance.now();
-    while (acc >= MONTH_MS && stepsRun < 2) {
-      acc -= MONTH_MS;
-      const res = stepMonthNow();
-      totalStreetsAdded += res?.streetsAdded || 0;
-      ticked = true;
-      stepsRun++;
-      if (performance.now() - simStart > 22) break;
+
+    if (game.world.mesh.size >= SLICED_CELL_THRESHOLD || simRunner.inProgress()) {
+      simRunner.setGame(game);
+      if (acc >= MONTH_MS || simRunner.inProgress()) {
+        const y0 = yearOf();
+        const out = simRunner.stepBudget(14, game);
+        if (out.done) {
+          acc = Math.max(0, acc - MONTH_MS);
+          const res = finishMonth(y0, out.result);
+          totalStreetsAdded += res?.streetsAdded || 0;
+          ticked = true;
+        }
+      }
+    } else {
+      let stepsRun = 0;
+      const simStart = performance.now();
+      while (acc >= MONTH_MS && stepsRun < 2) {
+        acc -= MONTH_MS;
+        const res = stepMonthNow();
+        totalStreetsAdded += res?.streetsAdded || 0;
+        ticked = true;
+        stepsRun++;
+        if (performance.now() - simStart > 22) break;
+      }
     }
+
     if (ticked) {
       refreshTop();
       if (now - lastAutoPanelSync >= 400) {
@@ -2099,7 +2121,7 @@ function animate(now) {
     flushPendingVisualSync();
   }
 
-  if (speed > 0 || pendingSync.full || pendingSync.buildings || pendingSync.streets) {
+  if (speed > 0 || simRunner.inProgress() || pendingSync.full || pendingSync.buildings || pendingSync.streets) {
     rafId = requestAnimationFrame(animate);
   }
 }
@@ -2108,6 +2130,7 @@ function animate(now) {
 // 盤面を差し替える前に、表示・ツール・パネルの状態を片付ける
 function resetViewState() {
   setSpeed(0);
+  simRunner.reset(null);
   pendingSync.full = false;
   pendingSync.buildings = false;
   pendingSync.streets = false;

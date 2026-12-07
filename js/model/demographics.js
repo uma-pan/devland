@@ -49,20 +49,33 @@ export function ageCells(mesh) {
 
 export function computeDemographics(world) {
   const hasUniversity = !!world.buildings?.all?.().some((b) => b.kind === 'university');
+  const uniBonus = hasUniversity ? 0.08 : 0;
   let pop = 0, child = 0, working = 0, elderly = 0, college = 0, ageSum = 0;
   for (const c of world.mesh.cells.values()) {
     const p = c.pop || 0;
     if (p <= 0) continue;
-    const mix = cellAgeMix(c);
-    const cs = cellCollegeShare(c, hasUniversity);
-    c.ageMix = mix;
+    const y = c.resAge || 0;
+    const z = c.zone;
+    const zoneAdj = z === 'R_HIGH' ? -0.03 : z === 'R_LOW' ? 0.03 : z === 'A' ? 0.08 : 0;
+    let el = 0.18 + 0.006 * y + zoneAdj;
+    if (el < 0.1) el = 0.1; else if (el > 0.5) el = 0.5;
+    const eduRaw = c.svc ? (c.svc.education || 0) : 0;
+    const edu = eduRaw > BASE_EDU ? eduRaw : BASE_EDU;
+    let ch = 0.16 - 0.0025 * y + 0.03 * (edu - 0.5) - (z === 'R_HIGH' ? 0.02 : 0);
+    if (ch < 0.06) ch = 0.06; else if (ch > 0.2) ch = 0.2;
+    const wk = 1 - ch - el;
+    let cs = 0.12 + 0.36 * edu + uniBonus;
+    if (cs < 0.08) cs = 0.08; else if (cs > 0.65) cs = 0.65;
+    const mix = c.ageMix;
+    if (mix) { mix.child = ch; mix.working = wk; mix.elderly = el; }
+    else c.ageMix = { child: ch, working: wk, elderly: el };
     c.college = cs;
     pop += p;
-    child += p * mix.child;
-    working += p * mix.working;
-    elderly += p * mix.elderly;
-    college += p * mix.working * cs;
-    ageSum += p * (c.resAge || 0);
+    child += p * ch;
+    working += p * wk;
+    elderly += p * el;
+    college += p * wk * cs;
+    ageSum += p * y;
   }
   const sh = (x) => (pop > 0 ? x / pop : 0);
   const collegeShare = working > 0 ? college / working : 0.25;

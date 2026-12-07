@@ -349,11 +349,45 @@ export class MeshGrid {
   }
 
   // 4×4 セル（1km）等の集計ゾーン(TAZ)・広域マクロ（4km/8km）単位へ線形集約する（整数キーで文字列生成ゼロ）
-  aggregateToMacro(stride = TAZ_STRIDE, bbox = null) {
-    const macro = new Map();
+  aggregateToMacro(stride = TAZ_STRIDE, bbox = null, { simOnly = false } = {}) {
     const byInt = new Map();
     const isPow2 = (stride & (stride - 1)) === 0;
     const shift = isPow2 ? Math.round(Math.log2(stride)) : 0;
+
+    if (simOnly) {
+      const visitSim = (cell) => {
+        if (!cell.zone && cell.dev <= 0) return;
+        const tx = isPow2 ? (cell.gx >> shift) : Math.floor(cell.gx / stride);
+        const ty = isPow2 ? (cell.gy >> shift) : Math.floor(cell.gy / stride);
+        const ik = intKey(tx, ty);
+        let m = byInt.get(ik);
+        if (!m) {
+          m = {
+            ik,
+            tx,
+            ty,
+            pop: 0,
+            commercial: 0,
+            office: 0,
+            industry: 0,
+            heavyCount: 0,
+          };
+          byInt.set(ik, m);
+        }
+        m.pop += cell.pop;
+        const j = cell.jobs;
+        m.commercial += j.commercial;
+        m.office += j.office;
+        m.industry += j.industry;
+        if (cell.zone === 'I_HEAVY') m.heavyCount++;
+      };
+      this._forEachInBounds(bbox, visitSim);
+      byInt._byInt = byInt;
+      byInt._simOnly = true;
+      return byInt;
+    }
+
+    const macro = new Map();
     const visit = (cell) => {
       if (!cell.zone && cell.dev <= 0) return;
       const tx = isPow2 ? (cell.gx >> shift) : Math.floor(cell.gx / stride);

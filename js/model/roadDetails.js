@@ -107,6 +107,18 @@ export function junctionOptEffects(node) {
 // 沿道（道路から 1 セル以内）の地価・公害の増減を各セルへ書き込む
 export function applyRoadsideAmenity(world) {
   const { mesh, graph } = world;
+  let hasAny = false;
+  for (const e of graph.edges.values()) {
+    if (e.extras?.length) { hasAny = true; break; }
+  }
+  if (!hasAny) {
+    if (world._hadRoadExtras) {
+      for (const c of mesh.cells.values()) { c.roadLv = 0; c.roadPoll = 0; }
+      world._hadRoadExtras = false;
+    }
+    return;
+  }
+  world._hadRoadExtras = true;
   for (const c of mesh.cells.values()) { c.roadLv = 0; c.roadPoll = 0; }
   for (const e of graph.edges.values()) {
     if (!e.extras?.length) continue;

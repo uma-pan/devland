@@ -63,34 +63,38 @@ export function computeServiceCoverage(world, network = null) {
   if (totalFac === 0) {
     let popAll = 0;
     for (const cell of mesh.cells.values()) {
-      cell.svc = cell.zone ? { health: 0, education: 0, fire: 0, police: 0 } : null;
+      if (cell.zone) {
+        const s = cell.svc;
+        if (s) { s.health = 0; s.education = 0; s.fire = 0; s.police = 0; }
+        else cell.svc = { health: 0, education: 0, fire: 0, police: 0 };
+        popAll += cell.pop || 0;
+      } else {
+        cell.svc = null;
+      }
       cell.svcCov = 0;
-      if (cell.zone) popAll += cell.pop || 0;
     }
     const summary = { overall: 0 };
     for (const type of SERVICE_IDS) summary[type] = { facilities: 0, capacity: 0, pop: popAll, coveredPop: 0, overloaded: 0, share: 0 };
     return summary;
   }
 
-  const cells = [];
+  const cellList = [];
   for (const cell of mesh.cells.values()) {
     if (!cell.zone) { cell.svc = null; cell.svcCov = 0; continue; }
-    const dem = cellDemand(cell);
-    // 市民の属性（D4）：高齢者が多いと医療、子どもが多いと教育の需要が増える
-    const mix = cellAgeMix(cell);
-    const p = cell.pop || 0;
-    const demBy = { health: dem + p * (healthDemandMult(mix) - 1), education: dem + p * (educationDemandMult(mix) - 1), fire: dem, police: dem };
-    cells.push({ cell, dem, demBy, best: { health: null, education: null, fire: null, police: null }, w: { health: 0, education: 0, fire: 0, police: 0 } });
+    cellList.push(cell);
   }
+  const C = cellList.length;
+  const bestF0 = new Array(C), bestF1 = new Array(C), bestF2 = new Array(C), bestF3 = new Array(C);
+  const bestW0 = new Float32Array(C), bestW1 = new Float32Array(C), bestW2 = new Float32Array(C), bestW3 = new Float32Array(C);
+  const bestFArrs = [bestF0, bestF1, bestF2, bestF3];
+  const bestWArrs = [bestW0, bestW1, bestW2, bestW3];
 
   // 候補の絞り込み（施設数 × セル数の総当たりを避ける）
-  // (a) 道路網経由：道路ノードごとに、種類別に重みの大きい施設を上位 K 件だけ覚える
-  // (b) 生活道路経由：施設を格子バケットに入れ、生活道路で到達圏に入りうる近所だけを調べる
   const K = 3;
   const N = network?.indexed?.N || 0;
-  const nodeCand = {};
-  const buckets = {};
-  const localRings = {};
+  const nodeCandArr = new Array(4);
+  const bucketArr = new Array(4);
+  const localRingArr = new Int32Array(4);
   const better = (w, t, bw, bt) => w > bw + 1e-9 || (w > 0 && Math.abs(w - bw) < 1e-9 && t < bt);
   const pushCand = (L, f, t, w) => {
     if (L.length < K) L.push({ f, t, w });
@@ -100,7 +104,8 @@ export function computeServiceCoverage(world, network = null) {
       if (better(w, t, L[wi].w, L[wi].t)) L[wi] = { f, t, w };
     }
   };
-  for (const type of SERVICE_IDS) {
+  for (let ti = 0; ti < 4; ti++) {
+    const type = SERVICE_IDS[ti];
     const cand = N ? Array.from({ length: N }, () => []) : [];
     for (const f of facilities[type]) {
       if (!f.tree) continue;
@@ -123,7 +128,7 @@ export function computeServiceCoverage(world, network = null) {
         }
       }
     }
-    nodeCand[type] = cand;
+    nodeCandArr[ti] = cand;
     const m = new Map();
     let rMax = 0;
     for (const f of facilities[type]) {
@@ -132,14 +137,14 @@ export function computeServiceCoverage(world, network = null) {
       m.get(k).push(f);
       rMax = Math.max(rMax, f.sv.reachMin * REACH_SOFT);
     }
-    buckets[type] = m;
-    localRings[type] = Math.ceil((rMax / 60) * LOCAL_KMH / DETOUR / BK) + 1;
+    bucketArr[ti] = m;
+    localRingArr[ti] = Math.ceil((rMax / 60) * LOCAL_KMH / DETOUR / BK) + 1;
   }
   const LOCAL_LB_PER_RING = localMin(BK);
 
   // 1. 各セルの最寄り（重みが最大、同点なら早く着く）施設を種類ごとに選び、施設に需要を積む
-  for (const c of cells) {
-    const cell = c.cell;
+  for (let ci = 0; ci < C; ci++) {
+    const cell = cellList[ci];
     const cx = cell.xy[0], cy = cell.xy[1];
     const bx = Math.floor(cx / BK), by = Math.floor(cy / BK);
     const cong = cell.congestion || 0;
@@ -147,25 +152,36 @@ export function computeServiceCoverage(world, network = null) {
     const rn = rnId && graph ? graph.getNode(rnId) : null;
     const rnIdx = rn && idx ? idx.get(rn.id) : undefined;
     const rnAccess = rn ? localMin(Math.hypot(rn.xy[0] - cx, rn.xy[1] - cy)) * (1 + cong) : Infinity;
-    for (const type of SERVICE_IDS) {
-      const m = buckets[type];
+
+    const p = cell.pop || 0;
+    const j = cell.jobs;
+    const dem = p + 0.2 * ((j?.commercial || 0) + (j?.office || 0) + (j?.industry || 0));
+    const mix = cell.ageMix || cellAgeMix(cell);
+
+    for (let ti = 0; ti < 4; ti++) {
+      const m = bucketArr[ti];
       if (!m.size) continue;
       let bestF = null, bestW = 0, bestT = Infinity;
-      if (rnIdx !== undefined && nodeCand[type].length) {
-        for (const e of nodeCand[type][rnIdx]) {
+      const candList = nodeCandArr[ti];
+      if (rnIdx !== undefined && candList.length) {
+        const list = candList[rnIdx];
+        for (let k = 0; k < list.length; k++) {
+          const e = list[k];
           const t = e.t + rnAccess;
           const w = reachWeight(t, e.f.sv.reachMin);
           if (better(w, t, bestW, bestT)) { bestW = w; bestF = e.f; bestT = t; }
         }
       }
-      for (let ring = 0; ring <= localRings[type]; ring++) {
+      const maxRing = localRingArr[ti];
+      for (let ring = 0; ring <= maxRing; ring++) {
         if (ring > 1 && bestW >= 1 && (ring - 1) * LOCAL_LB_PER_RING * (1 + cong) >= bestT) break;
         for (let dx = -ring; dx <= ring; dx++) {
           const edge = Math.abs(dx) === ring;
           for (let dy = -ring; dy <= ring; dy += edge ? 1 : 2 * ring) {
             const list = m.get(bkey(bx + dx, by + dy));
             if (!list) { if (ring === 0) break; continue; }
-            for (const f of list) {
+            for (let k = 0; k < list.length; k++) {
+              const f = list[k];
               const t = localMin(Math.hypot(f.x - cx, f.y - cy)) * (1 + cong);
               const w = reachWeight(t, f.sv.reachMin);
               if (better(w, t, bestW, bestT)) { bestW = w; bestF = f; bestT = t; }
@@ -175,9 +191,11 @@ export function computeServiceCoverage(world, network = null) {
         }
       }
       if (bestF) {
-        c.best[type] = bestF;
-        c.w[type] = bestW;
-        bestF.demand += c.demBy[type];
+        bestFArrs[ti][ci] = bestF;
+        bestWArrs[ti][ci] = bestW;
+        const dType = ti === 0 ? dem + p * (healthDemandMult(mix) - 1)
+          : ti === 1 ? dem + p * (educationDemandMult(mix) - 1) : dem;
+        bestF.demand += dType;
       }
     }
   }
@@ -193,22 +211,27 @@ export function computeServiceCoverage(world, network = null) {
   const summary = {};
   for (const type of SERVICE_IDS) summary[type] = { facilities: facilities[type].length, capacity: Math.round(facilities[type].reduce((a, f) => a + f.cap, 0)), pop: 0, coveredPop: 0, overloaded: facilities[type].filter((f) => f.ratio < 1).length };
   let popAll = 0, covPop = 0;
-  for (const c of cells) {
-    const svc = {};
-    let total = 0;
-    for (const type of SERVICE_IDS) {
-      const f = c.best[type];
-      const v = f ? c.w[type] * f.ratio : 0;
-      svc[type] = Math.round(v * 100) / 100;
-      total += SERVICE_TYPES[type].weight * v;
-      const p = c.cell.pop || 0;
-      summary[type].pop += p;
-      summary[type].coveredPop += p * v;
-    }
-    c.cell.svc = svc;
-    c.cell.svcCov = total;
-    popAll += c.cell.pop || 0;
-    covPop += (c.cell.pop || 0) * total;
+  const sH = summary.health, sE = summary.education, sF = summary.fire, sP = summary.police;
+  for (let ci = 0; ci < C; ci++) {
+    const cell = cellList[ci];
+    const p = cell.pop || 0;
+    const v0 = bestF0[ci] ? bestW0[ci] * bestF0[ci].ratio : 0;
+    const v1 = bestF1[ci] ? bestW1[ci] * bestF1[ci].ratio : 0;
+    const v2 = bestF2[ci] ? bestW2[ci] * bestF2[ci].ratio : 0;
+    const v3 = bestF3[ci] ? bestW3[ci] * bestF3[ci].ratio : 0;
+    const svc = cell.svc || (cell.svc = { health: 0, education: 0, fire: 0, police: 0 });
+    svc.health = Math.round(v0 * 100) / 100;
+    svc.education = Math.round(v1 * 100) / 100;
+    svc.fire = Math.round(v2 * 100) / 100;
+    svc.police = Math.round(v3 * 100) / 100;
+    const total = 0.3 * v0 + 0.3 * v1 + 0.2 * v2 + 0.2 * v3;
+    cell.svcCov = total;
+    sH.pop += p; sH.coveredPop += p * v0;
+    sE.pop += p; sE.coveredPop += p * v1;
+    sF.pop += p; sF.coveredPop += p * v2;
+    sP.pop += p; sP.coveredPop += p * v3;
+    popAll += p;
+    covPop += p * total;
   }
   for (const type of SERVICE_IDS) {
     const s = summary[type];

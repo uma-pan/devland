@@ -64,13 +64,22 @@ export function stepEconomy(game, { demand, traffic = null, tazCtx = null } = {}
   // 建物の段階・衰退の集計
   const bld = { cells: 0, lvSum: 0, levels: [0, 0, 0, 0, 0], warn: 0, vacant: 0, abandoned: 0, cause: { tax: 0, svc: 0 } };
   const ctxByInt = tazCtx?._byInt || null;
+  const tazTag = tazCtx?._tag || 0;
   const tazIntKey = (tx, ty) => (tx + 1048576) * 2097152 + (ty + 1048576);
   const hasBuildings = !!(game.world.buildings && game.world.buildings.size > 0);
   const hasDistricts = !!(game.world.districts && game.world.districts.cells?.size > 0);
   const chain = game.world.industryChain;
+  const PROP_MULT = CELL_AREA_M2 * PROPERTY_TAX_RATE;
+  let bldCells = 0, bldLvSum = 0, bldWarn = 0, bldVacant = 0, bldAband = 0, bldCauseTax = 0, bldCauseSvc = 0;
+  const bldLevels = bld.levels;
+  let totPop = 0, totDayPop = 0, totC = 0, totO = 0, totI = 0, totA = 0;
+  let taxR = 0, taxC = 0, taxO = 0, taxI = 0;
+  const tmR = tm.R, tmC = tm.C, tmO = tm.O, tmI = tm.I;
 
   for (const cell of mesh.cells.values()) {
-    if (!cell.zone && cell.dev <= 0) {
+    const zone = cell.zone;
+    const dev = cell.dev;
+    if (!zone && dev <= 0) {
       cell.gdp = 0;
       cell.dayPop = 0;
       continue;
@@ -84,11 +93,14 @@ export function stepEconomy(game, { demand, traffic = null, tazCtx = null } = {}
     const aJobs = j.agriculture || 0;
 
     // 昼間人口（残留住民 42% + 通勤従業者 + 商業来街者）
-    cell.dayPop = Math.round(pop * 0.42 + oJobs * 1.05 + cJobs * 1.65 + iJobs * 1.0 + aJobs * 0.95);
+    const dayPop = Math.round(pop * 0.42 + oJobs * 1.05 + cJobs * 1.65 + iJobs * 1.0 + aJobs * 0.95);
+    cell.dayPop = dayPop;
 
-    // 集積の経済ボーナス（1km TAZ 畳み込み値）
+    // 集積の経済ボーナス（stepLandUse が書き込んだ _tazCtx を直参照、単独呼び出し時はフォールバック）
     let agg = 0;
-    if (ctxByInt) {
+    if (tazTag && cell._tazCtxTag === tazTag) {
+      agg = cell._tazCtx.agg;
+    } else if (ctxByInt) {
       agg = ctxByInt.get(tazIntKey(cell.gx >> 2, cell.gy >> 2))?.agg || 0;
     } else if (tazCtx) {
       const [tx, ty] = tazCoords(cell.gx, cell.gy, TAZ_STRIDE);
@@ -96,12 +108,13 @@ export function stepEconomy(game, { demand, traffic = null, tazCtx = null } = {}
     }
 
     const bFx = hasBuildings ? game.world.buildings.evaluateForCell(cell) : null;
-    const indUnit = cell.zone === 'I_HEAVY' ? GDP_PER_JOB.industryHeavy : GDP_PER_JOB.industryLight;
-    // 産業チェーン（D3）：工場の稼働率・道内で加工される割合で生産性が変わる
-    const cGdpPrimary = aJobs * GDP_PER_JOB.agriculture * chainPrimaryMult(chain, cell);
-    const cGdpSecondary = iJobs * indUnit * (1 + 0.15 * agg + (bFx ? bFx.industryGdpBoost : 0)) * chainIndustryMult(chain, cell);
-    const cGdpCommercial = cJobs * GDP_PER_JOB.commercial * (1 + 0.25 * agg + (bFx ? bFx.commercialGdpBoost : 0));
-    const cGdpOffice = oJobs * GDP_PER_JOB.office * (1 + 0.45 * agg + (bFx ? bFx.officeGdpBoost : 0));
+    // 産業チェーン（D3）：該当セクターの雇用があるセルだけ倍率計算
+    const cGdpPrimary = aJobs > 0 ? aJobs * GDP_PER_JOB.agriculture * chainPrimaryMult(chain, cell) : 0;
+    const cGdpSecondary = iJobs > 0
+      ? iJobs * (zone === 'I_HEAVY' ? GDP_PER_JOB.industryHeavy : GDP_PER_JOB.industryLight) * (1 + 0.15 * agg + (bFx ? bFx.industryGdpBoost : 0)) * chainIndustryMult(chain, cell)
+      : 0;
+    const cGdpCommercial = cJobs > 0 ? cJobs * GDP_PER_JOB.commercial * (1 + 0.25 * agg + (bFx ? bFx.commercialGdpBoost : 0)) : 0;
+    const cGdpOffice = oJobs > 0 ? oJobs * GDP_PER_JOB.office * (1 + 0.45 * agg + (bFx ? bFx.officeGdpBoost : 0)) : 0;
     cell.gdp = Math.round(cGdpPrimary + cGdpSecondary + cGdpCommercial + cGdpOffice);
 
     gdpPrimary += cGdpPrimary;
@@ -109,38 +122,53 @@ export function stepEconomy(game, { demand, traffic = null, tazCtx = null } = {}
     gdpCommercial += cGdpCommercial;
     gdpOffice += cGdpOffice;
 
-    s.pop += pop;
-    if (cell.zone && cell.zone !== 'A' && cell.dev > 0.04) {
+    totPop += pop;
+    if (zone && zone !== 'A' && dev > 0.04) {
       const lv = cell.blv || 1;
-      bld.cells++; bld.lvSum += lv; bld.levels[lv - 1]++;
-      if (cell.bst === 1) bld.warn++;
-      else if (cell.bst === 2) bld.vacant++;
-      else if (cell.bst === 3) bld.abandoned++;
-      if (cell.bst >= 1) bld.cause[cell.distressCause === 'svc' ? 'svc' : 'tax']++;
+      bldCells++; bldLvSum += lv; bldLevels[lv - 1]++;
+      const bst = cell.bst;
+      if (bst === 1) bldWarn++;
+      else if (bst === 2) bldVacant++;
+      else if (bst === 3) bldAband++;
+      if (bst >= 1) { if (cell.distressCause === 'svc') bldCauseSvc++; else bldCauseTax++; }
     }
-    s.dayPop += cell.dayPop;
-    s.jobsBySector.commercial += cJobs;
-    s.jobsBySector.office += oJobs;
-    s.jobsBySector.industry += iJobs;
-    s.jobsBySector.agriculture += aJobs;
+    totDayPop += dayPop;
+    totC += cJobs;
+    totO += oJobs;
+    totI += iJobs;
+    totA += aJobs;
 
     // 住民税 + 事業・法人税 + 固定資産税（地区ポリシーの税率の上下を反映）
-    const dTax = hasDistricts ? game.world.districts.policyAt(cell.gx, cell.gy).tax / 10 : 0;
+    const dTax = hasDistricts ? game.world.districts.policyAt(cell.gx, cell.gy).tax * 0.1 : 0;
     // 建物の段階（Lv）が高いほど 1 人・1 職あたりの税収が多い
-    const lm = levelTaxMult(cell);
-    const tR = pop * TAX_PER_POP * (tm.R + dTax) * lm;
-    const tC = cJobs * TAX_PER_JOB.commercial * (tm.C + dTax) * lm;
-    const tO = oJobs * TAX_PER_JOB.office * (tm.O + dTax) * lm;
-    const tI = iJobs * TAX_PER_JOB.industry * (tm.I + dTax) * lm + aJobs * TAX_PER_JOB.agriculture;
-    taxBy.R += tR; taxBy.C += tC; taxBy.O += tO; taxBy.I += tI;
+    const lm = 0.9 + 0.05 * (cell.blv || 1);
+    const tR = pop > 0 ? pop * TAX_PER_POP * (tmR + dTax) * lm : 0;
+    const tC = cJobs > 0 ? cJobs * TAX_PER_JOB.commercial * (tmC + dTax) * lm : 0;
+    const tO = oJobs > 0 ? oJobs * TAX_PER_JOB.office * (tmO + dTax) * lm : 0;
+    const tI = (iJobs > 0 ? iJobs * TAX_PER_JOB.industry * (tmI + dTax) * lm : 0) + (aJobs > 0 ? aJobs * TAX_PER_JOB.agriculture : 0);
+    taxR += tR; taxC += tC; taxO += tO; taxI += tI;
     tax += tR + tC + tO + tI;
-    if (cell.dev > 0 && cell.landValue > 0) {
-      const g = cell.zone ? cell.zone[0] : 'A';
-      const prop = cell.landValue * CELL_AREA_M2 * cell.dev * PROPERTY_TAX_RATE * (tm[g] ?? 1);
-      if (taxBy[g] !== undefined) taxBy[g] += prop;
+    if (dev > 0 && cell.landValue > 0) {
+      const ch = zone ? zone.charCodeAt(0) : 65; // 'R'=82, 'C'=67, 'O'=79, 'I'=73, 'A'=65
+      const baseProp = cell.landValue * PROP_MULT * dev;
+      let prop;
+      if (ch === 82) { prop = baseProp * tmR; taxR += prop; }
+      else if (ch === 67) { prop = baseProp * tmC; taxC += prop; }
+      else if (ch === 79) { prop = baseProp * tmO; taxO += prop; }
+      else if (ch === 73) { prop = baseProp * tmI; taxI += prop; }
+      else { prop = baseProp; }
       tax += prop;
     }
   }
+  s.pop = totPop;
+  s.dayPop = totDayPop;
+  s.jobsBySector.commercial = totC;
+  s.jobsBySector.office = totO;
+  s.jobsBySector.industry = totI;
+  s.jobsBySector.agriculture = totA;
+  bld.cells = bldCells; bld.lvSum = bldLvSum; bld.warn = bldWarn; bld.vacant = bldVacant; bld.abandoned = bldAband;
+  bld.cause.tax = bldCauseTax; bld.cause.svc = bldCauseSvc;
+  taxBy.R = taxR; taxBy.C = taxC; taxBy.O = taxO; taxBy.I = taxI;
 
   // 駅ビルなど駅・空港・港の付帯施設の雇用
   for (const n of graph.nodes.values()) {

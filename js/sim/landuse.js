@@ -15,36 +15,41 @@ const tazIntKey = (tx, ty) => (tx + 1048576) * 2097152 + (ty + 1048576);
 const EMPTY_CTX = { agg: 0, pollution: 0 };
 
 // 1km TAZ の 3×3 畳み込みで集積度と重工業公害スコアを O(M) で算出する
+const KERNEL_DIAG = Math.exp(-Math.SQRT2 * 0.85);
+const KERNEL_ORTH = Math.exp(-0.85);
+let nextTazCtxTag = 1;
+
 function computeTazContext(tazMap) {
   /** @type {Map<string, { agg: number, pollution: number }>} */
   const ctx = new Map();
   const byInt = new Map();
   const srcByInt = tazMap._byInt || null;
+  const isSimOnly = !!tazMap._simOnly;
   for (const m of tazMap.values()) {
     let actSum = 0;
     let heavySum = 0;
+    const mtx = m.tx, mty = m.ty;
     for (let dx = -1; dx <= 1; dx++) {
       for (let dy = -1; dy <= 1; dy++) {
-        const nb = srcByInt ? srcByInt.get(tazIntKey(m.tx + dx, m.ty + dy)) : tazMap.get(`${m.tx + dx},${m.ty + dy}`);
+        const nb = srcByInt ? srcByInt.get(tazIntKey(mtx + dx, mty + dy)) : tazMap.get(`${mtx + dx},${mty + dy}`);
         if (!nb) continue;
-        const w = dx === 0 && dy === 0 ? 1.0 : Math.exp(-Math.hypot(dx, dy) * 0.85);
-        const nbActivity =
-          nb.pop +
-          nb.jobs.commercial * 1.8 +
-          nb.jobs.office * 2.2 +
-          nb.jobs.industry * 0.9;
+        const w = dx === 0 && dy === 0 ? 1.0 : (dx === 0 || dy === 0 ? KERNEL_ORTH : KERNEL_DIAG);
+        const nbActivity = isSimOnly
+          ? nb.pop + nb.commercial * 1.8 + nb.office * 2.2 + nb.industry * 0.9
+          : nb.pop + nb.jobs.commercial * 1.8 + nb.jobs.office * 2.2 + nb.jobs.industry * 0.9;
         actSum += nbActivity * w;
-        heavySum += (nb.zoneCounts.I_HEAVY || 0) * w;
+        heavySum += (isSimOnly ? nb.heavyCount : (nb.zoneCounts.I_HEAVY || 0)) * w;
       }
     }
     const val = {
       agg: 1 - Math.exp(-actSum / 45000),
       pollution: clamp(heavySum * 0.035, 0, 0.35),
     };
-    ctx.set(m.key, val);
-    byInt.set(tazIntKey(m.tx, m.ty), val);
+    if (!isSimOnly) ctx.set(m.key, val);
+    byInt.set(tazIntKey(mtx, mty), val);
   }
   ctx._byInt = byInt;
+  ctx._tag = nextTazCtxTag++;
   return ctx;
 }
 
@@ -69,10 +74,11 @@ export function computeDemand(world) {
 
   for (const cell of mesh.cells.values()) {
     pop += cell.pop || 0;
-    commercial += cell.jobs.commercial || 0;
-    office += cell.jobs.office || 0;
-    industry += cell.jobs.industry || 0;
-    agriculture += cell.jobs.agriculture || 0;
+    const j = cell.jobs;
+    commercial += j.commercial || 0;
+    office += j.office || 0;
+    industry += j.industry || 0;
+    agriculture += j.agriculture || 0;
   }
 
   const hubPower = computeHubPower(graph);
@@ -107,7 +113,11 @@ function zoneSuitability(cell, zDef, landValue, pollution) {
   const buildable = t ? (t.isWater ? 0 : t.buildable) : 1;
   if (buildable <= 0) return 0;
 
-  const { job, market, freight, nearestRailNode } = cell.access;
+  const accObj = cell.access;
+  const job = accObj.job;
+  const market = accObj.market;
+  const freight = accObj.freight;
+  const nearestRailNode = accObj.nearestRailNode;
   const railBonus = nearestRailNode ? 1.15 : 0.85;
   const envOk = 1 - pollution;
 
@@ -162,6 +172,7 @@ function zoneSuitability(cell, zDef, landValue, pollution) {
 export function stepLandUse(world, accessInfo, { freezeDev = false, satisfaction = null, policy = null } = {}) {
   const { mesh } = world;
   const tazCtx = computeTazContext(accessInfo.tazMap);
+  const tazTag = tazCtx._tag;
   const demand = computeDemand(world);
   // 住民満足度が高いほど転入（住宅需要）が増え、低いと転出超過になる
   if (Number.isFinite(satisfaction)) {
@@ -179,19 +190,37 @@ export function stepLandUse(world, accessInfo, { freezeDev = false, satisfaction
   if (flags.green) demand.I = clamp(demand.I - 0.08, -1, 1);
   if (flags.nocar) demand.C = clamp(demand.C - 0.03, -1, 1);
   const pollMult = flags.green ? 0.6 : 1;
+  const todOn = !!flags.tod;
 
   const BASE_LAND_VALUE = 15000; // 円/m²
   const utilGrowth = world.utilities ? world.utilities.growthMult : 1;
+  const utilByArea = world.utilities?.byArea || null;
   const ctxByInt = tazCtx._byInt;
   const hasBuildings = !!(world.buildings && world.buildings.size > 0);
   const hasDistricts = !!(world.districts && world.districts.cells?.size > 0);
+  const hasStreets = !!world.streets;
+  const chain = world.industryChain;
+  const policyTax = policy?.tax || null;
+  const feederTag = accessInfo.feederTag || 0;
+
+  // 駅ビル（modules）を持つ駅があるか事前判定（無ければ 46k 回の graph.getNode を丸ごと省略）
+  let hasRailModules = false;
+  if (world.graph) {
+    for (const n of world.graph.nodes.values()) {
+      if (n.modules?.length) { hasRailModules = true; break; }
+    }
+  }
 
   for (const cell of mesh.cells.values()) {
-    if (!cell.zone) continue;
-    const zDef = MESH_ZONES[cell.zone];
+    const zone = cell.zone;
+    if (!zone) continue;
+    const zDef = MESH_ZONES[zone];
     if (!zDef) continue;
+    const group = zDef.group;
 
     const ctx = ctxByInt.get(tazIntKey(cell.gx >> 2, cell.gy >> 2)) || EMPTY_CTX;
+    cell._tazCtx = ctx;
+    cell._tazCtxTag = tazTag;
 
     const t = cell.terrain;
     const buildable = t ? (t.isWater ? 0 : t.buildable) : 1;
@@ -203,33 +232,41 @@ export function stepLandUse(world, accessInfo, { freezeDev = false, satisfaction
     const dp = hasDistricts ? world.districts.policyAt(cell.gx, cell.gy) : null;
     const dPoll = dp?.pollution ? 0.6 : 1;
     // 沿道の街路樹・防音壁などで公害が減る（D5）
-    const effPollution = clamp(((ctx.pollution || 0) * pollMult + (bFx ? bFx.pollutionDelta : 0)) * dPoll - (dp?.noTrucks ? 0.05 : 0) + (cell.roadPoll || 0) - forestPollutionRelief(cell.forestNear || 0), 0, 0.8);
+    const forestNear = cell.forestNear || 0;
+    const effPollution = clamp(((ctx.pollution || 0) * pollMult + (bFx ? bFx.pollutionDelta : 0)) * dPoll - (dp?.noTrucks ? 0.05 : 0) + (cell.roadPoll || 0) - (forestNear > 0 ? forestPollutionRelief(forestNear) : 0), 0, 0.8);
     // 駅前高度利用：駅勢圏の住宅・商業・オフィスを高密度化
-    const todMult = flags.tod && cell.access.nearestRailNode && (zDef.group === 'R' || zDef.group === 'C' || zDef.group === 'O') ? 1.12 : 1;
+    const accObj = cell.access;
+    const hasRail = !!accObj.nearestRailNode;
+    const isPollSensitive = group === 'R' || group === 'C' || group === 'O';
+    const todMult = todOn && hasRail && isPollSensitive ? 1.12 : 1;
 
     // 1. 地価計算（円/m²）
-    const accMult = 1 + 14 * cell.access.job + 12 * cell.access.market + 4 * cell.access.freight;
+    const accMult = 1 + 14 * accObj.job + 12 * accObj.market + 4 * accObj.freight;
     const aggMult = 1 + 18 * ctx.agg;
     const terrainMult = (0.45 + 0.55 * buildable) * (1 + 0.25 * waterfront);
-    const railPrem = cell.access.nearestRailNode ? 1.25 : 1.0;
+    const railPrem = hasRail ? 1.25 : 1.0;
     // 駅ビルのある駅の勢圏は地価が上がる
-    const rn = cell.access.nearestRailNode ? world.graph?.getNode(cell.access.nearestRailNode) : null;
-    const bldLvMult = 1 + (bFx ? bFx.landValueBoost : 0) + (rn?.modules?.length ? moduleLvBoost(rn) : 0);
-    const isPollSensitive = zDef.group === 'R' || zDef.group === 'C' || zDef.group === 'O';
-    const pen = clamp(0.22 * (cell.congestion || 0) + (isPollSensitive ? effPollution : 0), 0, 0.5);
+    let railModBoost = 0;
+    if (hasRailModules && hasRail) {
+      const rn = (feederTag && cell._fTag === feederTag) ? cell._feeder?.nearestRailObj : world.graph?.getNode(accObj.nearestRailNode);
+      if (rn?.modules?.length) railModBoost = moduleLvBoost(rn);
+    }
+    const bldLvMult = 1 + (bFx ? bFx.landValueBoost : 0) + railModBoost;
+    const cong = cell.congestion || 0;
+    const pen = clamp(0.22 * cong + (isPollSensitive ? effPollution : 0), 0, 0.5);
 
-    const rawLV = BASE_LAND_VALUE * accMult * aggMult * terrainMult * railPrem * bldLvMult * (1 - pen) * (todMult > 1 ? 1.08 : 1) * (dp?.height ? 1.06 : 1) * (1 + (cell.roadLv || 0) + forestLvBoost(cell.forestNear || 0));
+    const rawLV = BASE_LAND_VALUE * accMult * aggMult * terrainMult * railPrem * bldLvMult * (1 - pen) * (todMult > 1 ? 1.08 : 1) * (dp?.height ? 1.06 : 1) * (1 + (cell.roadLv || 0) + (forestNear > 0 ? forestLvBoost(forestNear) : 0));
     cell.landValue = clamp(Math.round(Number.isFinite(rawLV) ? rawLV : BASE_LAND_VALUE), 5000, 15000000);
 
     // 1.5 住民満足度（通勤・渋滞・環境・公共サービス・鉄道利便）
     const parts = cell.happyParts || (cell.happyParts = { commute: 0, traffic: 0, environment: 0, services: 0, transit: 0 });
-    parts.commute = clamp(0.2 + 1.3 * cell.access.job, 0, 1);
-    parts.traffic = clamp(1 - (cell.congestion || 0) * 0.9 + (dp?.noTrucks ? 0.08 : 0), 0, 1);
+    parts.commute = clamp(0.2 + 1.3 * accObj.job, 0, 1);
+    parts.traffic = clamp(1 - cong * 0.9 + (dp?.noTrucks ? 0.08 : 0), 0, 1);
     parts.environment = clamp(1 - effPollution * 1.7, 0, 1);
     // 公共サービス（医療・教育・消防・警察）の到達圏・定員によるカバー率が中心。予算と周辺の文化施設が少し上乗せ
     const svcCov = effectiveCoverage(cell);
     parts.services = clamp(0.1 + 0.8 * svcCov + budgetBoost * 0.3 + (bFx ? Math.max(0, bFx.landValueBoost) * 0.3 - Math.max(0, bFx.pollutionDelta) : 0), 0, 1);
-    parts.transit = cell.access.nearestRailNode ? 0.92 : (cell.access.nearestRoadNode ? 0.5 : 0.3);
+    parts.transit = hasRail ? 0.92 : (accObj.nearestRoadNode ? 0.5 : 0.3);
     cell.happy = clamp(
       (parts.commute * 0.28 + parts.traffic * 0.18 + parts.environment * 0.2 + parts.services * 0.12 + parts.transit * 0.12) / 0.9,
       0,
@@ -238,25 +275,25 @@ export function stepLandUse(world, accessInfo, { freezeDev = false, satisfaction
 
     // 2. セル連続成長（dev: 0..1）
     if (!freezeDev) {
-      const d = clamp((demand[zDef.group] ?? 0) - (dp?.tax || 0) * 0.035, -1, 1);
+      const d = clamp((demand[group] ?? 0) - (dp?.tax || 0) * 0.035, -1, 1);
       const suit = zoneSuitability(cell, zDef, cell.landValue, isPollSensitive ? effPollution : 0);
       // 自律街路が届いたセルほど素早く開発され、未到達の奥地は緩やかにしか育たない
-      const streetFactor = (!world.streets || zDef.group === 'A')
+      const streetFactor = (!hasStreets || group === 'A')
         ? 1.0
         : (0.32 + 0.68 * (cell.streetReach || 0));
       const bldGrowthMult = 1 + (bFx ? bFx.growthBoost : 0);
       // 住宅は満足度の低い地区ほど育ちにくい
-      const happyMult = zDef.group === 'R' ? 0.78 + 0.4 * cell.happy : 1;
+      const happyMult = group === 'R' ? 0.78 + 0.4 * cell.happy : 1;
       // サービスが足りない街は高密度化できない（住宅・商業・オフィス）
-      let svcCap = zDef.group === 'R' || zDef.group === 'C' || zDef.group === 'O' ? serviceDevCap(cell) : 1;
-      if (dp?.height) svcCap = Math.min(svcCap, 0.55);
+      let svcCap = isPollSensitive ? (0.45 + 0.55 * svcCov) : 1;
+      if (dp?.height && svcCap > 0.55) svcCap = 0.55;
       // 工業：大型車通行禁止・公害規制のある地区は立地しにくい
-      if (zDef.group === 'I') svcCap *= (dp?.noTrucks ? 0.8 : 1) * (dp?.pollution ? 0.9 : 1);
-      const targetDev = clamp(suit * (0.55 + 0.45 * Math.max(0, d)) * (0.65 + 0.35 * streetFactor) * bldGrowthMult * happyMult, 0, svcCap);
+      if (group === 'I') svcCap *= (dp?.noTrucks ? 0.8 : 1) * (dp?.pollution ? 0.9 : 1);
+      const targetDev = clamp(suit * (0.55 + 0.45 * (d > 0 ? d : 0)) * (0.65 + 0.35 * streetFactor) * bldGrowthMult * happyMult, 0, svcCap);
 
       // 建物の段階と衰退（税が高すぎる・サービス不足で 警告 → 空き家 → 廃墟）
-      const taxRate = (policy?.tax?.[zDef.group] ?? 10) + (dp?.tax || 0);
-      const bst = stepBuildingLevel(cell, zDef.group, taxRate);
+      const taxRate = (policyTax?.[group] ?? 10) + (dp?.tax || 0);
+      const bst = stepBuildingLevel(cell, group, taxRate);
 
       if (bst >= 3) {
         // 廃墟：誰も住まず、建物は少しずつ朽ちる
@@ -264,13 +301,13 @@ export function stepLandUse(world, accessInfo, { freezeDev = false, satisfaction
       } else if (d >= -0.25) {
         if (targetDev > cell.dev && bst < 2) {
           // ライフラインが足りないと新規開発が止まる（全国モードはエリア別の需給を適用）
-          const cellUtilGrowth = world.utilities?.byArea && cell._areaId
-            ? (world.utilities.byArea[cell._areaId]?.growthMult ?? utilGrowth)
+          const cellUtilGrowth = utilByArea && cell._areaId
+            ? (utilByArea[cell._areaId]?.growthMult ?? utilGrowth)
             : utilGrowth;
           // 産業チェーン（D3）：原料が集まる工場・加工先のある農林水産業ほど育ちやすい
-          const chainGrowth = zDef.group === 'I' ? chainIndustryMult(world.industryChain, cell)
-            : zDef.group === 'A' ? chainPrimaryMult(world.industryChain, cell) : 1;
-          const rate = (0.045 + 0.085 * Math.max(0, d)) * streetFactor * (1 + (bFx ? bFx.growthBoost * 0.5 : 0)) * cellUtilGrowth * chainGrowth;
+          const chainGrowth = group === 'I' ? chainIndustryMult(chain, cell)
+            : group === 'A' ? chainPrimaryMult(chain, cell) : 1;
+          const rate = (0.045 + 0.085 * (d > 0 ? d : 0)) * streetFactor * (1 + (bFx ? bFx.growthBoost * 0.5 : 0)) * cellUtilGrowth * chainGrowth;
           cell.dev = clamp(cell.dev + (targetDev - cell.dev) * rate, 0, 1);
         } else {
           // 目標が現在開発度より低い場合は緩やかに調整
@@ -282,20 +319,28 @@ export function stepLandUse(world, accessInfo, { freezeDev = false, satisfaction
     }
 
     // 3. 人口・従業者・自動生活道路密度を更新
+    const dev = cell.dev;
     const occ = occupancyOf(cell);
-    cell.pop = Math.round(zDef.maxPop * cell.dev * todMult * occ);
-    cell.jobs.commercial = Math.round(zDef.maxJobs.commercial * cell.dev * todMult * occ);
-    cell.jobs.office = Math.round(zDef.maxJobs.office * cell.dev * todMult * occ);
-    cell.jobs.industry = Math.round(zDef.maxJobs.industry * cell.dev * occ);
-    cell.jobs.agriculture = Math.round(zDef.maxJobs.agriculture * cell.dev);
+    const devOcc = dev * occ;
+    const devTodOcc = devOcc * todMult;
+    const j = cell.jobs;
+    const maxJ = zDef.maxJobs;
+    cell.pop = zDef.maxPop ? Math.round(zDef.maxPop * devTodOcc) : 0;
+    const jc = maxJ.commercial ? Math.round(maxJ.commercial * devTodOcc) : 0;
+    const jo = maxJ.office ? Math.round(maxJ.office * devTodOcc) : 0;
+    const ji = maxJ.industry ? Math.round(maxJ.industry * devOcc) : 0;
+    const ja = maxJ.agriculture ? Math.round(maxJ.agriculture * dev) : 0;
+    j.commercial = jc;
+    j.office = jo;
+    j.industry = ji;
+    j.agriculture = ja;
 
-    cell.localRoadDensity = zDef.group === 'A'
-      ? clamp(cell.dev * 0.25, 0, 1)
-      : clamp(Math.pow(cell.dev, 0.72), 0, 1);
+    cell.localRoadDensity = group === 'A'
+      ? clamp(dev * 0.25, 0, 1)
+      : (dev <= 0 ? 0 : dev >= 1 ? 1 : Math.pow(dev, 0.72));
 
     // 暫定の昼間人口（#10 で交通・通勤モデルと統合して精緻化）
-    const jobsHere = totalJobs(cell);
-    cell.dayPop = Math.round(cell.pop * 0.45 + jobsHere * 1.15);
+    cell.dayPop = Math.round(cell.pop * 0.45 + (jc + jo + ji + ja) * 1.15);
   }
 
   return { demand, tazCtx };

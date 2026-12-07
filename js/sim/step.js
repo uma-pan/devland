@@ -18,75 +18,156 @@ import { applyForest } from '../model/landMods.js';
 import { refillSandboxMoney } from '../config/progression.js';
 import { getRegion } from '../config/regions.js';
 
-export function stepSimulation(game) {
+export const SIM_STAGE_COUNT = 6;
+
+function worldMutationSig(game) {
+  const w = game.world;
+  return `${game._simResetNonce || 0}:${w.graph._version ?? 0}:${w.mesh._zoneVer ?? 0}:${w.buildings?._version ?? 0}:${w._landVer ?? 0}`;
+}
+
+function runStage(game, state, stage) {
   const { world } = game;
-  const isNationwide = !!getRegion(game.regionId).nationwide;
-
-  // Stage 0: 運行系統の経路・本数・輸送力を線路網へ反映
-  const fareScale = game.policy?.flags?.pass ? 0.8 : 1;
-  if (world.transit) applyTransitService(world, { fareScale });
-  // 特別建物が道路に面しているか（面していなければ効果半減）
-  if (world.buildings?.size) world.buildings.updateRoadAccess(world);
-
-  // Stage 1: Node単位の最短所要時間行列（BPR混雑込み）
-  const network = computeNetworkState(world.graph);
-
-  // Stage 2: 2階層アクセシビリティ（Node/TAZ集約 → 250mセル還元）
-  const accessInfo = computeAccessibility(world, network);
-  // Stage 2.2: 公共サービスの到達圏・定員によるカバー率
-  // 施設・道路が変わらない間は 3 か月ごと（渋滞による到達圏の変化を拾う）に再計算
-  const svcSig = `${world.buildings?._version ?? 0}:${world.graph._version}:${world.mesh.size}`;
-  if (!world.services || world._svcSig !== svcSig || game.monthIndex % 3 === 0) {
-    world.services = computeServiceCoverage(world, network);
-    world._svcSig = svcSig;
+  switch (stage) {
+    case 0: {
+      // Stage 0: 運行系統の反映 + Node単位の最短所要時間行列（BPR混雑込み）
+      const fareScale = game.policy?.flags?.pass ? 0.8 : 1;
+      if (world.transit) applyTransitService(world, { fareScale });
+      if (world.buildings?.size) world.buildings.updateRoadAccess(world);
+      state.network = computeNetworkState(world.graph);
+      return;
+    }
+    case 1: {
+      // Stage 1: 2階層アクセシビリティ（Node/TAZ集約 → 250mセル還元）
+      state.accessInfo = computeAccessibility(world, state.network);
+      return;
+    }
+    case 2: {
+      // Stage 2: 公共サービス・ライフライン・産業チェーン・自律街路・沿道設備・植林
+      const isNationwide = !!getRegion(game.regionId).nationwide;
+      const svcSig = `${world.buildings?._version ?? 0}:${world.graph._version}:${world.mesh.size}`;
+      if (!world.services || world._svcSig !== svcSig || game.monthIndex % 3 === 0) {
+        world.services = computeServiceCoverage(world, state.network);
+        world._svcSig = svcSig;
+      }
+      world.utilities = computeUtilities(world, { importPower: !!game.policy?.flags?.power_import, regional: isNationwide });
+      world.industryChain = computeIndustryChain(world);
+      state.streetsAdded = world.streets ? world.streets.step(world) : 0;
+      applyRoadsideAmenity(world);
+      applyForest(world);
+      return;
+    }
+    case 3: {
+      // Stage 3: 地価・需要・250mセル連続成長・人口統計
+      const { demand, tazCtx } = stepLandUse(world, state.accessInfo, { satisfaction: game.satisfaction?.overall, policy: game.policy });
+      state.demand = demand;
+      state.tazCtx = tazCtx;
+      ageCells(world.mesh);
+      world.demographics = computeDemographics(world);
+      return;
+    }
+    case 4: {
+      // Stage 4: Node単位OD推計・多項ロジット分担・交通配分・混雑率還元
+      state.traffic = stepTraffic(world, state.network, state.accessInfo, { policy: game.policy, regionId: game.regionId });
+      return;
+    }
+    case 5: {
+      // Stage 5: 財政収支・車両・地方債・満足度・月次コミット
+      stepEconomy(game, { demand: state.demand, traffic: state.traffic, tazCtx: state.tazCtx });
+      const fleetEvents = settleFleet(game, { advanceMonth: true });
+      const debt = serviceDebt(game);
+      game.interestPaidAnnual = Math.round(debt.interest * 12);
+      const stats = game.stats;
+      computeSatisfaction(game);
+      game.monthIndex++;
+      const events = checkProgress(game);
+      if (game.monthIndex % SNAPSHOT_INTERVAL === 0) recordSnapshot(game);
+      refillSandboxMoney(game);
+      state.result = {
+        network: state.network,
+        accessInfo: state.accessInfo,
+        demand: state.demand,
+        tazCtx: state.tazCtx,
+        traffic: state.traffic,
+        stats,
+        streetsAdded: state.streetsAdded || 0,
+        events,
+        fleetEvents,
+      };
+      return;
+    }
   }
+}
 
-  // Stage 2.3: ライフライン（電力・上下水道・ごみ）の需給（全国モードは10広域エリア別）
-  world.utilities = computeUtilities(world, { importPower: !!game.policy?.flags?.power_import, regional: isNationwide });
-  // Stage 2.4: 産業チェーン（原料 → 加工 → 移出）の需給（先月の従業者で判定）
-  world.industryChain = computeIndustryChain(world);
+export function stepSimulation(game) {
+  const state = {};
+  for (let s = 0; s < SIM_STAGE_COUNT; s++) runStage(game, state, s);
+  return state.result;
+}
 
-  // Stage 2.5: 自律成長街路の伸長（幹線・拠点から補助幹線・生活街路がにょきにょき伸びる）
-  const streetsAdded = world.streets ? world.streets.step(world) : 0;
+// 協調的フレーム分割ランナー：大規模都市（4,000セル以上・1億人規模）でも1フレームあたり予算時間以内で
+// 月次シミュレーションを段階実行し、パン・ズーム・描画の60fps応答性を維持する
+export function createSimRunner(initialGame = null) {
+  let target = initialGame;
+  let stage = 0;
+  let state = null;
+  let startSig = '';
 
-  // Stage 2.6: 道路の付帯設備（街路樹・防音壁など）の沿道への効果
-  applyRoadsideAmenity(world);
-  // 植林（D7）：周辺の森の量
-  applyForest(world);
+  const reset = (nextGame = target) => {
+    target = nextGame;
+    stage = 0;
+    state = null;
+    startSig = '';
+  };
 
-  // Stage 3: 地価・需要・250mセル連続成長
-  const { demand, tazCtx } = stepLandUse(world, accessInfo, { satisfaction: game.satisfaction?.overall, policy: game.policy });
-  // Stage 3.2: 市民の属性（居住年数を進めて年齢構成・大卒率を集計）
-  ageCells(world.mesh);
-  world.demographics = computeDemographics(world);
-
-  // Stage 4: Node単位OD推計・多項ロジット分担・交通配分・混雑率還元
-  const traffic = stepTraffic(world, network, accessInfo, { policy: game.policy, regionId: game.regionId });
-
-  // Stage 5: 財政収支・統計集計
-  stepEconomy(game, { demand, traffic, tazCtx });
-
-  // Stage 5.2: 車両の購入・売却・耐用年数での更新（月1回）
-  const fleetEvents = settleFleet(game, { advanceMonth: true });
-
-  // Stage 5.5: 地方債の元利償還（月1回）
-  const debt = serviceDebt(game);
-  game.interestPaidAnnual = Math.round(debt.interest * 12);
-
-  const stats = game.stats;
-  // Stage 6: 住民満足度・称号/実績判定
-  computeSatisfaction(game);
-
-  game.monthIndex++;
-  const events = checkProgress(game);
-  if (game.monthIndex % SNAPSHOT_INTERVAL === 0) recordSnapshot(game);
-  // サンドボックス（D9）：資金は無限
-  refillSandboxMoney(game);
-  return { network, accessInfo, demand, tazCtx, traffic, stats, streetsAdded, events, fleetEvents };
+  return {
+    reset,
+    setGame(nextGame) {
+      if (nextGame !== target) reset(nextGame);
+    },
+    inProgress: () => stage > 0,
+    currentStage: () => stage,
+    // 1ステージだけ進める（テスト・詳細制御用）
+    stepStage(gameOverride = null) {
+      if (gameOverride && gameOverride !== target) reset(gameOverride);
+      if (!target) return { done: false, stage: 0, result: null };
+      if (stage > 0 && worldMutationSig(target) !== startSig) {
+        stage = 0;
+        state = null;
+      }
+      if (stage === 0) {
+        state = {};
+        startSig = worldMutationSig(target);
+      }
+      runStage(target, state, stage);
+      stage++;
+      if (stage >= SIM_STAGE_COUNT) {
+        const result = state.result;
+        stage = 0;
+        state = null;
+        startSig = '';
+        return { done: true, stage: SIM_STAGE_COUNT, result };
+      }
+      return { done: false, stage, result: null };
+    },
+    // 指定ミリ秒のフレーム予算内で進めるだけ進める（最低1ステージは前進）
+    stepBudget(budgetMs = 14, gameOverride = null) {
+      if (gameOverride && gameOverride !== target) reset(gameOverride);
+      if (!target) return { done: false, stage: 0, result: null };
+      const t0 = typeof performance !== 'undefined' ? performance.now() : Date.now();
+      let out = null;
+      while (true) {
+        out = this.stepStage();
+        if (out.done) return out;
+        const now = typeof performance !== 'undefined' ? performance.now() : Date.now();
+        if (now - t0 >= budgetMs) return out;
+      }
+    },
+  };
 }
 
 // ロード復元時・編集直後に monthIndex や所持金・履歴を進めずに派生状態を再計算する
 export function recomputeDerivedState(game) {
+  game._simResetNonce = (game._simResetNonce || 0) + 1;
   const savedMoney = game.money;
   const savedHistLen = (game.history || []).length;
   const isNationwide = !!getRegion(game.regionId).nationwide;

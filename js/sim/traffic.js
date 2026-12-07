@@ -700,18 +700,35 @@ export function stepTraffic(world, network, accessInfo, { policy = null, regionI
   // 一般道の交差点・JCT の交通量（流入道路の断面交通量から）
   updateJunctionLoads(graph);
 
-  // 4. ノード混雑率を 250m セルへ還元（O(N)）
+  // 4. ノード混雑率を 250m セルへ還元（O(N)、キャッシュ一致時は Map 検索ゼロ）
+  const M = accessNodes.length;
+  const nodeAreaCongArr = new Float32Array(M);
   const nodeAreaCong = new Map();
-  for (let i = 0; i < accessNodes.length; i++) {
+  for (let i = 0; i < M; i++) {
     const n = accessNodes[i];
     let maxEdgeCong = n.congestion || 0;
     for (const e of graph.edgesOf(n.id)) {
       if (e.congestion > maxEdgeCong) maxEdgeCong = e.congestion;
     }
-    nodeAreaCong.set(n.id, clamp(maxEdgeCong, 0, 1.5));
+    const c = clamp(maxEdgeCong, 0, 1.5);
+    nodeAreaCongArr[i] = c / 1.5;
+    nodeAreaCong.set(n.id, c);
   }
 
+  const feederTag = accessInfo.feederTag || 0;
   for (const cell of mesh.cells.values()) {
+    if (feederTag && cell._fTag === feederTag) {
+      const entry = cell._feeder;
+      if (!entry) {
+        cell.congestion = 0;
+        cell.parkRatio = 0;
+      } else {
+        cell.congestion = entry.congAi >= 0 ? nodeAreaCongArr[entry.congAi] : 0;
+        const pnode = entry.parkNode;
+        cell.parkRatio = pnode && pnode.carArrivals > 50 ? Math.round((pnode.parkRatio || 0) * 100) / 100 : 0;
+      }
+      continue;
+    }
     const nid = cell.access.nearestRailNode || cell.access.nearestRoadNode || cell.access.nearestNodeId;
     cell.congestion = nid ? clamp((nodeAreaCong.get(nid) || 0) / 1.5, 0, 1) : 0;
     const pn = cell.access.nearestRoadNode || cell.access.nearestNodeId;

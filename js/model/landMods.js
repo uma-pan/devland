@@ -72,30 +72,48 @@ function resampleCell(world, gx, gy) {
 }
 
 // 毎月：セルの森フラグを付け、1km TAZ ごとの周辺（3×3）の森の数を返す
+const tazInt = (tx, ty) => (tx + 1048576) * 2097152 + (ty + 1048576);
 export function applyForest(world) {
   createLandMods(world);
+  const near = new Map();
+  if (world.forest.size === 0) {
+    if (world._hadForest) {
+      for (const c of world.mesh.cells.values()) {
+        c.forest = false;
+        c.forestNear = 0;
+      }
+      world._hadForest = false;
+    }
+    return near;
+  }
+  world._hadForest = true;
   const byTaz = new Map();
   for (const k of world.forest) {
-    const [gx, gy] = k.split(',').map(Number);
-    const [tx, ty] = tazCoords(gx, gy, TAZ_STRIDE);
-    const tk = `${tx},${ty}`;
-    byTaz.set(tk, (byTaz.get(tk) || 0) + 1);
+    const comma = k.indexOf(',');
+    const gx = Number(k.slice(0, comma));
+    const gy = Number(k.slice(comma + 1));
+    const tx = gx >> 2, ty = gy >> 2;
+    const tk = tazInt(tx, ty);
+    let rec = byTaz.get(tk);
+    if (!rec) { rec = { tx, ty, n: 0 }; byTaz.set(tk, rec); }
+    rec.n++;
   }
-  const near = new Map();
-  for (const [tk, n] of byTaz) {
-    const [tx, ty] = tk.split(',').map(Number);
+  const nearInt = new Map();
+  for (const { tx, ty, n } of byTaz.values()) {
     for (let dx = -1; dx <= 1; dx++) {
       for (let dy = -1; dy <= 1; dy++) {
         const w = dx === 0 && dy === 0 ? 1 : 0.5;
-        const key = `${tx + dx},${ty + dy}`;
-        near.set(key, (near.get(key) || 0) + n * w);
+        const ntx = tx + dx, nty = ty + dy;
+        const ik = tazInt(ntx, nty);
+        const v = (nearInt.get(ik) || 0) + n * w;
+        nearInt.set(ik, v);
+        near.set(`${ntx},${nty}`, v);
       }
     }
   }
   for (const c of world.mesh.cells.values()) {
     c.forest = world.forest.has(c.key);
-    const [tx, ty] = tazCoords(c.gx, c.gy, TAZ_STRIDE);
-    c.forestNear = near.get(`${tx},${ty}`) || 0;
+    c.forestNear = nearInt.get(tazInt(c.gx >> 2, c.gy >> 2)) || 0;
   }
   return near;
 }
