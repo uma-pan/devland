@@ -12,6 +12,7 @@ import { STOCKS, SERVICE_TYPES, SERVICE_TYPE_IDS, DEFAULT_STOCK_FOR_KIND, DEFAUL
 import { lineRunTimes, trainsNeeded, isLoopLine, TURN_MIN } from '../model/operations.js';
 import { busNodeFor, roadRoute, routePolyline, projectS, BUS_STOP_MERGE_KM, BUS_FARE_YEN } from '../model/bus.js';
 import { toXY } from '../geo.js';
+import { headwayEvenness, suggestOffsets } from '../model/groups.js';
 
 // 運行パターンのプリセット（細かい調整の出発点）
 const PRESETS = {
@@ -34,7 +35,7 @@ export function createLineEditor({ getGame, transitLayer, log, formatYen, format
   const graph = () => getGame()?.world?.graph;
 
   function fresh() {
-    return { editId: null, name: '', color: transit()?.nextColor() || LINE_COLORS[0], stops: [], tph: DEFAULT_TPH, tphOff: null, fare: 1.0, consist: 1, first: DEFAULT_FIRST_HOUR, last: DEFAULT_LAST_HOUR, express: false, stock: null, svcType: 'local', surcharge: null, mode: lastMode, extraStops: [], removedStops: [] };
+    return { editId: null, name: '', color: transit()?.nextColor() || LINE_COLORS[0], stops: [], tph: DEFAULT_TPH, tphOff: null, fare: 1.0, consist: 1, first: DEFAULT_FIRST_HOUR, last: DEFAULT_LAST_HOUR, express: false, stock: null, svcType: 'local', surcharge: null, mode: lastMode, extraStops: [], removedStops: [], group: '', offsetMin: 0 };
   }
   // 草案の運行設定を系統と同じ形にする（tphOff null＝終日同じ）
   const svcOf = (d) => ({ tph: d.tph, tphOff: d.tphOff ?? undefined, fare: d.fare, consist: d.consist || 1, first: d.first ?? DEFAULT_FIRST_HOUR, last: d.last ?? DEFAULT_LAST_HOUR });
@@ -137,6 +138,26 @@ export function createLineEditor({ getGame, transitLayer, log, formatYen, format
     redraw();
   }
 
+  // 同じグループのほかの系統（確定済み）
+  function groupMates(d) {
+    const name = (d?.group || '').trim();
+    if (!name) return [];
+    return (transit()?.all() || []).filter((l) => l.group === name && l.id !== d.editId && l.valid && !l.mode);
+  }
+  // グループ全体の発車時刻を等間隔になるようにずらす（確定済みの系統は即反映、編集中の系統は草案に）
+  function evenGroup(d) {
+    const mates = groupMates(d);
+    const self = d.editId ? transit()?.get(d.editId) : null;
+    const lines = self ? [...mates, { ...self, tph: d.tph }] : mates;
+    if (lines.length < 2) { log('同じグループに系統が 2 つ以上必要です'); return; }
+    const offs = suggestOffsets(lines);
+    for (const l of mates) if (offs.has(l.id)) transit().update(l.id, { offsetMin: offs.get(l.id) });
+    if (self && offs.has(self.id)) d.offsetMin = offs.get(self.id);
+    const ev = headwayEvenness(lines.map((l) => ({ ...l, offsetMin: offs.get(l.id) ?? l.offsetMin })));
+    log(`🕒 グループ「${d.group}」の発車時刻を揃えました（等間隔度 ${Math.round(ev.evenness * 100)}%）`);
+    onTransitChanged({});
+  }
+
   // 編集中の系統が今受けている追い越し待ち（確定済みの系統のみ・ダイヤに赤帯で描く）
   function diagOvertakes(d) {
     const l = d?.editId ? transit()?.get(d.editId) : null;
@@ -184,7 +205,7 @@ export function createLineEditor({ getGame, transitLayer, log, formatYen, format
     if (draft.stops.length < 2) { log('停車駅を2つ以上選んでください'); return; }
     const p = preview();
     if (!p?.route?.valid) { log(isBus(draft) ? '一般道でつながっていません' : '停車駅の間で線路がつながっていません'); return; }
-    const spec = { name: draft.name.trim(), color: draft.color, stops: draft.stops, ...svcOf(draft), tphOff: draft.tphOff ?? null, express: !!draft.express, stock: p.stockId, svcType: draft.svcType || (draft.express ? 'rapid' : 'local'), surcharge: draft.surcharge, mode: draft.mode || null, extraStops: draft.extraStops || [], removedStops: draft.removedStops || [] };
+    const spec = { name: draft.name.trim(), color: draft.color, stops: draft.stops, ...svcOf(draft), tphOff: draft.tphOff ?? null, express: !!draft.express, stock: p.stockId, svcType: draft.svcType || (draft.express ? 'rapid' : 'local'), surcharge: draft.surcharge, mode: draft.mode || null, extraStops: draft.extraStops || [], removedStops: draft.removedStops || [], group: (draft.group || '').trim() || null, offsetMin: draft.offsetMin || 0 };
     if (nonRail(draft)) spec.consist = 1;
     let line;
     if (draft.editId && t.get(draft.editId)) {
@@ -216,7 +237,7 @@ export function createLineEditor({ getGame, transitLayer, log, formatYen, format
   function edit(id) {
     const l = transit()?.get(id);
     if (!l) return;
-    draft = { editId: l.id, name: l.name, color: l.color, stops: [...l.stops], tph: l.tph, tphOff: l.tphOff ?? null, fare: l.fare, consist: l.consist || 1, first: l.first ?? DEFAULT_FIRST_HOUR, last: l.last ?? DEFAULT_LAST_HOUR, express: !!l.express, stock: l.stock || null, svcType: l.svcType || (l.express ? 'rapid' : 'local'), surcharge: l.surcharge ?? null, mode: l.mode || null, extraStops: [...(l.extraStops || [])], removedStops: [...(l.removedStops || [])] };
+    draft = { editId: l.id, name: l.name, color: l.color, stops: [...l.stops], tph: l.tph, tphOff: l.tphOff ?? null, fare: l.fare, consist: l.consist || 1, first: l.first ?? DEFAULT_FIRST_HOUR, last: l.last ?? DEFAULT_LAST_HOUR, express: !!l.express, stock: l.stock || null, svcType: l.svcType || (l.express ? 'rapid' : 'local'), surcharge: l.surcharge ?? null, mode: l.mode || null, extraStops: [...(l.extraStops || [])], removedStops: [...(l.removedStops || [])], group: l.group || '', offsetMin: l.offsetMin || 0 };
     redraw();
   }
 
@@ -266,6 +287,7 @@ export function createLineEditor({ getGame, transitLayer, log, formatYen, format
       }
     }
     else if (act === 'diagram') diagOpen = !diagOpen;
+    else if (act === 'even') evenGroup(d);
     else if (act === 'undo') d.stops.pop();
     else if (act === 'reverse') d.stops.reverse();
     else if (act === 'clear') draft = null;
@@ -291,6 +313,7 @@ export function createLineEditor({ getGame, transitLayer, log, formatYen, format
     else if (key === 'last') d.last = clamp(Math.round(v), LAST_HOUR_RANGE[0], LAST_HOUR_RANGE[1]);
     else if (key === 'surcharge') d.surcharge = clamp(Math.round(v) / 100, 0, SURCHARGE_MAX);
     else if (key === 'stock') d.stock = STOCKS[v] ? v : null;
+    else if (key === 'offset') d.offsetMin = clamp(Math.round(v), 0, 59);
   }
   // ドラッグ中は再描画せずラベルだけ更新する（再描画するとスライダーがつかめなくなる）
   function rangeText(key, v, kind) {
@@ -301,6 +324,7 @@ export function createLineEditor({ getGame, transitLayer, log, formatYen, format
       return `${v}${st.unit}・定員${Math.round(st.capPerCar * v)}人`;
     }
     if (key === 'surcharge') return `+${v}%`;
+    if (key === 'offset') return `${v}分`;
     return String(v);
   }
 
@@ -311,6 +335,8 @@ export function createLineEditor({ getGame, transitLayer, log, formatYen, format
       if (out) out.textContent = rangeText(r.dataset.lineRange, Number(r.value), r.dataset.kind);
       return true;
     }
+    const gi = e.target.closest('[data-line-group]');
+    if (gi) { ensure().group = gi.value.slice(0, 40); return true; }
     const el = e.target.closest('[data-line-input]');
     if (!el) return false;
     ensure().name = el.value.slice(0, 24);
@@ -319,6 +345,7 @@ export function createLineEditor({ getGame, transitLayer, log, formatYen, format
 
   // 系統一覧の名前欄で直接改名（確定時）
   function handleChange(e) {
+    if (e.target.closest('[data-line-group]')) { redraw(); return true; }
     const r = e.target.closest('[data-line-range]');
     if (r && r.dataset.lineRange === 'stock') {
       ensure().stock = STOCKS[r.value] ? r.value : null;
@@ -470,7 +497,15 @@ export function createLineEditor({ getGame, transitLayer, log, formatYen, format
       ${nonRail(d) ? '' : `<div class="ln-row"><span class="dd-lbl">種別</span><div class="seg">${SERVICE_TYPE_IDS.map((k) => `<button type="button" data-line-act="svc" data-v="${k}" class="${(d.svcType || (d.express ? 'rapid' : 'local')) === k ? 'on' : ''}" title="${SERVICE_TYPES[k].stopsAll ? '経路上の駅すべてに停車' : 'クリックした駅だけに停車して所要時間を短縮'}${SERVICE_TYPES[k].surcharge ? '・料金券（運賃に上乗せ）を取れる' : ''}">${SERVICE_TYPES[k].name}</button>`).join('')}</div></div>`}
       ${p?.allowed ? `<div class="ln-row"><span class="dd-lbl">車種</span><select data-line-range="stock">${p.allowed.map((k) => `<option value="${k}"${k === p.stockId ? ' selected' : ''}>${STOCKS[k].name}（${STOCKS[k].vmax}km/h・${STOCKS[k].capPerCar}人/${STOCKS[k].unit}）</option>`).join('')}</select></div>` : ''}
       ${SERVICE_TYPES[d.svcType]?.surcharge ? `<div class="ln-row"><span class="dd-lbl" title="特急料金・ライナー券。収入は増えるが、乗客は運賃が高いほど避ける">料金券</span>${slider('surcharge', Math.round((d.surcharge ?? DEFAULT_SURCHARGE[d.svcType] ?? 0) * 100), 0, SURCHARGE_MAX * 100, 10, Math.round((d.surcharge ?? DEFAULT_SURCHARGE[d.svcType] ?? 0) * 100), 10)}<small class="muted">（運賃への上乗せ）</small></div>` : ''}
-      ${info}${diagOpen && p?.route?.valid && !p.bus && !p.ferry ? `<div class="dg-box"><div class="dd-lbl">📈 ダイヤグラム（ラッシュ時の1時間・実線＝下り／破線＝上り・${d.tph}本/時・${SERVICE_TYPES[d.svcType || (d.express ? 'rapid' : 'local')].short}）</div>${diagramSVG(g, p.route, { tph: d.tph, color: d.color, overtakes: diagOvertakes(d) })}${diagOvertakes(d).length ? '<p class="muted small"><span style="color:#ef4444">■</span> 追い越せず遅い列車の後ろを走る区間。途中駅を 2 面 4 線（待避線）にすると解消します</p>' : ''}</div>` : ''}${sectionLoadHTML(d)}
+      ${nonRail(d) ? '' : (() => {
+        const groups = [...new Set((t.all() || []).map((l) => l.group).filter(Boolean))];
+        const mates = groupMates(d);
+        const ev = mates.length && d.editId ? headwayEvenness([...mates, { ...t.get(d.editId), tph: d.tph, offsetMin: d.offsetMin || 0 }]) : null;
+        return `<div class="ln-row"><span class="dd-lbl" title="本線・区間運転・支線直通などをまとめて、損益・本数・発車間隔を比べる">グループ</span><input class="ln-name ln-group" data-line-group="1" list="lnGroups" maxlength="40" placeholder="例：本線系統（空欄＝なし）" value="${esc(d.group || '')}"><datalist id="lnGroups">${groups.map((x) => `<option value="${esc(x)}">`).join('')}</datalist>
+          ${mates.length ? `<small class="muted">同じグループ ${mates.length} 系統${ev ? `・共通駅の等間隔度 <b class="${ev.evenness < 0.5 ? 'neg' : 'pos'}">${Math.round(ev.evenness * 100)}%</b>（最大${Math.round(ev.maxGap)}分あく）` : ''}</small> <button type="button" class="mini-btn" data-line-act="even" title="グループの発車時刻を等間隔になるようにずらす">🕒 等間隔に揃える</button>` : ''}</div>
+          <div class="ln-row"><span class="dd-lbl" title="始発駅の発車時刻を毎時何分ずらすか（ダイヤグラムに反映）">発車のずらし</span>${slider('offset', d.offsetMin || 0, 0, 59, 1, d.offsetMin || 0, 1)}</div>`;
+      })()}
+      ${info}${diagOpen && p?.route?.valid && !p.bus && !p.ferry ? `<div class="dg-box"><div class="dd-lbl">📈 ダイヤグラム（ラッシュ時の1時間・実線＝下り／破線＝上り・${d.tph}本/時・${SERVICE_TYPES[d.svcType || (d.express ? 'rapid' : 'local')].short}）</div>${diagramSVG(g, p.route, { tph: d.tph, color: d.color, overtakes: diagOvertakes(d), offsetMin: d.offsetMin || 0, others: groupMates(d).map((l) => ({ route: l.route, tph: l.tph, color: l.color, offsetMin: l.offsetMin || 0 })) })}${diagOvertakes(d).length ? '<p class="muted small"><span style="color:#ef4444">■</span> 追い越せず遅い列車の後ろを走る区間。途中駅を 2 面 4 線（待避線）にすると解消します</p>' : ''}</div>` : ''}${sectionLoadHTML(d)}
       <div class="ln-row ln-actions">
         <button type="button" class="mini-btn" data-line-act="undo"${d.stops.length ? '' : ' disabled'}>↶ 1駅戻す</button>
         <button type="button" class="mini-btn" data-line-act="reverse"${d.stops.length > 1 ? '' : ' disabled'}>⇄ 反転</button>

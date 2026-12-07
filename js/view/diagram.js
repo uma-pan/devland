@@ -34,7 +34,9 @@ function nodeKm(graph, route) {
 }
 
 // overtakes: [{ fromId, toId, delayMin, slowName }] … 遅い列車の後ろにつかされる区間（赤帯）
-export function diagramSVG(graph, route, { tph = 6, color = '#2563eb', width = 380, height = 180, overtakes = [] } = {}) {
+// others: 同じグループの系統 [{ route, tph, color, offsetMin }] … 共通の駅を通る時刻で重ねて描く（等間隔かが見える）
+// offsetMin: この系統の発車時刻のずらし（分）
+export function diagramSVG(graph, route, { tph = 6, color = '#2563eb', width = 380, height = 180, overtakes = [], others = [], offsetMin = 0 } = {}) {
   if (!route?.valid) return '';
   const st = routeTimetable(graph, route);
   if (st.length < 2) return '';
@@ -75,8 +77,29 @@ export function diagramSVG(graph, route, { tph = 6, color = '#2563eb', width = 3
       paths += `<polyline points="${pts.join(' ')}" fill="none" stroke="${color}" stroke-width="1.4"${dashed ? ' stroke-dasharray="4 2"' : ''}/>`;
     }
   };
-  drawTrips(down, 0, false);
-  drawTrips(up, h / 2, true);
+  // 同じグループのほかの系統（細線）：この系統の駅軸に、共通の駅だけを結んで描く
+  const kmOf = new Map(st.map((s) => [s.id, s.km]));
+  for (const o of others) {
+    if (!o.route?.valid) continue;
+    const ost = routeTimetable(graph, o.route);
+    if (ost.length < 2) continue;
+    const oh = 60 / Math.max(1, o.tph || 1);
+    for (const [seq, off, dashed] of [[times(ost), o.offsetMin || 0, false], [times([...ost].reverse()), (o.offsetMin || 0) + oh / 2, true]]) {
+      const shared = seq.filter((p) => kmOf.has(p.s.id));
+      if (shared.length < 2) continue;
+      const otrip = seq[seq.length - 1].arr;
+      for (let t0 = off - Math.ceil(otrip / oh + 1) * oh; t0 < 60; t0 += oh) {
+        const pts = [];
+        for (const p of shared) {
+          pts.push(`${X(t0 + p.arr).toFixed(1)},${Y(kmOf.get(p.s.id)).toFixed(1)}`);
+          if (p.dep > p.arr) pts.push(`${X(t0 + p.dep).toFixed(1)},${Y(kmOf.get(p.s.id)).toFixed(1)}`);
+        }
+        paths += `<polyline points="${pts.join(' ')}" fill="none" stroke="${o.color || '#94a3b8'}" stroke-width="1" opacity=".75"${dashed ? ' stroke-dasharray="3 2"' : ''}/>`;
+      }
+    }
+  }
+  drawTrips(down, offsetMin, false);
+  drawTrips(up, offsetMin + h / 2, true);
 
   // 目盛り（10分ごと）と駅の横線
   let grid = '';

@@ -182,6 +182,8 @@ function computeTransitLineFinance(graph, transit) {
       consist: line.consist || 1,
       express: !!line.express,
       stockId: line.stockId || line.stock || null,
+      group: line.group || null,
+      offsetMin: line.offsetMin || 0,
       svcType: line.svcType || (line.express ? 'rapid' : 'local'),
       turnLimit: line.turnLimit || null,
       passDelayMin: line.passDelayMin || 0,

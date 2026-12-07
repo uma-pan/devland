@@ -1,4 +1,5 @@
 // 経営パネル：財政（収支内訳・地方債）・路線収支ランキング・目標（称号/実績）・住民満足度
+import { summarizeGroups } from '../model/groups.js';
 import { INFRA_EDGES } from '../config/constants.js';
 import { MILESTONES, ACHIEVEMENTS, BOND_AMOUNTS, BOND_TERM_MONTHS } from '../config/progression.js';
 import { creditInfo, quoteBondRate, issueBond, repayBond, difficultyOf, annualDebtService } from '../sim/finance.js';
@@ -331,7 +332,15 @@ export function createGovPanelController({ containerEl, toggleBtnEl, getGame, fo
     const sorted = [...all].sort((a, b) => b.profit - a.profit);
     // 行内の数値入力（1刻みで細かく設定）
     const num = (l, key, val, min, max, step, title) => `<input type="number" class="line-num" data-line-param="${key}" data-line-id="${esc(l.lineId)}" value="${val}" min="${min}" max="${max}" step="${step}" title="${title}">`;
-    return `${head}
+    const groups = summarizeGroups(all, game.world.transit);
+    const groupBox = groups.length ? `<div class="admin-table-wrap"><table class="admin-table line-table group-table">
+        <thead><tr><th>系統グループ</th><th>系統</th><th title="グループのラッシュ時の本数の合計">本数計</th><th>利用者</th><th>最大混雑</th><th title="共通の駅での発車間隔のそろい具合（100%＝等間隔）">等間隔度</th><th>営業損益</th></tr></thead>
+        <tbody>${groups.map((g) => `<tr><td><b>${esc(g.name)}</b></td><td>${g.rows.map((r) => `<span class="line-swatch" style="background:${r.color}" title="${esc(r.name)}"></span>`).join('')} ${g.rows.length}</td>
+          <td>${g.tph}本/時</td><td>${formatPeople(g.riders)}/日</td><td>${pct(g.maxCong)}</td>
+          <td class="${g.headway.evenness < 0.5 ? 'minus' : 'plus'}" title="${g.headway.stationId ? `${esc(game.world.graph.getNode(g.headway.stationId)?.name || '')}で最大${Math.round(g.headway.maxGap)}分あく` : ''}">${Math.round(g.headway.evenness * 100)}%</td>
+          <td class="${g.profit < 0 ? 'minus' : 'plus'}">${g.profit >= 0 ? '+' : ''}${formatYen(g.profit)}</td></tr>`).join('')}</tbody></table></div>
+        <p class="muted small" style="margin:4px 0 10px">グループは系統の編集で設定します。「🕒 等間隔に揃える」で発車時刻のずらしを自動で調整できます。</p>` : '';
+    return `${head}${groupBox}
       <p class="muted small" style="margin:0 0 8px">系統の営業損益 合計 <b class="${total < 0 ? 'minus' : 'plus'}">${total >= 0 ? '+' : ''}${formatYen(total)}</b>／年（運賃 − 駅・車両運行費 − 線路維持費の按分）</p>
       <div class="admin-table-wrap"><table class="admin-table line-table">
         <thead><tr><th>系統</th><th>延長・駅</th><th title="ラッシュ時（7〜9時・17〜19時）の本数">ラッシュ</th><th title="日中・夜間の本数">日中</th><th>運賃%</th><th>両数</th><th>利用者</th><th>混雑</th><th>営業損益</th><th></th></tr></thead>
