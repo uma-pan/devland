@@ -3,6 +3,7 @@ import { toXY, toLL, distKm, pathLengthKm } from '../geo.js';
 import { INFRA_EDGES, INFRA_NODES, TRANSFER_RULES } from '../config/constants.js';
 import { evaluateInfraEdge, evaluateUpgradeCost } from './cost.js';
 import { JUNCTION_FORMS, junctionType, formsFor, formCost, formUpkeep, formCapMult } from './junctions.js';
+import { PASSAGE_KINDS, passageEndpointOk, passageLinks } from './passages.js';
 
 function segProject(p, a, b) {
   const dx = b[0] - a[0];
@@ -118,6 +119,7 @@ export class InfraGraph {
     this._transferCacheVer = -1;
     this._crossings = [];
     this._interactionVer = -1;
+    this.passages = []; // 乗換連絡通路 [{ id, a, b, kind }]
   }
 
   clear() {
@@ -126,8 +128,29 @@ export class InfraGraph {
     this.adj.clear();
     this.nextNodeNum = 1;
     this.nextEdgeNum = 1;
+    this.passages = [];
     this._version++;
     this._transferCache = null;
+  }
+
+  // ---------- 乗換連絡通路 ----------
+  addPassage(a, b, kind) {
+    if (a === b || !passageEndpointOk(this.getNode(a)) || !passageEndpointOk(this.getNode(b)) || !PASSAGE_KINDS[kind]) return null;
+    if (this.passages.some((p) => (p.a === a && p.b === b) || (p.a === b && p.b === a))) return null;
+    let n = this.passages.length + 1;
+    while (this.passages.some((p) => p.id === `p${n}`)) n++;
+    const p = { id: `p${n}`, a, b, kind };
+    this.passages.push(p);
+    this._version++;
+    return p;
+  }
+
+  removePassage(id) {
+    const i = this.passages.findIndex((p) => p.id === id);
+    if (i < 0) return null;
+    const [p] = this.passages.splice(i, 1);
+    this._version++;
+    return p;
   }
 
   _allocNodeId() {
@@ -203,6 +226,7 @@ export class InfraGraph {
     }
     this.nodes.delete(nodeId);
     this.adj.delete(nodeId);
+    this.passages = this.passages.filter((p) => p.a !== nodeId && p.b !== nodeId);
     this._version++;
     return { node, removedEdges };
   }
@@ -765,6 +789,7 @@ export class InfraGraph {
   getTransferLinks() {
     const rule = this._ruleTransferLinks();
     const extra = (this.serviceLinks || []).filter((l) => this.nodes.has(l.from) && this.nodes.has(l.to));
+    if (this.passages.length) extra.push(...passageLinks(this));
     return extra.length ? rule.concat(extra) : rule;
   }
 
@@ -886,6 +911,7 @@ export class InfraGraph {
     return {
       nextNodeNum: this.nextNodeNum,
       nextEdgeNum: this.nextEdgeNum,
+      passages: this.passages.length ? this.passages.map((p) => ({ ...p })) : undefined,
       nodes: [...this.nodes.values()].map((n) => ({
         id: n.id,
         kind: n.kind,
@@ -943,6 +969,7 @@ export class InfraGraph {
         oneway: e.ow != null ? !!e.ow : null,
       });
     }
+    this.passages = (data.passages || []).filter((p) => this.nodes.has(p.a) && this.nodes.has(p.b)).map((p) => ({ ...p }));
     // 交差点の形式（道路がそろってから容量・維持費を反映）
     for (const n of this.nodes.values()) {
       if (n.control && JUNCTION_FORMS[n.control === 'interchange' ? 'cloverleaf' : n.control]) {

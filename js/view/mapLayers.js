@@ -294,7 +294,7 @@ export function initWorldLayers(map) {
 
   initMeshLayers(map);
 
-  for (const id of ['local-streets', 'buildings-3d', 'special-buildings-3d', 'hub-buildings-3d', 'infra-edges', 'infra-nodes', 'infra-crossings', 'draft', 'brush', 'snap']) {
+  for (const id of ['local-streets', 'buildings-3d', 'special-buildings-3d', 'hub-buildings-3d', 'infra-edges', 'infra-nodes', 'infra-crossings', 'passages', 'draft', 'brush', 'snap']) {
     if (!map.getSource(id)) {
       const opts = (id === 'buildings-3d' || id === 'local-streets')
         ? { type: 'geojson', data: EMPTY, buffer: 48, tolerance: 0.5 }
@@ -643,6 +643,24 @@ export function initWorldLayers(map) {
       'line-dasharray': [1, 2],
     },
   });
+
+  // 乗換連絡通路：地下通路は紫の破線、デッキは白縁の実線
+  for (const [kind, color, dash] of [['underground', '#a855f7', [1.2, 0.8]], ['deck', '#f8fafc', null]]) {
+    map.addLayer({
+      id: `passages-${kind}`,
+      type: 'line',
+      source: 'passages',
+      minzoom: 11,
+      filter: ['==', ['get', 'kind'], kind],
+      layout: { 'line-cap': 'round', 'line-join': 'round' },
+      paint: {
+        'line-color': color,
+        'line-width': ['interpolate', ['linear'], ['zoom'], 11, 1.5, 15, 5],
+        'line-opacity': 0.9,
+        ...(dash ? { 'line-dasharray': dash } : {}),
+      },
+    });
+  }
 
   // 地上鉄道×地上道路の踏切マーカー（黄×黒の警戒バッジ：高架化・地下化で消滅）
   map.addLayer({
@@ -1247,6 +1265,10 @@ export function updateGraphLayers(map, graph, { force = false } = {}) {
   map.getSource('infra-edges')?.setData(edges);
   map.getSource('infra-nodes')?.setData(nodes);
   map.getSource('infra-crossings')?.setData(crossings);
+  map.getSource('passages')?.setData({ type: 'FeatureCollection', features: (graph.passages || []).map((p) => {
+    const a = graph.getNode(p.a), b = graph.getNode(p.b);
+    return a && b ? { type: 'Feature', properties: { id: p.id, kind: p.kind }, geometry: { type: 'LineString', coordinates: [a.ll, b.ll] } } : null;
+  }).filter(Boolean) });
   map.getSource('hub-buildings-3d')?.setData(hubGeo);
   layerState.graphTopoVer = graph._version;
   layerState.hubGeo = hubGeo;

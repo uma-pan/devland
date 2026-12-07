@@ -14,6 +14,7 @@ import { STATION_LEVELS } from '../sim/stationInfo.js';
 import { TURNBACK_TPH } from '../model/operations.js';
 import { JUNCTION_FORMS, junctionType, formOf, formsFor, formCost, formUpkeep, formCapMult, junctionDelayMin, junctionDelayBreakdown, junctionEdgeDelayMin, isBuiltIC, rampLinks } from '../model/junctions.js';
 import { planOverpass } from '../model/overpass.js';
+import { PASSAGE_KINDS, passageCandidates, passageEndpointOk, passageLengthKm, passageTimeMin, walkTransferMin } from '../model/passages.js';
 
 // 一方通行の切り替え・向きの反転（ランプは既定で一方通行）
 function renderOneway(g, e) {
@@ -161,6 +162,23 @@ function renderStationLevels(n, formatYen) {
     return `<button type="button" class="st-lv${on ? ' on' : ''}" data-station-level="${s.level}" data-node-id="${esc(n.id)}"${on ? ' disabled' : ''}><b>${s.name}</b><small>容量${(def.capacity * s.level / 10000).toFixed(0)}万/日・折返${TURNBACK_TPH[s.level]}本/時${s.level >= 2 ? '・待避可' : ''}・${sub}</small></button>`;
   }).join('');
   return `<div class="st-levels"><div class="upgrade-title"><span>🏗️ 駅の拡張（ホーム増設）</span></div>${btns}${n.turnCap ? `<p class="muted small">終点として折り返す列車：<b class="${(n.turnTph || 0) > n.turnCap ? 'bad' : ''}">${Math.round(n.turnTph || 0)}</b> / ${n.turnCap} 本/時</p>` : ''}<p class="muted small">2 面 4 線以上は待避線があり、速い列車が遅い列車を追い越せます。駅が混むと周辺の混雑・満足度が悪化し、乗客も鉄道を避けます。</p></div>`;
+}
+
+// 乗換連絡通路（地下通路・ペデストリアンデッキ）
+function renderPassages(g, n, formatYen) {
+  if (!passageEndpointOk(n)) return '';
+  const mine = (g.passages || []).filter((p) => p.a === n.id || p.b === n.id);
+  const cands = passageCandidates(g, n.id).slice(0, 5);
+  if (!mine.length && !cands.length) return '';
+  const rows = mine.map((p) => {
+    const o = g.getNode(p.a === n.id ? p.b : p.a);
+    if (!o) return '';
+    const len = passageLengthKm(n, o);
+    const k = PASSAGE_KINDS[p.kind];
+    return `<li><span>${k.icon} ${esc(o.name || o.id)}<small class="muted">（${k.name}・${Math.round(len * 1000)}m・乗換 ${passageTimeMin(p.kind, len).toFixed(1)}分／徒歩 ${walkTransferMin(n, o).toFixed(0)}分）</small></span><button type="button" class="mini-btn" data-passage-remove="${esc(p.id)}" title="撤去">撤去</button></li>`;
+  }).join('');
+  const cr = cands.map((c) => `<li><span>${esc(c.name)}<small class="muted">（${Math.round(c.lenKm * 1000)}m・いまは徒歩 ${c.walkMin.toFixed(0)}分）</small></span><span class="psg-btns">${c.options.map((o) => `<button type="button" class="mini-btn" data-passage-build="${o.kind}" data-node-id="${esc(n.id)}" data-to="${esc(c.id)}" title="${PASSAGE_KINDS[o.kind].name}：乗換 ${o.timeMin.toFixed(1)}分">${PASSAGE_KINDS[o.kind].icon} ${o.timeMin.toFixed(1)}分・${formatYen(o.cost)}</button>`).join('')}</span></li>`).join('');
+  return `<div class="passages"><div class="upgrade-title"><span>🚶 乗換連絡通路</span></div>${rows ? `<ul class="psg-list">${rows}</ul>` : ''}${cr ? `<p class="muted small">近くの駅・空港・港と通路で結ぶと、乗換時間が短くなります（🚇 地下通路は動く歩道つき、🌉 デッキは安価）。</p><ul class="psg-list">${cr}</ul>` : ''}</div>`;
 }
 
 const pct = (x) => `${Math.round((x || 0) * 100)}%`;
@@ -433,7 +451,7 @@ export function renderInspector({ el, game, selected, formatYen, formatPeople, o
         <button type="button" class="mini-btn" data-hub-rotate="-5" data-node-id="${esc(n.id)}">⟳ 5°</button>
         <button type="button" class="mini-btn" data-hub-rotate="5" data-node-id="${esc(n.id)}">⟲ 5°</button>
         <button type="button" class="mini-btn" data-hub-rotate="15" data-node-id="${esc(n.id)}" title="15°反時計回り">⟲ 15°</button>
-        <button type="button" class="mini-btn" data-hub-rotate="90" data-node-id="${esc(n.id)}" title="90°回転">↻ 90°</button></div>` : ''}${svc.warn}${renderStationODHTML(game, n, formatPeople)}${renderStationLevels(n, formatYen)}${n.kind === 'ic' ? renderJunctionForms(g, n, formatYen) : ''}${n.kind === 'ic' ? `<p class="muted small">${g.edgesOf(n.id).some((e) => INFRA_EDGES[e.kind]?.directAccess) ? '一般道が直結しています。' : rampLinks(g).some((r) => r.from === n.id) ? '近くの一般道とランプで接続しています。' : '<span class="minus">一般道とつながっていません。</span>道路ツールで一般道をこのICまで引くと高速に乗り降りできます。'}</p>` : ''}${congPct >= 95 ? '<p class="warn-box">拠点の処理容量に近づいています。周辺にバイパス路線や別拠点を分散配置すると混雑が緩和します。</p>' : ''}${n.description ? `<p class="muted small">${esc(n.description)}</p>` : ''}${backBtn}`;
+        <button type="button" class="mini-btn" data-hub-rotate="90" data-node-id="${esc(n.id)}" title="90°回転">↻ 90°</button></div>` : ''}${svc.warn}${renderStationODHTML(game, n, formatPeople)}${renderStationLevels(n, formatYen)}${renderPassages(g, n, formatYen)}${n.kind === 'ic' ? renderJunctionForms(g, n, formatYen) : ''}${n.kind === 'ic' ? `<p class="muted small">${g.edgesOf(n.id).some((e) => INFRA_EDGES[e.kind]?.directAccess) ? '一般道が直結しています。' : rampLinks(g).some((r) => r.from === n.id) ? '近くの一般道とランプで接続しています。' : '<span class="minus">一般道とつながっていません。</span>道路ツールで一般道をこのICまで引くと高速に乗り降りできます。'}</p>` : ''}${congPct >= 95 ? '<p class="warn-box">拠点の処理容量に近づいています。周辺にバイパス路線や別拠点を分散配置すると混雑が緩和します。</p>' : ''}${n.description ? `<p class="muted small">${esc(n.description)}</p>` : ''}${backBtn}`;
     return;
   }
 

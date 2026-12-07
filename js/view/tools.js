@@ -3,6 +3,7 @@ import { distKm, arcThenStraight, headingAt, toXY, toLL } from '../geo.js';
 import { elevation, sampleTerrain, ensureAround, ensurePath } from '../terrain.js';
 import { corridorFrom, projectOnCorridor, planParallel, commitParallel, snapSToNode, PARALLEL_SPACING } from '../model/parallel.js';
 import { INFRA_EDGES, INFRA_NODES, INFRA_GRADES, MESH_ZONES } from '../config/constants.js';
+import { PASSAGE_KINDS, passageCost, passageLengthKm } from '../model/passages.js';
 import { SPECIAL_BUILDINGS, SPECIAL_BUILDING_LIST } from '../config/buildings.js';
 import { suggestFacilityName } from '../config/places.js';
 import { evaluateInfraEdge, evaluateUpgradeCost, resolveEdgeGrade } from '../model/cost.js';
@@ -1617,6 +1618,32 @@ export function createToolController({
     return { ok: true, cost };
   }
 
+  // 乗換連絡通路の建設・撤去
+  function buildPassage(a, b, kind) {
+    const game = getGame();
+    const g = game?.world?.graph;
+    const na = g?.getNode(a), nb = g?.getNode(b);
+    if (!na || !nb || !PASSAGE_KINDS[kind]) return { ok: false };
+    const cost = passageCost(kind, passageLengthKm(na, nb));
+    if (cost > game.money) {
+      log(`資金が足りません（連絡通路 ${formatYen(cost)}）`);
+      return { ok: false };
+    }
+    const r = commitGraphAction((gr) => gr.addPassage(a, b, kind), cost);
+    if (!r) return { ok: false };
+    log(`${PASSAGE_KINDS[kind].icon} ${na.name}〜${nb.name}に${PASSAGE_KINDS[kind].name}を整備しました（${formatYen(cost)}）`);
+    onChanged({ graph: true, top: true, info: true });
+    return { ok: true, cost };
+  }
+
+  function removePassage(id) {
+    const r = commitGraphAction((gr) => gr.removePassage(id), 0);
+    if (!r) return { ok: false };
+    log('連絡通路を撤去しました');
+    onChanged({ graph: true, top: true, info: true });
+    return { ok: true };
+  }
+
   // ---------- ツール切替・状態 ----------
   function setTool(t) {
     const game = getGame();
@@ -2464,6 +2491,8 @@ export function createToolController({
     setOption,
     upgradeEdges,
     upgradeStation,
+    buildPassage,
+    removePassage,
     setJunctionControl,
     buildOverpassAt,
     rotateHub,

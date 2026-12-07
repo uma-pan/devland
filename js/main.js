@@ -539,6 +539,18 @@ $('info').addEventListener('click', (e) => {
     if (res.ok) refreshInfo({ force: true });
     return;
   }
+  const psgB = e.target.closest('[data-passage-build]');
+  if (psgB && game) {
+    const res = tools.buildPassage(psgB.dataset.nodeId, psgB.dataset.to, psgB.dataset.passageBuild);
+    if (res.ok) refreshInfo({ force: true });
+    return;
+  }
+  const psgR = e.target.closest('[data-passage-remove]');
+  if (psgR && game) {
+    const res = tools.removePassage(psgR.dataset.passageRemove);
+    if (res.ok) refreshInfo({ force: true });
+    return;
+  }
   const stLv = e.target.closest('[data-station-level]');
   if (stLv && game) {
     const res = tools.upgradeStation(stLv.dataset.nodeId, Number(stLv.dataset.stationLevel));

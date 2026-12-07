@@ -9,6 +9,7 @@ import { StreetNetwork } from './streets.js';
 import { BuildingRegistry } from './buildings.js';
 import { POLICY_IDS } from '../config/policies.js';
 import { TransitLines, autoGenerateLines } from './lines.js';
+import { passagesMaintPerYear } from './passages.js';
 
 export const SAVE_VERSION = 4;
 
@@ -197,6 +198,7 @@ export function computeWorldUpkeep(world) {
   for (const e of world.graph.edges.values()) upkeep += e.upkeep || 0;
   for (const n of world.graph.nodes.values()) upkeep += n.upkeep || 0;
   if (world.buildings) upkeep += world.buildings.totalUpkeep();
+  upkeep += passagesMaintPerYear(world.graph);
   return upkeep;
 }
 
