@@ -7,6 +7,7 @@ import { PASSAGE_KINDS, passageCost, passageLengthKm } from '../model/passages.j
 import { DEPOT_LEVELS } from '../model/fleet.js';
 import { FREIGHT_YARD_COST } from '../model/freight.js';
 import { FLYOVER_COST } from '../model/operations.js';
+import { ROAD_EXTRAS, JUNCTION_OPTIONS, extraCost } from '../model/roadDetails.js';
 import { MODULES } from '../model/modules.js';
 import { SPECIAL_BUILDINGS, SPECIAL_BUILDING_LIST } from '../config/buildings.js';
 import { suggestFacilityName } from '../config/places.js';
@@ -1725,6 +1726,43 @@ export function createToolController({
     return { ok: true, cost };
   }
 
+  // 道路の付帯設備（D5）
+  function setRoadExtra(edgeId, extraId, on) {
+    const game = getGame();
+    const g = game?.world?.graph;
+    const e = g?.getEdge(edgeId);
+    const x = ROAD_EXTRAS[extraId];
+    if (!e || !x) return { ok: false };
+    const cost = on ? extraCost(e, extraId) : 0;
+    if (cost > game.money) {
+      log(`資金が足りません（${x.name} ${formatYen(cost)}）`);
+      return { ok: false };
+    }
+    const r = commitGraphAction((gr) => gr.setEdgeExtra(edgeId, extraId, on), cost);
+    if (!r) return { ok: false };
+    log(on ? `${x.icon} ${x.name}を設置しました（${formatYen(cost)}）` : `${x.name}を撤去しました`);
+    onChanged({ graph: true, top: true, info: true });
+    return { ok: true, cost };
+  }
+
+  // 交差点の制御（D5）
+  function setJunctionOption(nodeId, optId, on) {
+    const game = getGame();
+    const g = game?.world?.graph;
+    const o = JUNCTION_OPTIONS[optId];
+    if (!g?.getNode(nodeId) || !o) return { ok: false };
+    const cost = on ? o.cost : 0;
+    if (cost > game.money) {
+      log(`資金が足りません（${o.name} ${formatYen(cost)}）`);
+      return { ok: false };
+    }
+    const r = commitGraphAction((gr) => gr.setJunctionOption(nodeId, optId, on), cost);
+    if (!r) return { ok: false };
+    log(on ? `${o.icon} 交差点を「${o.name}」にしました${cost ? `（${formatYen(cost)}）` : ''}` : `交差点の「${o.name}」をやめました`);
+    onChanged({ graph: true, top: true, info: true });
+    return { ok: true, cost };
+  }
+
   // 鉄道の分岐点の立体交差化（D2）
   function setFlyover(nodeId, on) {
     const game = getGame();
@@ -2627,6 +2665,8 @@ export function createToolController({
     setDepot,
     setFreightYard,
     setFlyover,
+    setRoadExtra,
+    setJunctionOption,
     setModule,
     removePassage,
     setJunctionControl,

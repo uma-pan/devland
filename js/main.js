@@ -557,6 +557,18 @@ $('info').addEventListener('click', (e) => {
     if (res.ok) { recomputeDerivedState(game); refreshInfo({ force: true }); }
     return;
   }
+  const rx = e.target.closest('[data-road-extra]');
+  if (rx && game) {
+    const res = tools.setRoadExtra(rx.dataset.edgeId, rx.dataset.roadExtra, rx.dataset.on === '1');
+    if (res.ok) { recomputeDerivedState(game); refreshInfo({ force: true }); }
+    return;
+  }
+  const jo = e.target.closest('[data-jopt]');
+  if (jo && game) {
+    const res = tools.setJunctionOption(jo.dataset.nodeId, jo.dataset.jopt, jo.dataset.on === '1');
+    if (res.ok) { recomputeDerivedState(game); refreshInfo({ force: true }); }
+    return;
+  }
   const fo = e.target.closest('[data-flyover]');
   if (fo && game) {
     const res = tools.setFlyover(fo.dataset.nodeId, fo.dataset.flyover === '1');

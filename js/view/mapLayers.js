@@ -625,6 +625,48 @@ export function initWorldLayers(map) {
     },
   });
 
+  // 道路の付帯設備（D5）：街路樹（両脇の緑の点列）・防音壁（両脇の灰色の線）・バス専用レーン（赤い帯）
+  map.addLayer({
+    id: 'infra-road-trees',
+    type: 'line',
+    source: 'infra-edges',
+    minzoom: 11,
+    filter: ['==', ['get', 'tr'], 1],
+    layout: { 'line-cap': 'round', 'line-join': 'round' },
+    paint: {
+      'line-color': '#15803d',
+      'line-width': ['interpolate', ['linear'], ['zoom'], 11, 1.6, 15, 3.6],
+      'line-gap-width': ['interpolate', ['linear'], ['zoom'], 11, ['*', ['get', 'w'], 0.9], 15, ['*', ['get', 'w'], 3.4]],
+      'line-dasharray': [0.1, 2.2],
+    },
+  });
+  map.addLayer({
+    id: 'infra-road-wall',
+    type: 'line',
+    source: 'infra-edges',
+    minzoom: 10.5,
+    filter: ['==', ['get', 'nw'], 1],
+    layout: { 'line-cap': 'butt', 'line-join': 'round' },
+    paint: {
+      'line-color': '#64748b',
+      'line-width': ['interpolate', ['linear'], ['zoom'], 10.5, 0.8, 15, 2],
+      'line-gap-width': ['interpolate', ['linear'], ['zoom'], 10.5, ['*', ['get', 'w'], 0.7], 15, ['*', ['get', 'w'], 2.6]],
+    },
+  });
+  map.addLayer({
+    id: 'infra-road-buslane',
+    type: 'line',
+    source: 'infra-edges',
+    minzoom: 11,
+    filter: ['==', ['get', 'bl'], 1],
+    layout: { 'line-cap': 'butt', 'line-join': 'round' },
+    paint: {
+      'line-color': 'rgba(220, 38, 38, 0.75)',
+      'line-width': ['interpolate', ['linear'], ['zoom'], 11, 0.8, 15, 2.2],
+      'line-gap-width': ['interpolate', ['linear'], ['zoom'], 11, ['*', ['get', 'w'], 0.25], 15, ['*', ['get', 'w'], 1.1]],
+    },
+  });
+
   // 高架道路は交差する地上の道路の上に重ねる。一般道の立体交差の本線は側道の上に一回り細く重ね、両脇に側道が見えるようにする
   map.addLayer({
     id: 'infra-overpass-casing',

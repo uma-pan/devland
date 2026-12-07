@@ -1,6 +1,7 @@
 // 路線バス・BRT：道路上を走る系統。経路は道路網の最短経路、バス停は経路沿いに約 400m 間隔で自動配置し、
 // 手動で追加・削除できる（キロ程 s で持つ）。鉄道駅の近くを通ると、バス停周辺から駅までのアクセスリンク
 // （徒歩＋待ち＋乗車）を作り、駅勢圏を広げるフィーダーになる。DOM 非依存
+import { busEdgeTimeMin } from './roadDetails.js';
 import { INFRA_EDGES } from '../config/constants.js';
 import { runDijkstra } from '../sim/network.js';
 import { toXY } from '../geo.js';
@@ -147,7 +148,8 @@ export function computeBusRoute(graph, line) {
   let acc = 0;
   for (let i = 0; i < edgeIds.length; i++) {
     const e = graph.getEdge(edgeIds[i]);
-    const t = Math.max(e.effectiveTimeMin || e.freeFlowTimeMin || 0.05, (e.lengthKm / BUS_VMAX_KMH) * 60);
+    // バス専用レーンの区間は渋滞の影響を受けない（D5）
+    const t = Math.max(busEdgeTimeMin(e), (e.lengthKm / BUS_VMAX_KMH) * 60);
     runMin += t;
     acc += e.lengthKm;
     edgeT.push({ km: acc, t: runMin });

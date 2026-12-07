@@ -13,6 +13,7 @@ import { computeServiceCoverage } from '../model/services.js';
 import { computeUtilities } from '../model/utilities.js';
 import { computeIndustryChain } from '../model/industryChain.js';
 import { ageCells, computeDemographics } from '../model/demographics.js';
+import { applyRoadsideAmenity } from '../model/roadDetails.js';
 
 export function stepSimulation(game) {
   const { world } = game;
@@ -43,6 +44,9 @@ export function stepSimulation(game) {
 
   // Stage 2.5: 自律成長街路の伸長（幹線・拠点から補助幹線・生活街路がにょきにょき伸びる）
   const streetsAdded = world.streets ? world.streets.step(world) : 0;
+
+  // Stage 2.6: 道路の付帯設備（街路樹・防音壁など）の沿道への効果
+  applyRoadsideAmenity(world);
 
   // Stage 3: 地価・需要・250mセル連続成長
   const { demand, tazCtx } = stepLandUse(world, accessInfo, { satisfaction: game.satisfaction?.overall, policy: game.policy });
@@ -90,6 +94,7 @@ export function recomputeDerivedState(game) {
   // 1パス目で保存済み dev から pop / jobs を復元し、2パス目でそれを踏まえたアクセシビリティ・地価・交通を算出
   let accessInfo = computeAccessibility(game.world, network);
   const sat = game.satisfaction?.overall;
+  applyRoadsideAmenity(game.world);
   stepLandUse(game.world, accessInfo, { freezeDev: true, satisfaction: sat, policy: game.policy });
   accessInfo = computeAccessibility(game.world, network);
   game.world.services = computeServiceCoverage(game.world, network);

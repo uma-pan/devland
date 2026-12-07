@@ -21,6 +21,7 @@ import { DEPOT_LEVELS, NO_DEPOT_KM } from '../model/fleet.js';
 import { FREIGHT_YARD_COST, FREIGHT_YARD_UPKEEP } from '../model/freight.js';
 import { FLYOVER_COST, FLYOVER_UPKEEP } from '../model/operations.js';
 import { RAW_ITEMS, GOODS, cellProcCapacity } from '../model/industryChain.js';
+import { ROAD_EXTRAS, ROAD_EXTRA_IDS, extraAllowed, hasExtra, extraCost, EXTRA_UPKEEP_RATE, JUNCTION_OPTIONS, JUNCTION_OPTION_IDS, junctionOptionAllowed, hasJunctionOption } from '../model/roadDetails.js';
 import { MODULES, modulesFor, hasModule } from '../model/modules.js';
 import { PASSAGE_KINDS, passageCandidates, passageEndpointOk, passageLengthKm, passageTimeMin, walkTransferMin } from '../model/passages.js';
 
@@ -35,6 +36,34 @@ function renderOneway(g, e) {
     </div>
     ${e.oneway ? '<p class="muted small">地図の矢印の向きだけ通れます。</p>' : ''}
     ${def.ramp ? '<p class="muted small">高速本線は上下線をまとめて1本で表しています。本線から別の本線・一般道へ行くランプと、戻るランプを別々に引くと、行き来できるJCT・ICになります。</p>' : ''}</div>`;
+}
+
+// 道路の付帯設備（D5）
+function renderRoadExtras(e, formatYen) {
+  const ids = ROAD_EXTRA_IDS.filter((id) => extraAllowed(e, id) || hasExtra(e, id));
+  if (!ids.length) return '';
+  const rows = ids.map((id) => {
+    const x = ROAD_EXTRAS[id];
+    const on = hasExtra(e, id);
+    return `<li><span title="${esc(x.desc)}">${x.icon} ${x.name}${on ? ' <small class="pos">設置済み</small>' : ''}<small class="muted">（${esc(x.desc)}）</small></span>
+      <button type="button" class="mini-btn" data-road-extra="${id}" data-edge-id="${esc(e.id)}" data-on="${on ? 0 : 1}">${on ? '撤去' : `設置 ${formatYen(extraCost(e, id))}`}</button></li>`;
+  }).join('');
+  const busNote = !extraAllowed(e, 'bus_lane') && INFRA_EDGES[e.kind]?.directAccess ? '<p class="muted small">🚌 バス専用レーンは4車線以上の道路に設置できます。</p>' : '';
+  return `<div class="depot-box"><div class="upgrade-title"><span>🛣️ 道路の付帯設備</span></div><ul class="psg-list module-list">${rows}</ul>${busNote}<p class="muted small">維持費は工事費の年 ${Math.round(EXTRA_UPKEEP_RATE * 100)}%。沿道（道路から約250m）の地価・公害に効きます。</p></div>`;
+}
+
+// 交差点の制御（D5）：平面交差点のみ
+function renderJunctionOptions(g, n, formatYen) {
+  const t = junctionType(g, n);
+  const form = JUNCTION_FORMS[formOf(g, n)];
+  if (!junctionOptionAllowed(form, t)) return '';
+  const rows = JUNCTION_OPTION_IDS.map((id) => {
+    const o = JUNCTION_OPTIONS[id];
+    const on = hasJunctionOption(n, id);
+    return `<li><span title="${esc(o.desc)}">${o.icon} ${o.name}${on ? ' <small class="pos">実施中</small>' : ''}<small class="muted">（${esc(o.desc)}）</small></span>
+      <button type="button" class="mini-btn" data-jopt="${id}" data-node-id="${esc(n.id)}" data-on="${on ? 0 : 1}">${on ? 'やめる' : (o.cost ? `実施 ${formatYen(o.cost)}` : '実施（無料）')}</button></li>`;
+  }).join('');
+  return `<div class="depot-box"><div class="upgrade-title"><span>🚦 交差点の制御</span></div><ul class="psg-list module-list">${rows}</ul></div>`;
 }
 
 // 交差点・JCT・IC の形式の選択ボタン
@@ -136,7 +165,7 @@ function renderJunction(g, n, formatYen, formatPeople, backBtn) {
     <dt>混雑率</dt><dd class="${cong >= 90 ? 'minus' : ''}">${cong}%</dd>
     ${delayRows(g, n)}
     ${n.upkeep ? `<dt>年間維持費</dt><dd>${formatYen(n.upkeep)}</dd>` : ''}</dl>
-    ${t === 'intersection' ? renderOverpassBtn(g, n, formatYen) : ''}${renderJunctionForms(g, n, formatYen, ovOk ? ['flyover'] : [])}${warn}
+    ${t === 'intersection' ? renderOverpassBtn(g, n, formatYen) : ''}${renderJunctionForms(g, n, formatYen, ovOk ? ['flyover'] : [])}${renderJunctionOptions(g, n, formatYen)}${warn}
     ${t === 'jct' ? '<p class="muted small">高速・都市高速どうしを直接つなぐと自動でJCTになります。つながずに交差させ、道路ツールの「ランプ」で本線どうしを結べば、自分で設計したJCTを作れます。一般道とはIC（または一般道へ降りるランプ）で乗り降りできます。</p>' : ''}${backBtn}`;
 }
 
@@ -616,6 +645,7 @@ export function renderInspector({ el, game, selected, formatYen, formatPeople, o
       ${renderEdgeFinance(e, findLineOfEdge(game.lines, e.id), formatYen)}
       ${renderEdgeProfile(e)}
       ${e.mode === 'road' ? renderOneway(g, e) : ''}
+      ${e.mode === 'road' ? renderRoadExtras(e, formatYen) : ''}
       <div class="upgrade-box" data-edge-id="${esc(e.id)}">
         <div class="upgrade-title"><span>🔧 路線のアップグレード・構造改良</span></div>
         <div class="upgrade-grid">

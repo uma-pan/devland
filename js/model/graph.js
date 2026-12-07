@@ -3,7 +3,8 @@ import { MODULES, sanitizeModules, moduleCapMult, hasModule } from './modules.js
 import { toXY, toLL, distKm, pathLengthKm } from '../geo.js';
 import { INFRA_EDGES, INFRA_NODES, TRANSFER_RULES, MAX_INFRA_LEVEL, resolveEdgeLevel } from '../config/constants.js';
 import { evaluateInfraEdge, evaluateUpgradeCost } from './cost.js';
-import { JUNCTION_FORMS, junctionType, formsFor, formCost, formUpkeep, formCapMult } from './junctions.js';
+import { JUNCTION_FORMS, junctionType, formsFor, formCost, formUpkeep, formCapMult, formOf } from './junctions.js';
+import { ROAD_EXTRAS, JUNCTION_OPTIONS, sanitizeExtras, extraAllowed, extrasCapMult, junctionOptionAllowed, junctionOptCapMult } from './roadDetails.js';
 import { PASSAGE_KINDS, passageEndpointOk, passageLinks } from './passages.js';
 
 function segProject(p, a, b) {
@@ -184,7 +185,7 @@ export class InfraGraph {
     return this.adj.get(nodeId)?.size || 0;
   }
 
-  addNode({ id = null, kind = 'junction', ll, name = '', level = 1, fixed = false, description = '', control = null, angle = 0, ang = null, depot = 0, freightYard = false, flyover = false, modules = null }) {
+  addNode({ id = null, kind = 'junction', ll, name = '', level = 1, fixed = false, description = '', control = null, angle = 0, ang = null, depot = 0, freightYard = false, flyover = false, modules = null, jopt = null }) {
     const def = INFRA_NODES[kind];
     if (!def) throw new Error(`Unknown node kind: ${kind}`);
     const nid = id || this._allocNodeId();
@@ -213,6 +214,8 @@ export class InfraGraph {
       freightYard: kind === 'station' && !!freightYard,
       // 鉄道の分岐点の立体交差化（フライオーバー・D2）
       flyover: def.mode === 'rail' && !!flyover,
+      // 交差点の制御（右折レーン・右折禁止・優先道路。D5）
+      jopt: Array.isArray(jopt) && jopt.length ? jopt.filter((id) => JUNCTION_OPTIONS[id]) : undefined,
       // 計算派生値（保存不要）
       ridership: 0,
       congestion: 0,
@@ -290,7 +293,7 @@ export class InfraGraph {
   }
 
   // 内部用：評価済みエッジを直接登録する
-  _insertEdge({ id = null, kind, from, to, path, tracks = null, maxSpeedKmh = null, grade = null, level = null, costOverride = null, oneway = null }) {
+  _insertEdge({ id = null, kind, from, to, path, tracks = null, maxSpeedKmh = null, grade = null, level = null, costOverride = null, oneway = null, extras = null }) {
     const ev = evaluateInfraEdge(path, kind, tracks, maxSpeedKmh, grade, level);
     const eid = id || this._allocEdgeId();
     const xy = path.map(toXY);
@@ -328,6 +331,8 @@ export class InfraGraph {
       congestion: 0,
       effectiveTimeMin: ev.freeFlowTimeMin,
     };
+    // 道路の付帯設備（D5）
+    edge.extras = sanitizeExtras(edge, extras);
     this.edges.set(eid, edge);
     if (!this.adj.has(from)) this.adj.set(from, new Set());
     if (!this.adj.has(to)) this.adj.set(to, new Set());
@@ -362,8 +367,8 @@ export class InfraGraph {
     this.adj.get(edge.from)?.delete(edge.id);
     this.adj.get(edge.to)?.delete(edge.id);
 
-    const e1 = this._insertEdge({ kind: edge.kind, from: edge.from, to: midNode.id, path: pathA, tracks: edge.tracks, maxSpeedKmh: edge.targetSpeedKmh, grade: edge.grade, level: edge.lvl, costOverride: costA, oneway: edge.oneway });
-    const e2 = this._insertEdge({ kind: edge.kind, from: midNode.id, to: edge.to, path: pathB, tracks: edge.tracks, maxSpeedKmh: edge.targetSpeedKmh, grade: edge.grade, level: edge.lvl, costOverride: costB, oneway: edge.oneway });
+    const e1 = this._insertEdge({ kind: edge.kind, from: edge.from, to: midNode.id, path: pathA, tracks: edge.tracks, maxSpeedKmh: edge.targetSpeedKmh, grade: edge.grade, level: edge.lvl, costOverride: costA, oneway: edge.oneway, extras: edge.extras });
+    const e2 = this._insertEdge({ kind: edge.kind, from: midNode.id, to: edge.to, path: pathB, tracks: edge.tracks, maxSpeedKmh: edge.targetSpeedKmh, grade: edge.grade, level: edge.lvl, costOverride: costB, oneway: edge.oneway, extras: edge.extras });
     this.recomputeRoadRailInteractions();
 
     return { node: midNode, split: true, removedEdge: edge, newEdges: [e1, e2] };
@@ -533,6 +538,8 @@ export class InfraGraph {
     edge.cost = ev.cost;
     edge.upkeep = ev.upkeep;
     edge.effectiveTimeMin = ev.freeFlowTimeMin;
+    // 車線を減らすとバス専用レーンが置けなくなることがある
+    edge.extras = sanitizeExtras(edge, edge.extras);
     this._version++;
     this.recomputeRoadRailInteractions();
     return { changed: true, cost: evRes.cost, edge };
@@ -670,7 +677,7 @@ export class InfraGraph {
       if (e.mode === 'road') {
         const tramMult = e.tramShared ? Math.max(0.68, 1 - 0.28 * e.tramSharedFrac) : 1.0;
         const crossMult = e.crossingCount > 0 ? Math.max(0.65, 1 - 0.06 * e.crossingCount) : 1.0;
-        e.capacity = Math.round(baseCap * tramMult * crossMult);
+        e.capacity = Math.round(baseCap * tramMult * crossMult * extrasCapMult(e));
         e.freeFlowTimeMin = baseT0 + e.crossingCount * 0.35;
       } else if (e.mode === 'rail' && e.crossingCount > 0) {
         e.freeFlowTimeMin = baseT0 + e.crossingCount * 0.08;
@@ -816,7 +823,8 @@ export class InfraGraph {
     const t = junctionType(this, n);
     const def = INFRA_NODES[n.kind];
     n.control = control;
-    n.capacity = def.capacity * (n.level || 1) * formCapMult(form, t);
+    if (!junctionOptionAllowed(form, t)) n.jopt = undefined;
+    n.capacity = def.capacity * (n.level || 1) * formCapMult(form, t) * junctionOptCapMult(n);
     n.cost = (n.fixed ? 0 : def.cost) + formCost(form, t);
     n.upkeep = Math.max(0, (n.fixed ? 0 : def.upkeep * (n.level || 1)) + formUpkeep(form, t));
     this._version++;
@@ -852,6 +860,33 @@ export class InfraGraph {
     const n = this.nodes.get(nodeId);
     if (!n || n.kind !== 'station' || !!n.freightYard === !!on) return null;
     n.freightYard = !!on;
+    this._version++;
+    return n;
+  }
+
+  // 道路の付帯設備の設置・撤去（D5）
+  setEdgeExtra(edgeId, extraId, on) {
+    const e = this.edges.get(edgeId);
+    if (!e || !ROAD_EXTRAS[extraId]) return null;
+    const has = (e.extras || []).includes(extraId);
+    if (!!on === has) return null;
+    if (on && !extraAllowed(e, extraId)) return null;
+    e.extras = on ? [...(e.extras || []), extraId] : e.extras.filter((x) => x !== extraId);
+    this._version++;
+    this.recomputeRoadRailInteractions();
+    return e;
+  }
+
+  // 交差点の制御オプション（D5）：平面交差点（信号・ラウンドアバウト）のみ。組み合わせ可
+  setJunctionOption(nodeId, optId, on) {
+    const n = this.nodes.get(nodeId);
+    if (!n || !JUNCTION_OPTIONS[optId]) return null;
+    const t = junctionType(this, n);
+    if (on && !junctionOptionAllowed(JUNCTION_FORMS[formOf(this, n)], t)) return null;
+    const has = (n.jopt || []).includes(optId);
+    if (!!on === has) return null;
+    const next = on ? [...(n.jopt || []), optId] : n.jopt.filter((x) => x !== optId);
+    n.jopt = next.length ? next : undefined;
     this._version++;
     return n;
   }
@@ -960,6 +995,9 @@ export class InfraGraph {
           // 線の重なり順（高架を手前に）
           z: 1 + (e.lvl ?? (e.grade === 'elevated' ? 1 : e.grade === 'underground' ? -1 : 0)),
           lvl: e.lvl ?? 0,
+          tr: e.extras?.includes('trees') ? 1 : 0,
+          nw: e.extras?.includes('noise_wall') ? 1 : 0,
+          bl: e.extras?.includes('bus_lane') ? 1 : 0,
           oneway: !!e.oneway,
           tramShared: !!e.tramShared,
           crossingCount: e.crossingCount || 0,
@@ -1023,6 +1061,7 @@ export class InfraGraph {
         depot: n.depot || undefined,
         freightYard: n.freightYard || undefined,
         flyover: n.flyover || undefined,
+        jopt: n.jopt?.length ? [...n.jopt] : undefined,
         modules: n.modules?.length ? [...n.modules] : undefined,
       })),
       edges: [...this.edges.values()].map((e) => {
@@ -1043,6 +1082,7 @@ export class InfraGraph {
           out.grd = e.grade;
         }
         if (Math.abs(e.lvl || 0) > 1) out.lv = e.lvl;
+        if (e.extras?.length) out.ex = [...e.extras];
         if (def && !!e.oneway !== !!def.oneway) out.ow = e.oneway ? 1 : 0;
         return out;
       }),
@@ -1069,6 +1109,7 @@ export class InfraGraph {
         maxSpeedKmh: e.spd ?? null,
         grade: e.grd ?? null,
         level: e.lv ?? null,
+        extras: e.ex ?? null,
         costOverride: e.cost,
         oneway: e.ow != null ? !!e.ow : null,
       });

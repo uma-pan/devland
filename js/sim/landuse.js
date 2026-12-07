@@ -191,7 +191,8 @@ export function stepLandUse(world, accessInfo, { freezeDev = false, satisfaction
     // 地区ポリシー（税率の上下・高さ制限・大型車通行禁止・公害規制）
     const dp = world.districts ? world.districts.policyAt(cell.gx, cell.gy) : null;
     const dPoll = dp?.pollution ? 0.6 : 1;
-    const effPollution = clamp(((ctx.pollution || 0) * pollMult + (bFx ? bFx.pollutionDelta : 0)) * dPoll - (dp?.noTrucks ? 0.05 : 0), 0, 0.8);
+    // 沿道の街路樹・防音壁などで公害が減る（D5）
+    const effPollution = clamp(((ctx.pollution || 0) * pollMult + (bFx ? bFx.pollutionDelta : 0)) * dPoll - (dp?.noTrucks ? 0.05 : 0) + (cell.roadPoll || 0), 0, 0.8);
     // 駅前高度利用：駅勢圏の住宅・商業・オフィスを高密度化
     const todMult = flags.tod && cell.access.nearestRailNode && (zDef.group === 'R' || zDef.group === 'C' || zDef.group === 'O') ? 1.12 : 1;
 
@@ -206,7 +207,7 @@ export function stepLandUse(world, accessInfo, { freezeDev = false, satisfaction
     const isPollSensitive = zDef.group === 'R' || zDef.group === 'C' || zDef.group === 'O';
     const pen = clamp(0.22 * (cell.congestion || 0) + (isPollSensitive ? effPollution : 0), 0, 0.5);
 
-    const rawLV = BASE_LAND_VALUE * accMult * aggMult * terrainMult * railPrem * bldLvMult * (1 - pen) * (todMult > 1 ? 1.08 : 1) * (dp?.height ? 1.06 : 1);
+    const rawLV = BASE_LAND_VALUE * accMult * aggMult * terrainMult * railPrem * bldLvMult * (1 - pen) * (todMult > 1 ? 1.08 : 1) * (dp?.height ? 1.06 : 1) * (1 + (cell.roadLv || 0));
     cell.landValue = clamp(Math.round(Number.isFinite(rawLV) ? rawLV : BASE_LAND_VALUE), 5000, 15000000);
 
     // 1.5 住民満足度（通勤・渋滞・環境・公共サービス・鉄道利便）

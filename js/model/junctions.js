@@ -6,6 +6,7 @@
 // 形式ごとに「本線をそのまま抜ける遅れ」と「ランプ・平面部を通る遅れ」を区別して道路ごとの遅れを決める。DOM 非依存
 import { INFRA_EDGES, INFRA_NODES } from '../config/constants.js';
 import { toXY, toLL } from '../geo.js';
+import { junctionOptionAllowed, junctionOptCapMult, junctionOptEffects } from './roadDetails.js';
 
 const T_INT = 'intersection';
 const T_JCT = 'jct';
@@ -284,9 +285,17 @@ export function junctionEdgeDelayMin(graph, node, edge) {
   }
   const form = JUNCTION_FORMS[formOf(graph, node)];
   const role = edge ? (junctionGeometry(graph, node).roles.get(edge.id) || 'branch') : 'branch';
-  const share = rampShare(form, role);
+  let share = rampShare(form, role);
   const toll = t === T_IC && form.id === 'trumpet' ? 0.25 : 0; // 料金所
-  return curve(form.through, c) * (1 - share) + (curve(formRamp(form, t), c) + toll) * share;
+  // 交差点の制御（D5）：右折レーン・右折禁止・優先道路
+  let rampMult = 1, extra = 0;
+  if (node.jopt?.length && junctionOptionAllowed(form, t)) {
+    const fx = junctionOptEffects(node);
+    rampMult = fx.delayMult;
+    if (role === 'main') share *= fx.mainShareMult;
+    else extra = fx.sideExtraMin;
+  }
+  return curve(form.through, c) * (1 - share) + (curve(formRamp(form, t), c) * rampMult + toll) * share + extra;
 }
 
 // IC のランプ（一般道側）から出入りするときの遅れ
@@ -328,7 +337,7 @@ export function updateJunctionLoads(graph) {
     const form = JUNCTION_FORMS[formOf(graph, n)];
     const def = INFRA_NODES[n.kind];
     const geo = junctionGeometry(graph, n);
-    n.capacity = def.capacity * (n.level || 1) * formCapMult(form, t);
+    n.capacity = def.capacity * (n.level || 1) * formCapMult(form, t) * (junctionOptionAllowed(form, t) ? junctionOptCapMult(n) : 1);
     n.upkeep = Math.max(0, (n.fixed ? 0 : def.upkeep * (n.level || 1)) + formUpkeep(form, t));
     let total = 0, load = 0;
     for (const a of geo.arms) {
