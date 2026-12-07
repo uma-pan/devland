@@ -4,6 +4,7 @@ import { MAX_WAIT_MIN } from '../config/transit.js';
 import { updateJunctionLoads } from '../model/junctions.js';
 import { normalizeFareSystem, DEFAULT_FARE_SYSTEM, tripFare, stationZones, zonesCrossed, UTIL_PER_YEN, RAIL_DETOUR } from '../model/fares.js';
 import { TRANSIT_FARES } from '../config/progression.js';
+import { llToGrid } from '../model/grid.js';
 
 // 駅の平均待ち時間（分）：運転間隔の半分。系統未設定（旧来の自由運行）は5分
 function stationWaitMin(node) {
@@ -148,6 +149,13 @@ export function stepTraffic(world, network, accessInfo, { policy = null } = {}) 
   const NOMINAL_PER_KM = TRANSIT_FARES.rail.farePerKm;
   let fareRevDaily = 0, fareNomDaily = 0, fareTrips = 0;
 
+  const districts = world.districts;
+  const parkPenAt = (n) => {
+    if (!districts?.size) return 0;
+    const [gx, gy] = llToGrid(n.ll[0], n.ll[1]);
+    return (districts.policyAt(gx, gy).parking || 0) * UTIL_PER_YEN;
+  };
+
   // アクティブな発着ノードのみ抽出（人口・雇用・ハブのいずれも0のノードはOD計算から除外）
   const activeNodes = [];
   const activeById = new Map();
@@ -169,6 +177,8 @@ export function stepTraffic(world, network, accessInfo, { policy = null } = {}) 
         destAttr,
         rg: railGateway.get(n.id) || null,
         dg: roadGateway.get(n.id) || null,
+        // 地区ポリシーの駐車料金（車で来る人の不効用）
+        parkPen: parkPenAt(n),
       };
       activeNodes.push(entry);
       activeById.set(n.id, entry);
@@ -272,7 +282,7 @@ export function stepTraffic(world, network, accessInfo, { policy = null } = {}) 
     const tLocalFallback = straightKm <= 15 ? (straightKm / 24) * 60 + 6 : Infinity;
     const effectiveRoadTime = tRoad < tLocalFallback ? tRoad : tLocalFallback;
     if (Number.isFinite(effectiveRoadTime)) {
-      uRoad = -0.105 * effectiveRoadTime + 0.1 - roadPenalty;
+      uRoad = -0.105 * effectiveRoadTime + 0.1 - roadPenalty - (D.parkPen || 0);
     }
 
     // インライン 3 分岐ソフトマックス（アロケーションゼロ）

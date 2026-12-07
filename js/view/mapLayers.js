@@ -1,6 +1,7 @@
 // MapLibre レイヤー定義・2.5D 立体建築(fill-extrusion)・自動生活道路・GIS オーバーレイ切替（7ビュー）
 import { MESH_ZONES } from '../config/constants.js';
 import { toXY } from '../geo.js';
+import { gridBoundsPoly } from '../model/grid.js';
 import { buildHubBuildingsGeoJSON } from '../model/buildings.js';
 import { junctionFeatures, junctionPictogram } from '../model/junctions.js';
 
@@ -86,6 +87,14 @@ export const OVERLAY_MODES = [
     gradient: 'linear-gradient(90deg, #7f1d1d, #ef4444, #fbbf24, #a3e635, #0ea5e9)',
     minLabel: '不足(0%)',
     maxLabel: '充足(100%)',
+  },
+  {
+    id: 'district',
+    label: '地区',
+    legendTitle: '地区（ゾーニングツールの地区カードで塗る）',
+    gradient: 'linear-gradient(90deg, #e11d48, #2563eb, #16a34a, #d97706, #7c3aed)',
+    minLabel: '地区ごとの色',
+    maxLabel: '破線＝境界',
   },
   {
     id: 'terrain',
@@ -307,7 +316,7 @@ export function initWorldLayers(map) {
 
   initMeshLayers(map);
 
-  for (const id of ['local-streets', 'buildings-3d', 'special-buildings-3d', 'hub-buildings-3d', 'infra-edges', 'infra-nodes', 'infra-crossings', 'passages', 'draft', 'brush', 'snap']) {
+  for (const id of ['local-streets', 'buildings-3d', 'special-buildings-3d', 'hub-buildings-3d', 'infra-edges', 'infra-nodes', 'infra-crossings', 'passages', 'districts', 'district-lines', 'draft', 'brush', 'snap']) {
     if (!map.getSource(id)) {
       const opts = (id === 'buildings-3d' || id === 'local-streets')
         ? { type: 'geojson', data: EMPTY, buffer: 48, tolerance: 0.5 }
@@ -655,6 +664,22 @@ export function initWorldLayers(map) {
       'line-width': ['interpolate', ['linear'], ['zoom'], 8, 0.6, 14, 1.8],
       'line-dasharray': [1, 2],
     },
+  });
+
+  // 地区：塗ったセルの淡い塗りと、地区の境界線
+  map.addLayer({
+    id: 'districts-fill',
+    type: 'fill',
+    source: 'districts',
+    paint: { 'fill-color': ['get', 'color'], 'fill-opacity': 0 },
+  });
+  map.addLayer({
+    id: 'districts-line',
+    type: 'line',
+    source: 'district-lines',
+    minzoom: 9,
+    layout: { 'line-cap': 'round', 'line-join': 'round' },
+    paint: { 'line-color': ['get', 'color'], 'line-width': ['interpolate', ['linear'], ['zoom'], 9, 1, 14, 3], 'line-opacity': 0.75, 'line-dasharray': [2, 1.5] },
   });
 
   // 乗換連絡通路：地下通路は紫の破線、デッキは白縁の実線
@@ -1295,4 +1320,34 @@ export function updateGraphLayers(map, graph, { force = false } = {}) {
   layerState.graphTopoVer = graph._version;
   layerState.hubGeo = hubGeo;
   layerState.graphFlowDirty = false;
+}
+
+// 地区の塗り（セルごとの正方形）と境界線（隣のセルと地区が違う辺だけ）
+let districtVer = -1;
+export function updateDistrictLayer(map, districts, { force = false } = {}) {
+  if (!districts || !map.getSource('districts')) return;
+  if (!force && districtVer === districts.version) return;
+  districtVer = districts.version;
+  const fills = [];
+  const lines = [];
+  const color = new Map(districts.all().map((d) => [d.id, d.color]));
+  for (const [k, id] of districts.cells) {
+    const [gx, gy] = k.split(',').map(Number);
+    const c = color.get(id) || '#64748b';
+    const ring = gridBoundsPoly(gx, gy);
+    fills.push({ type: 'Feature', properties: { color: c, id }, geometry: { type: 'Polygon', coordinates: [ring] } });
+    // ring: sw, se, ne, nw → 辺 下・右・上・左
+    const nb = [[0, -1], [1, 0], [0, 1], [-1, 0]];
+    for (let i = 0; i < 4; i++) {
+      if (districts.cells.get(`${gx + nb[i][0]},${gy + nb[i][1]}`) === id) continue;
+      lines.push({ type: 'Feature', properties: { color: c }, geometry: { type: 'LineString', coordinates: [ring[i], ring[i + 1]] } });
+    }
+  }
+  map.getSource('districts').setData({ type: 'FeatureCollection', features: fills });
+  map.getSource('district-lines').setData({ type: 'FeatureCollection', features: lines });
+}
+
+// 地区の塗りを濃く見せる（地区ペイント中・地区オーバーレイ）
+export function setDistrictEmphasis(map, on) {
+  if (map.getLayer('districts-fill')) map.setPaintProperty('districts-fill', 'fill-opacity', on ? 0.35 : 0);
 }

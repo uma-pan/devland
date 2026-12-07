@@ -3,6 +3,7 @@ import { MESH_ZONES, TAZ_STRIDE } from '../config/constants.js';
 import { tazCoords, totalJobs } from '../model/grid.js';
 import { effectiveCoverage, serviceDevCap } from '../model/services.js';
 
+
 const clamp = (x, a, b) => Math.max(a, Math.min(b, x));
 
 // 1km TAZ の 3×3 畳み込みで集積度と重工業公害スコアを O(M) で算出する
@@ -179,7 +180,10 @@ export function stepLandUse(world, accessInfo, { freezeDev = false, satisfaction
 
     // 特別建物・ランドマークの周辺効果（公園の公害緩和・病院の住宅成長・庁舎/タワーの地価向上）
     const bFx = world.buildings ? world.buildings.evaluateForCell(cell) : null;
-    const effPollution = clamp((ctx.pollution || 0) * pollMult + (bFx ? bFx.pollutionDelta : 0), 0, 0.8);
+    // 地区ポリシー（税率の上下・高さ制限・大型車通行禁止・公害規制）
+    const dp = world.districts ? world.districts.policyAt(cell.gx, cell.gy) : null;
+    const dPoll = dp?.pollution ? 0.6 : 1;
+    const effPollution = clamp(((ctx.pollution || 0) * pollMult + (bFx ? bFx.pollutionDelta : 0)) * dPoll - (dp?.noTrucks ? 0.05 : 0), 0, 0.8);
     // 駅前高度利用：駅勢圏の住宅・商業・オフィスを高密度化
     const todMult = flags.tod && cell.access.nearestRailNode && (zDef.group === 'R' || zDef.group === 'C' || zDef.group === 'O') ? 1.12 : 1;
 
@@ -192,13 +196,13 @@ export function stepLandUse(world, accessInfo, { freezeDev = false, satisfaction
     const isPollSensitive = zDef.group === 'R' || zDef.group === 'C' || zDef.group === 'O';
     const pen = clamp(0.22 * (cell.congestion || 0) + (isPollSensitive ? effPollution : 0), 0, 0.5);
 
-    const rawLV = BASE_LAND_VALUE * accMult * aggMult * terrainMult * railPrem * bldLvMult * (1 - pen) * (todMult > 1 ? 1.08 : 1);
+    const rawLV = BASE_LAND_VALUE * accMult * aggMult * terrainMult * railPrem * bldLvMult * (1 - pen) * (todMult > 1 ? 1.08 : 1) * (dp?.height ? 1.06 : 1);
     cell.landValue = clamp(Math.round(Number.isFinite(rawLV) ? rawLV : BASE_LAND_VALUE), 5000, 15000000);
 
     // 1.5 住民満足度（通勤・渋滞・環境・公共サービス・鉄道利便）
     const parts = cell.happyParts || (cell.happyParts = { commute: 0, traffic: 0, environment: 0, services: 0, transit: 0 });
     parts.commute = clamp(0.2 + 1.3 * cell.access.job, 0, 1);
-    parts.traffic = clamp(1 - (cell.congestion || 0) * 0.9, 0, 1);
+    parts.traffic = clamp(1 - (cell.congestion || 0) * 0.9 + (dp?.noTrucks ? 0.08 : 0), 0, 1);
     parts.environment = clamp(1 - effPollution * 1.7, 0, 1);
     // 公共サービス（医療・教育・消防・警察）の到達圏・定員によるカバー率が中心。予算と周辺の文化施設が少し上乗せ
     const svcCov = effectiveCoverage(cell);
@@ -212,7 +216,7 @@ export function stepLandUse(world, accessInfo, { freezeDev = false, satisfaction
 
     // 2. セル連続成長（dev: 0..1）
     if (!freezeDev) {
-      const d = demand[zDef.group] ?? 0;
+      const d = clamp((demand[zDef.group] ?? 0) - (dp?.tax || 0) * 0.035, -1, 1);
       const suit = zoneSuitability(cell, zDef, cell.landValue, isPollSensitive ? effPollution : 0);
       // 自律街路が届いたセルほど素早く開発され、未到達の奥地は緩やかにしか育たない
       const streetFactor = (!world.streets || zDef.group === 'A')
@@ -222,7 +226,10 @@ export function stepLandUse(world, accessInfo, { freezeDev = false, satisfaction
       // 住宅は満足度の低い地区ほど育ちにくい
       const happyMult = zDef.group === 'R' ? 0.78 + 0.4 * cell.happy : 1;
       // サービスが足りない街は高密度化できない（住宅・商業・オフィス）
-      const svcCap = zDef.group === 'R' || zDef.group === 'C' || zDef.group === 'O' ? serviceDevCap(cell) : 1;
+      let svcCap = zDef.group === 'R' || zDef.group === 'C' || zDef.group === 'O' ? serviceDevCap(cell) : 1;
+      if (dp?.height) svcCap = Math.min(svcCap, 0.55);
+      // 工業：大型車通行禁止・公害規制のある地区は立地しにくい
+      if (zDef.group === 'I') svcCap *= (dp?.noTrucks ? 0.8 : 1) * (dp?.pollution ? 0.9 : 1);
       const targetDev = clamp(suit * (0.55 + 0.45 * Math.max(0, d)) * (0.65 + 0.35 * streetFactor) * bldGrowthMult * happyMult, 0, svcCap);
 
       if (d >= -0.25) {

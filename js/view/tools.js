@@ -1324,6 +1324,21 @@ export function createToolController({
   function paintMeshAt(ll) {
     const game = getGame();
     const mesh = game.world.mesh;
+    // 地区ペイント（D:<id>、D:X で消す）
+    if (String(opt.zone).startsWith('D:')) {
+      const ds = game.world.districts;
+      const id = opt.zone === 'D:X' ? null : opt.zone.slice(2);
+      if (id && !ds.get(id)) return;
+      for (const [gx, gy] of mesh.gridCoordsInRadius(ll, BRUSH_KM[opt.brush])) {
+        const prev = ds.setCell(gx, gy, id);
+        if (prev === undefined) continue;
+        const key = `D${gx},${gy}`;
+        if (!painting.changes.has(key)) painting.changes.set(key, { district: true, gx, gy, prev, next: id });
+        else painting.changes.get(key).next = id;
+        painting.dirty = true;
+      }
+      return;
+    }
     const targetZone = opt.zone === 'X' ? null : opt.zone;
     const coords = mesh.gridCoordsInRadius(ll, BRUSH_KM[opt.brush]);
     for (const [gx, gy] of coords) {
@@ -1793,10 +1808,14 @@ export function createToolController({
       already: true,
       cost: 0,
       do: () => {
-        for (const it of entries) game.world.mesh.setZone(it.gx, it.gy, it.nextZone);
+        for (const it of entries) {
+          if (it.district) game.world.districts.setCell(it.gx, it.gy, it.next);
+          else game.world.mesh.setZone(it.gx, it.gy, it.nextZone);
+        }
       },
       undo: () => {
         for (const it of entries) {
+          if (it.district) { game.world.districts.setCell(it.gx, it.gy, it.prev); continue; }
           game.world.mesh.setZone(it.gx, it.gy, it.prevZone);
           if (it.prevZone) {
             const c = game.world.mesh.get(it.gx, it.gy);

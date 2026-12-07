@@ -1163,3 +1163,12 @@ ol.od-list li:hover span { color: #2b2fb3; text-decoration: underline; }
 .fare-in { display: flex; align-items: center; gap: 4px; font-size: 12px; }
 .fare-in input { width: 64px; }
 .fare-table { display: flex; gap: 10px; flex-wrap: wrap; font-size: 12px; }
+
+/* 地区（C3） */
+.dist-row { padding: 8px 10px; margin: 8px 0; background: rgba(15, 23, 42, 0.04); border-radius: 8px; }
+.dist-head { display: flex; gap: 6px; align-items: center; }
+.dist-head input[type="color"] { width: 28px; height: 24px; padding: 0; border: none; background: none; }
+.dist-name { flex: 1; min-width: 0; font-weight: 600; }
+.dist-stats { margin: 4px 0; }
+.dist-pols { display: flex; flex-wrap: wrap; gap: 4px 12px; font-size: 12px; }
+.dist-pol input[type="number"] { width: 64px; }

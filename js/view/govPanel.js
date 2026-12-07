@@ -13,6 +13,7 @@ const stockOfRow = (l) => STOCKS[l.stockId] || STOCKS[DEFAULT_STOCK_FOR_KIND[l.k
 import { POLICIES, policyCost } from '../config/policies.js';
 import { autoGenerateLines } from '../model/lines.js';
 import { sanitizePolicy } from '../model/world.js';
+import { DISTRICT_POLICIES, districtStats } from '../model/districts.js';
 
 const TAX_GROUPS = [
   { id: 'R', label: '住宅（住民税）', tip: '上げると税収↑・住宅需要と満足度↓' },
@@ -26,6 +27,7 @@ const TABS = [
   { id: 'lines', label: '🚃 運行系統・収支' },
   { id: 'goals', label: '🏅 目標・実績' },
   { id: 'happy', label: '😊 住民満足度' },
+  { id: 'districts', label: '🗺️ 地区' },
 ];
 
 const HAPPY_PARTS = [
@@ -96,6 +98,24 @@ export function createGovPanelController({ containerEl, toggleBtnEl, getGame, fo
       log(`運賃体系を${FARE_TYPES[ft.dataset.fareType].name}に変更しました`);
       onTransitChanged();
       render();
+      return;
+    }
+    const dDel = e.target.closest('[data-district-del]');
+    if (dDel) {
+      const d = game.world.districts.get(dDel.dataset.districtDel);
+      if (d && game.world.districts.remove(d.id)) {
+        log(`地区「${d.name}」を解除しました`);
+        onPolicyChanged();
+      }
+      render();
+      return;
+    }
+    const dFocus = e.target.closest('[data-district-focus]');
+    if (dFocus) {
+      const id = dFocus.dataset.districtFocus;
+      let sx = 0, sy = 0, n = 0;
+      for (const [k, v] of game.world.districts.cells) if (v === id) { const c = game.world.mesh.cells.get(k); if (c) { sx += c.ll[0]; sy += c.ll[1]; n++; } }
+      if (n) { setOpen(false); onFocusLocation?.([sx / n, sy / n]); }
       return;
     }
     const editL = e.target.closest('[data-edit-line]');
@@ -183,6 +203,30 @@ export function createGovPanelController({ containerEl, toggleBtnEl, getGame, fo
         log(`系統名を「${v}」に変更しました`);
         onTransitChanged();
       }
+      render();
+      return;
+    }
+    const dn = e.target.closest('[data-district-name]');
+    if (dn) {
+      game.world.districts.update(dn.dataset.districtName, { name: dn.value.trim() });
+      onPolicyChanged();
+      render();
+      return;
+    }
+    const dc = e.target.closest('[data-district-color]');
+    if (dc) {
+      game.world.districts.update(dc.dataset.districtColor, { color: dc.value });
+      onPolicyChanged();
+      render();
+      return;
+    }
+    const dp = e.target.closest('[data-district-policy]');
+    if (dp) {
+      const key = dp.dataset.districtPolicy;
+      const v = DISTRICT_POLICIES[key]?.bool ? dp.checked : Number(dp.value);
+      const d = game.world.districts.update(dp.dataset.districtId, { policy: { [key]: v } });
+      if (d) log(`地区「${d.name}」：${DISTRICT_POLICIES[key].name}を${DISTRICT_POLICIES[key].bool ? (v ? '実施' : '廃止') : `${d.policy[key]}${DISTRICT_POLICIES[key].unit}`}にしました`);
+      onPolicyChanged();
       render();
       return;
     }
@@ -558,6 +602,31 @@ export function createGovPanelController({ containerEl, toggleBtnEl, getGame, fo
       <p class="muted small">到達圏は道路網上の所要時間で決まり、渋滞すると縮みます。オーバーレイ「サービス」で地図上の不足地区が分かります。</p></section>`;
   }
 
+  function renderDistricts(game) {
+    const ds = game.world.districts;
+    const list = ds ? ds.all() : [];
+    const intro = `<p class="muted small">ゾーニングツールの「＋新しい地区」カードで地区を作り、ドラッグで 250m メッシュを塗ります。地区ごとに税率・高さ制限・大型車通行禁止・駐車料金・公害規制を設定できます。</p>`;
+    if (!list.length) return `<section class="dash-box"><h3>地区</h3>${intro}<p class="muted">まだ地区がありません。</p></section>`;
+    const st = districtStats(ds, game.world.mesh);
+    const rows = list.map((d) => {
+      const s = st.get(d.id);
+      const ctrl = Object.entries(DISTRICT_POLICIES).map(([k, def]) => def.bool
+        ? `<label class="dist-pol" title="${esc(def.desc)}"><input type="checkbox" data-district-policy="${k}" data-district-id="${d.id}"${d.policy[k] ? ' checked' : ''}> ${def.name}</label>`
+        : `<label class="dist-pol" title="${esc(def.desc)}">${def.name} <input type="number" min="${def.min}" max="${def.max}" step="${def.step}" value="${d.policy[k]}" data-district-policy="${k}" data-district-id="${d.id}"> ${def.unit}</label>`).join('');
+      return `<div class="dist-row" style="border-left:5px solid ${esc(d.color)}">
+        <div class="dist-head">
+          <input type="color" value="${esc(d.color)}" data-district-color="${d.id}" title="色">
+          <input type="text" class="dist-name" maxlength="24" value="${esc(d.name)}" data-district-name="${d.id}">
+          <button type="button" class="mini-btn" data-district-focus="${d.id}" title="地図で見る">📍</button>
+          <button type="button" class="mini-btn" data-district-del="${d.id}" title="地区を解除（ゾーンは残ります）">解除</button>
+        </div>
+        <div class="dist-stats muted small">${s.cells} メッシュ（${(s.cells * 0.0625).toFixed(2)} km²）・人口 ${formatPeople(s.pop)}・従業者 ${formatPeople(s.jobs)}${s.happy != null ? `・満足度 ${pct(s.happy)}` : ''}${s.svc != null ? `・サービス ${pct(s.svc)}` : ''}・平均地価 ${(s.landValue / 10000).toFixed(1)}万円/m²</div>
+        <div class="dist-pols">${ctrl}</div>
+      </div>`;
+    }).join('');
+    return `<section class="dash-box"><h3>地区とポリシー</h3>${intro}${rows}</section>`;
+  }
+
   // 描き直しの入れ子（innerHTML でフォーカス中の入力欄が消える → blur → change → render）を防ぐ
   let rendering = false;
   function render() {
@@ -573,6 +642,7 @@ export function createGovPanelController({ containerEl, toggleBtnEl, getGame, fo
     if (tab === 'finance') body = renderFinance(game);
     else if (tab === 'lines') body = renderLines(game);
     else if (tab === 'goals') body = renderGoals(game);
+    else if (tab === 'districts') body = renderDistricts(game);
     else body = renderHappy(game);
     containerEl.innerHTML = `<div class="dash-card">
       <div class="dash-head">

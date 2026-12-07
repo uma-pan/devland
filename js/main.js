@@ -30,6 +30,8 @@ import {
   updateSpecialBuildingsLayer,
   updateBuildingAccessMarkers,
   updateGraphLayers,
+  updateDistrictLayer,
+  setDistrictEmphasis,
 } from './view/mapLayers.js';
 import { createToolController } from './view/tools.js';
 import { createDashboardController } from './view/dashboard.js';
@@ -200,6 +202,7 @@ let lastMeshMacro = null;
 let lastBldLod = null;
 let lastStreetLod = null;
 const bldLodFor = (z) => (z >= 12.2 ? 'high' : z >= 10.2 ? 'mid' : 'none');
+let activeOverlay = 'normal';
 const streetLodFor = (z) => (z >= 11.3 ? 3 : z >= 10.4 ? 2 : 0);
 
 function refreshMesh({ skipBuildings = false, forceStreets = true } = {}) {
@@ -673,8 +676,10 @@ const tools = createToolController({
   onChanged: ({ mesh, meshCellsOnly, graph, buildings, top, info }) => {
     if (meshCellsOnly) {
       if (game?.world?.mesh) updateMeshCellsOnly(map, game.world.mesh, { zoom: map.getZoom() });
+      if (game?.world?.districts) updateDistrictLayer(map, game.world.districts);
       return;
     }
+    if (game?.world?.districts) updateDistrictLayer(map, game.world.districts);
     if (game) recomputeDerivedState(game);
     if (mesh) refreshMesh();
     if (graph) refreshGraph();
@@ -765,6 +770,14 @@ function initBottomDock() {
   cardsEl.addEventListener('keydown', (e) => { if (e.key === 'Enter' && e.target.closest('[data-line-rename]')) e.target.blur(); });
   cardsEl.addEventListener('click', (e) => {
     if (lineEditor.handleClick(e)) { refreshToolUI(); return; }
+    const dn = e.target.closest('button[data-district-new]');
+    if (dn && game) {
+      const d = game.world.districts.add({});
+      log(`🗺️ ${d.name}を作りました。ドラッグで塗り、経営パネルの「地区」タブで名前やポリシーを設定できます`);
+      renderedDockKey = null;
+      tools.setOption('zone', `D:${d.id}`);
+      return;
+    }
     const card = e.target.closest('button[data-dock-opt]');
     if (card) tools.setOption(card.dataset.dockOpt, card.dataset.dockVal);
   });
@@ -851,7 +864,26 @@ function renderDockCardsHTML(tool, opt) {
         <div class="bc-cost" style="color:#64748b">リセット</div>
         <div class="bc-tag">用途地域を消去</div>
       </button>`;
-    return zoneCards + clearCard;
+    // 地区ペイント（地区ごとのポリシーは経営パネルの「地区」タブで設定）
+    const ds = game?.world?.districts?.all() || [];
+    const dCards = ds.map((d) => `
+      <button type="button" class="bdock-card zone-card" data-dock-opt="zone" data-dock-val="D:${d.id}" style="--card-accent:${d.color}" title="地区「${esc(d.name)}」を塗る">
+        <div class="bc-top"><span class="bc-swatch"></span><span class="bc-name">${esc(d.name)}</span></div>
+        <div class="bc-cost" style="color:${d.color}">地区</div>
+        <div class="bc-tag">${game.world.districts.cellCount(d.id)} セル</div>
+      </button>`).join('');
+    const dNew = `
+      <button type="button" class="bdock-card zone-card" data-district-new="1" style="--card-accent:#0f172a" title="新しい地区を作って塗り始めます">
+        <div class="bc-top"><span class="bc-icon">🗺️</span><span class="bc-name">＋新しい地区</span></div>
+        <div class="bc-cost">地区ペイント</div>
+        <div class="bc-tag">名前・ポリシーは経営パネル</div>
+      </button>
+      <button type="button" class="bdock-card zone-card" data-dock-opt="zone" data-dock-val="D:X" style="--card-accent:#94a3b8" title="塗った地区を消します（用途地域はそのまま）">
+        <div class="bc-top"><span class="bc-icon">🧽</span><span class="bc-name">地区を消す</span></div>
+        <div class="bc-cost" style="color:#64748b">地区ペイント</div>
+        <div class="bc-tag">用途地域はそのまま</div>
+      </button>`;
+    return zoneCards + clearCard + '<span class="dock-sep"></span>' + dCards + dNew;
   }
 
   if (tool === 'building') {
@@ -897,6 +929,11 @@ function dockSummaryHTML(tool, opt) {
   }
   if (tool === 'zone') {
     if (opt.zone === 'X') return '<b>🧹 指定解除</b>ドラッグした250mセルの用途地域指定を解除します。';
+    if (opt.zone === 'D:X') return '<b>🧽 地区を消す</b>ドラッグしたセルを地区から外します（用途地域はそのまま）。';
+    if (String(opt.zone).startsWith('D:')) {
+      const d = game?.world?.districts?.get(opt.zone.slice(2));
+      return d ? `<b style="color:${d.color}">🗺️ 地区「${esc(d.name)}」</b>をドラッグで塗ります。名前・税率・高さ制限・大型車通行禁止・駐車料金・公害規制は経営パネルの「🗺️ 地区」タブで設定できます。` : '';
+    }
     const z = MESH_ZONES[opt.zone];
     if (!z) return '';
     return `<b>${z.name}</b>容積率 ${z.far}%・高さ上限 ${z.maxHeightM}m — ${z.note}`;
@@ -1061,11 +1098,12 @@ function refreshBottomDock(t, opt) {
     autoStBtn.textContent = opt.parallel ? (on ? '🚉 駅も並べる ON' : '🚉 駅も並べる OFF') : (on ? '🚉 駅も置く ON' : '🚉 駅も置く OFF');
   }
   if (brushWrap) brushWrap.hidden = !(t === 'zone' && !mobile);
+  setDistrictEmphasis(map, (t === 'zone' && String(opt.zone).startsWith('D:')) || activeOverlay === 'district');
 
   syncSpecControls(t, opt, showSpecBar);
 
   if (cardsEl && !compact) {
-    const nextKey = `${isBld ? `building:${opt.bcat}` : t}:${game?.milestoneIdx || 0}:${game?.difficulty || ''}${t === 'line' ? `:${lineEditor.sig()}` : ''}`;
+    const nextKey = `${isBld ? `building:${opt.bcat}` : t}:${game?.milestoneIdx || 0}:${game?.difficulty || ''}${t === 'line' ? `:${lineEditor.sig()}` : ''}${t === 'zone' ? `:d${game?.world?.districts?.version || 0}` : ''}`;
     if (renderedDockKey !== nextKey) {
       renderedDockKey = nextKey;
       cardsEl.innerHTML = renderDockCardsHTML(t, opt);
@@ -1234,7 +1272,6 @@ function refreshAll() {
 }
 
 // ---------- GIS オーバーレイ ----------
-let activeOverlay = 'normal';
 function initOverlayUI() {
   const bar = $('overlayBar');
   if (!bar) return;
@@ -1306,6 +1343,7 @@ function selectOverlay(modeId) {
   document.querySelectorAll('#overlayBar button').forEach((b) => b.classList.toggle('on', b.dataset.overlay === modeId));
   renderOverlayLegend();
   setOverlayMode(map, modeId);
+  refreshToolUI();
 }
 initOverlayUI();
 

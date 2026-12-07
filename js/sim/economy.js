@@ -99,11 +99,12 @@ export function stepEconomy(game, { demand, traffic = null, tazCtx = null } = {}
     s.jobsBySector.industry += iJobs;
     s.jobsBySector.agriculture += aJobs;
 
-    // 住民税 + 事業・法人税 + 固定資産税
-    const tR = pop * TAX_PER_POP * tm.R;
-    const tC = cJobs * TAX_PER_JOB.commercial * tm.C;
-    const tO = oJobs * TAX_PER_JOB.office * tm.O;
-    const tI = iJobs * TAX_PER_JOB.industry * tm.I + aJobs * TAX_PER_JOB.agriculture;
+    // 住民税 + 事業・法人税 + 固定資産税（地区ポリシーの税率の上下を反映）
+    const dTax = game.world.districts ? game.world.districts.policyAt(cell.gx, cell.gy).tax / 10 : 0;
+    const tR = pop * TAX_PER_POP * (tm.R + dTax);
+    const tC = cJobs * TAX_PER_JOB.commercial * (tm.C + dTax);
+    const tO = oJobs * TAX_PER_JOB.office * (tm.O + dTax);
+    const tI = iJobs * TAX_PER_JOB.industry * (tm.I + dTax) + aJobs * TAX_PER_JOB.agriculture;
     taxBy.R += tR; taxBy.C += tC; taxBy.O += tO; taxBy.I += tI;
     tax += tR + tC + tO + tI;
     if (cell.dev > 0 && cell.landValue > 0) {

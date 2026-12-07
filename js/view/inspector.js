@@ -561,9 +561,11 @@ export function renderInspector({ el, game, selected, formatYen, formatPeople, o
     const zDef = cell.zone ? MESH_ZONES[cell.zone] : null;
     const admin = resolveAdminAt(cell.ll[0], cell.ll[1]);
     const t = cell.terrain;
+    const dist = game.world.districts?.at(selected.gx, selected.gy) || null;
     const dayRatio = cell.pop > 10 ? (cell.dayPop / cell.pop).toFixed(2) : (cell.dayPop > 10 ? '都心型' : '—');
     el.innerHTML = `<h3>${zDef ? esc(zDef.name) : '未指定セル'}</h3><dl>
       <dt>所在地</dt><dd>${esc(admin.fullLabel)}</dd>
+      ${dist ? `<dt>地区</dt><dd><span style="color:${esc(dist.color)}">■</span> ${esc(dist.name)}${districtPolicyText(dist.policy)}</dd>` : ''}
       ${zDef ? `<dt>容積率 / 高さ上限</dt><dd>${zDef.far}% / ${zDef.maxHeightM}m</dd>` : ''}
       <dt>開発度</dt><dd>${pct(cell.dev)}</dd>
       <dt>地価</dt><dd>${cell.landValue ? `${Math.round(cell.landValue / 10000).toLocaleString()}万円/m²` : '—'}</dd>
@@ -607,3 +609,12 @@ export function renderInspector({ el, game, selected, formatYen, formatPeople, o
   }
 }
 
+function districtPolicyText(p) {
+  const t = [];
+  if (p.tax) t.push(`税 ${p.tax > 0 ? '+' : ''}${p.tax}%pt`);
+  if (p.height) t.push('高さ制限');
+  if (p.noTrucks) t.push('大型車禁止');
+  if (p.parking) t.push(`駐車 ${p.parking}円`);
+  if (p.pollution) t.push('公害規制');
+  return t.length ? `（${t.join('・')}）` : '';
+}
