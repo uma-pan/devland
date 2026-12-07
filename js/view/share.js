@@ -17,7 +17,7 @@ function download(href, filename) {
 }
 
 // MapLibre の WebGL キャンバスは描画直後でないと読み出せないため render イベント内で取得する
-function captureMapCanvas(map) {
+export function captureMapCanvas(map) {
   return new Promise((resolve) => {
     map.once('render', () => {
       try {

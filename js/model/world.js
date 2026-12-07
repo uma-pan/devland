@@ -10,7 +10,27 @@ import { BuildingRegistry } from './buildings.js';
 import { POLICY_IDS } from '../config/policies.js';
 import { TransitLines, autoGenerateLines } from './lines.js';
 
-export const SAVE_VERSION = 3;
+export const SAVE_VERSION = 4;
+
+// セーブ形式の移行：MIGRATIONS[n] は vn → vn+1。新しい項目は既定値を入れて、旧セーブで従来どおり動くようにする
+export const MIGRATIONS = {
+  // v3 → v4：スロット・ファイル入出力の導入（中身は同じ。保存メタ情報の器を足す）
+  3: (d) => ({ ...d, version: 4, meta: d.meta || null }),
+};
+
+export function migrateSave(data) {
+  if (!data || typeof data !== 'object') return null;
+  let d = data;
+  let v = Number(d.version);
+  if (!Number.isFinite(v) || v < 3 || v > SAVE_VERSION) return null;
+  while (v < SAVE_VERSION) {
+    const fn = MIGRATIONS[v];
+    if (!fn) return null;
+    d = fn(d);
+    v = Number(d.version);
+  }
+  return d;
+}
 export const SAVE_KEY = 'devland-v3';
 
 export function createEmptyStats() {
@@ -132,8 +152,9 @@ export function serializeGame(game) {
   };
 }
 
-export function deserializeGame(data, { sampleTerrain = true } = {}) {
-  if (!data || data.version !== SAVE_VERSION) return null;
+export function deserializeGame(raw, { sampleTerrain = true } = {}) {
+  const data = migrateSave(raw);
+  if (!data) return null;
   const region = getRegion(data.regionId || DEFAULT_REGION_ID);
   const game = {
     version: SAVE_VERSION,

@@ -45,6 +45,7 @@ import { createChirper } from './view/chirper.js';
 import { createTutorial } from './view/tutorial.js';
 import { createDemandLayer } from './view/demandLayer.js';
 import { createStationODLayer, setODDir } from './view/stationOD.js';
+import { createSaveMenu } from './view/saveMenu.js';
 import { createYearReport } from './view/yearReport.js';
 import { createFarePops } from './view/farePops.js';
 import { createTimelapseController } from './view/timelapse.js';
@@ -1809,22 +1810,15 @@ function animate(now) {
   }
 }
 
-// ---------- リセット ----------
-$('newGameBtn').addEventListener('click', async () => {
-  const b = $('newGameBtn');
-  if (!b.dataset.armed) {
-    b.dataset.armed = '1'; b.textContent = 'もう一度押すと消えます';
-    setTimeout(() => { delete b.dataset.armed; b.textContent = '最初からやり直す'; }, 3000);
-    return;
-  }
-  delete b.dataset.armed; b.textContent = '最初からやり直す';
+// ---------- リセット・ロード ----------
+// 盤面を差し替える前に、表示・ツール・パネルの状態を片付ける
+function resetViewState() {
   setSpeed(0);
   pendingSync.full = false;
   pendingSync.buildings = false;
   pendingSync.streets = false;
   pendingSync.streetsForce = false;
   game.ready = false;
-  try { localStorage.removeItem(SAVE_KEY); } catch (e) { /* なし */ }
   for (const entry of labelMarkers.values()) entry.marker.remove();
   labelMarkers.clear();
   clearRefStationMarkers();
@@ -1837,6 +1831,50 @@ $('newGameBtn').addEventListener('click', async () => {
   transitLayer.invalidate();
   chirper.reset();
   selected = null;
+}
+
+// スロット・ファイルから読み込んだセーブで盤面を差し替える
+async function loadGameData(data) {
+  resetViewState();
+  const g = await restoreGame(data);
+  if (!g) {
+    setLoading(null);
+    return false;
+  }
+  game = g;
+  renderedDockKey = null;
+  setLoading(null);
+  saveNow();
+  refreshAll();
+  setSpeed(1);
+  return true;
+}
+
+const saveMenu = createSaveMenu({
+  map,
+  containerEl: $('saveModal'),
+  getGame: () => game,
+  onLoad: loadGameData,
+  formatYen: yen,
+  formatPeople: people,
+  log,
+});
+$('saveBtn')?.addEventListener('click', () => saveMenu.toggle());
+window.addEventListener('keydown', (e) => {
+  if ((e.ctrlKey || e.metaKey) && (e.key === 's' || e.key === 'S')) { e.preventDefault(); saveMenu.toggle(); }
+  else if (e.key === 'Escape' && saveMenu.isOpen()) saveMenu.setOpen(false);
+});
+
+$('newGameBtn').addEventListener('click', async () => {
+  const b = $('newGameBtn');
+  if (!b.dataset.armed) {
+    b.dataset.armed = '1'; b.textContent = 'もう一度押すと消えます';
+    setTimeout(() => { delete b.dataset.armed; b.textContent = '最初からやり直す'; }, 3000);
+    return;
+  }
+  delete b.dataset.armed; b.textContent = '最初からやり直す';
+  resetViewState();
+  try { localStorage.removeItem(SAVE_KEY); } catch (e) { /* なし */ }
   const diff = await chooseDifficulty();
   game = await createNewGame(ACTIVE_REGION, diff);
   renderedDockKey = null;

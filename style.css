@@ -1135,3 +1135,18 @@ ol.od-list li:hover span { color: #2b2fb3; text-decoration: underline; }
 .od-leg i { width: 8px; height: 8px; border-radius: 2px; display: inline-block; }
 .stars { color: #f59e0b; letter-spacing: -1px; white-space: nowrap; }
 .stars s { color: #d4d4d8; text-decoration: none; }
+
+/* セーブメニュー */
+.save-card { width: min(720px, 100%); }
+.save-grid { display: flex; flex-direction: column; gap: 8px; }
+.save-slot { display: grid; grid-template-columns: 120px minmax(0, 1fr) auto; gap: 12px; align-items: center; padding: 8px; border: 1px solid var(--line); border-radius: 10px; background: #fff; }
+.save-slot.empty { background: var(--bg); }
+.save-thumb { width: 120px; height: 68px; border-radius: 7px; overflow: hidden; background: #ece9f3; display: flex; align-items: center; justify-content: center; color: var(--sub); font-size: 12px; }
+.save-thumb img { width: 100%; height: 100%; object-fit: cover; }
+.save-meta { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.save-meta small { font-size: 11.5px; }
+.save-actions { display: flex; gap: 4px; }
+.mini-btn.danger { color: #b91c1c; }
+.save-file { display: flex; gap: 8px; margin-top: 12px; flex-wrap: wrap; }
+.file-pick { cursor: pointer; }
+.save-msg { margin: 10px 0 0; font-size: 12.5px; color: #166534; }
