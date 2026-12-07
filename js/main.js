@@ -38,6 +38,7 @@ import { createVehicleLayer } from './view/vehicles.js';
 import { createAudio } from './view/audio.js';
 import { rankSections } from './sim/finance.js';
 import { SELECT_FILTER_KEYS } from './model/selection.js';
+import { PARALLEL_SPACING } from './model/parallel.js';
 import { createTransitLayer } from './view/transitLayer.js';
 import { createLineEditor } from './view/lineEditor.js';
 import { createChirper } from './view/chirper.js';
@@ -614,7 +615,7 @@ $('info').addEventListener('submit', (e) => {
 const HINTS = {
   view: 'セル・建物・駅・路線・港湾・空港をクリックで詳細表示。既存路線をクリックするとアップグレード・高架/地下化、交差点・JCT・ICをクリックすると形式（ラウンドアバウト・片側高架・トランペット型・タービン型など）を変更できます。道路ツールの「ランプ」で自分だけのJCT・ICも組めます。',
   road: '車線数・最高速度・構造（地上/高架/地下）を設定して敷設。地上鉄道との交差は踏切になり、高架/地下化で解消できます（Q/C・E・R切替）。',
-  rail: '路面電車・モノレール〜新幹線まで7種。敷設中は左上に縦断図（勾配・橋梁・トンネル）と踏切・工事費内訳を表示。Bで「駅も置く」、Pで計画モード（下書きしてあとで着工）、Eで地上/高架/地下、Rで現実路線＆駅表示。',
+  rail: '路面電車・モノレール〜新幹線まで7種。敷設中は左上に縦断図（勾配・橋梁・トンネル）と踏切・工事費内訳を表示。Bで「駅も置く」、Pで計画モード（下書きしてあとで着工）、Eで地上/高架/地下、Rで現実路線＆駅表示。Nで並走（既存線の隣に独立した線を敷く＝複々線・急行線）。',
   facility: '在来線・地下鉄・LRT・モノレールに鉄道駅、新幹線に新幹線駅、高速/バイパスにICを配置（重なり以外の間隔制限なし・Rで現実駅表示）。',
   hub: '海岸沿いに港湾、平坦な陸地に空港を配置します。',
   zone: 'ドラッグで日本式用途地域を指定します（WASD / 中ボタンドラッグ / 2本指で移動）。',
@@ -1007,12 +1008,25 @@ function refreshBottomDock(t, opt) {
     planBtn.setAttribute('aria-pressed', String(!!opt.plan));
     planBtn.textContent = opt.plan ? '📝 計画モード ON' : '📝 計画モード OFF';
   }
+  const parBtn = $('ddParBtn');
+  if (parBtn) {
+    parBtn.hidden = !(t === 'road' || t === 'rail');
+    parBtn.classList.toggle('on', !!opt.parallel);
+    parBtn.setAttribute('aria-pressed', String(!!opt.parallel));
+    parBtn.textContent = opt.parallel ? '⇉ 並走 ON' : '⇉ 並走 OFF';
+  }
+  const parSpBtn = $('ddParSpBtn');
+  if (parSpBtn) {
+    parSpBtn.hidden = !((t === 'road' || t === 'rail') && opt.parallel);
+    parSpBtn.textContent = `間隔：${PARALLEL_SPACING.find(([k]) => k === opt.parSpacing)?.[1] || ''}`;
+  }
   const autoStBtn = $('ddAutoStBtn');
   if (autoStBtn) {
     autoStBtn.hidden = t !== 'rail';
-    autoStBtn.classList.toggle('on', !!opt.autoStation);
-    autoStBtn.setAttribute('aria-pressed', String(!!opt.autoStation));
-    autoStBtn.textContent = opt.autoStation ? '🚉 駅も置く ON' : '🚉 駅も置く OFF';
+    const on = opt.parallel ? opt.parStations : opt.autoStation;
+    autoStBtn.classList.toggle('on', !!on);
+    autoStBtn.setAttribute('aria-pressed', String(!!on));
+    autoStBtn.textContent = opt.parallel ? (on ? '🚉 駅も並べる ON' : '🚉 駅も並べる OFF') : (on ? '🚉 駅も置く ON' : '🚉 駅も置く OFF');
   }
   if (brushWrap) brushWrap.hidden = !(t === 'zone' && !mobile);
 
@@ -1157,7 +1171,16 @@ document.querySelectorAll('.seg').forEach((g) => g.addEventListener('click', (e)
   tools.setOption(g.dataset.opt, b.dataset.v);
 }));
 $('ddPlanBtn')?.addEventListener('click', () => tools.setOption('plan', !tools.getOpt().plan));
-$('ddAutoStBtn')?.addEventListener('click', () => tools.setOption('autoStation', !tools.getOpt().autoStation));
+$('ddAutoStBtn')?.addEventListener('click', () => {
+  const o = tools.getOpt();
+  if (o.parallel) tools.setOption('parStations', !o.parStations);
+  else tools.setOption('autoStation', !o.autoStation);
+});
+$('ddParBtn')?.addEventListener('click', () => tools.setOption('parallel', !tools.getOpt().parallel));
+$('ddParSpBtn')?.addEventListener('click', () => {
+  const keys = PARALLEL_SPACING.map(([k]) => k);
+  tools.setOption('parSpacing', keys[(keys.indexOf(tools.getOpt().parSpacing) + 1) % keys.length]);
+});
 document.querySelectorAll('[data-toggle-trace]').forEach((b) => b.addEventListener('click', () => {
   tools.setOption('trace', !tools.getOpt().trace);
 }));

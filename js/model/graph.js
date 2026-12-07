@@ -404,7 +404,8 @@ export class InfraGraph {
   }
 
   // 既存エッジ上に施設ノード（駅・新幹線駅・高速IC）を配置する
-  placeFacilityOnEdge(ll, kind, { snapKm = 0.25, name = '' } = {}) {
+  // onEdges を渡すと、その ID 集合のエッジだけに置く（並走線の相対式ホームなど、すぐ隣の別線の駅とは重複扱いしない）
+  placeFacilityOnEdge(ll, kind, { snapKm = 0.25, name = '', onEdges = null } = {}) {
     const nodeDef = INFRA_NODES[kind];
     if (!nodeDef || !nodeDef.isFacility) throw new Error(`Invalid facility node kind: ${kind}`);
 
@@ -416,10 +417,11 @@ export class InfraGraph {
 
     // 物理的に丸被りする距離（駅/IC: 45m, 新幹線駅: 80m）だけ除外し、路面電車・都市鉄道の短い駅間を許容
     const minSepKm = kind === 'shinkansen_station' ? 0.08 : 0.045;
-    const dup = this.findNearestNode(ll, minSepKm, (n) => n.kind === kind);
+    const onLine = (n) => !onEdges || this.edgesOf(n.id).some((e) => onEdges.has(e.id));
+    const dup = this.findNearestNode(ll, minSepKm, (n) => n.kind === kind && onLine(n));
     if (dup) return { ok: false, reason: 'duplicate', existing: dup.node };
 
-    const hit = this.findNearestEdgePoint(ll, snapKm, edgeMatches);
+    const hit = this.findNearestEdgePoint(ll, snapKm, onEdges ? ((e) => onEdges.has(e.id) && edgeMatches(e)) : edgeMatches);
     if (!hit) return { ok: false, reason: 'no_edge' };
 
     // 既存端点（非施設の分岐点）に近ければそのノードを昇格する

@@ -1,6 +1,7 @@
 // 現代インフラ敷設・駅/IC/港/空港配置・250mメッシュゾーニング・撤去・Undo/Redo
 import { distKm, arcThenStraight, headingAt, toXY, toLL } from '../geo.js';
 import { elevation, sampleTerrain, ensureAround, ensurePath } from '../terrain.js';
+import { corridorFrom, projectOnCorridor, planParallel, commitParallel, snapSToNode, PARALLEL_SPACING } from '../model/parallel.js';
 import { INFRA_EDGES, INFRA_NODES, INFRA_GRADES, MESH_ZONES } from '../config/constants.js';
 import { SPECIAL_BUILDINGS, SPECIAL_BUILDING_LIST } from '../config/buildings.js';
 import { suggestFacilityName } from '../config/places.js';
@@ -90,6 +91,9 @@ export function createToolController({
     trace: false,
     autoStation: false,
     plan: false,
+    parallel: false,
+    parSpacing: 'platform',
+    parStations: true,
     bcat: 'civic',
     building: 'city_hall',
   };
@@ -1488,6 +1492,14 @@ export function createToolController({
         if (checkLocked(p.kind)) continue;
         const c = evaluateInfraEdge(p.path, p.kind, p.tracks, p.maxSpeedKmh, p.grade).cost;
         if (c > budget) { short = true; break; }
+        if (p.parallel) {
+          const pr = commitParallel(g, { path: p.path, stations: p.stations || [] }, { kind: p.kind, tracks: p.tracks, maxSpeedKmh: p.maxSpeedKmh, grade: p.grade });
+          if (!pr) continue;
+          built.push(p.id);
+          budget -= c;
+          cost += c;
+          continue;
+        }
         const r = g.addEdgePath(p.path, p.kind, {
           tracks: p.tracks,
           maxSpeedKmh: p.maxSpeedKmh,
@@ -1601,6 +1613,7 @@ export function createToolController({
     if (tool === 'select' && t !== 'select') { selection = emptySelection(); refreshSelLayer(); }
     tool = t;
     endChain();
+    cancelPar();
     cancelIcPick();
     overpassHoverKey = '';
     lastAnalyzeKey = '';
@@ -1628,6 +1641,12 @@ export function createToolController({
       opt.autoStation = Boolean(val);
     } else if (key === 'plan') {
       opt.plan = Boolean(val);
+    } else if (key === 'parallel') {
+      opt.parallel = Boolean(val);
+      endChain();
+      cancelPar();
+    } else if (key === 'parStations') {
+      opt.parStations = Boolean(val);
     } else {
       opt[key] = val;
     }
@@ -1808,7 +1827,12 @@ export function createToolController({
     const ll = [e.lngLat.lng, e.lngLat.lat];
     let snap = null;
 
-    if (tool === 'road' || tool === 'rail') {
+    if ((tool === 'road' || tool === 'rail') && opt.parallel) {
+      lastMouse = { T: ll, lngLat: e.lngLat, point: e.point };
+      parHover(e);
+      setBrushData(null);
+      return;
+    } else if (tool === 'road' || tool === 'rail') {
       const hit = snapTargetForDraw(e.lngLat, curEdgeKind());
       const T = hit ? hit.ll : ll;
       if (hit) snap = hit.ll;
@@ -1886,7 +1910,9 @@ export function createToolController({
     altHeld = e.originalEvent.altKey;
     const ll = [e.lngLat.lng, e.lngLat.lat];
 
-    if (tool === 'road' || tool === 'rail') {
+    if ((tool === 'road' || tool === 'rail') && opt.parallel) {
+      parClick(e);
+    } else if (tool === 'road' || tool === 'rail') {
       const hit = snapTargetForDraw(e.lngLat, curEdgeKind());
       if (!chain) { startChain(e.lngLat); return; }
       const T = hit ? hit.ll : ll;
@@ -1955,6 +1981,7 @@ export function createToolController({
     const moved = rightDownPos ? Math.hypot(e.originalEvent.clientX - rightDownPos.x, e.originalEvent.clientY - rightDownPos.y) : 0;
     rightDownPos = null;
     if (chain && moved < 6) { e.preventDefault(); endChain(); }
+    else if (par && moved < 6) { e.preventDefault(); cancelPar(); }
   });
   window.addEventListener('keyup', (e) => {
     if (e.key === 'Shift') { shiftHeld = false; redrawPreview(); }
@@ -1997,6 +2024,7 @@ export function createToolController({
     else if (e.key === 'Escape') {
       if (icPick) cancelIcPick();
       else if (chain) endChain();
+      else if (par) cancelPar();
       else if (tool !== 'view') setTool('view');
       else onInspect(null);
     }
@@ -2008,6 +2036,15 @@ export function createToolController({
     } else if (tool === 'facility' && opt.facility === 'ic' && (lk === 'q' || e.key === 'Tab')) {
       if (e.key === 'Tab') e.preventDefault();
       cycleIcForm();
+    } else if ((tool === 'road' || tool === 'rail') && lk === 'n') {
+      setOption('parallel', !opt.parallel);
+      onUIUpdate();
+    } else if ((tool === 'road' || tool === 'rail') && opt.parallel && (lk === 'q' || e.key === 'Tab')) {
+      if (e.key === 'Tab') e.preventDefault();
+      const keys2 = PARALLEL_SPACING.map(([k]) => k);
+      opt.parSpacing = keys2[(keys2.indexOf(opt.parSpacing) + 1) % keys2.length];
+      onUIUpdate();
+      if (lastMouse) parHover({ lngLat: lastMouse.lngLat, point: lastMouse.point });
     } else if ((tool === 'road' || tool === 'rail') && (lk === 'q' || lk === 'c' || e.key === 'Tab')) {
       if (e.key === 'Tab') e.preventDefault();
       opt.curve = opt.curve === 'smooth' ? 'straight' : 'smooth';
@@ -2027,6 +2064,10 @@ export function createToolController({
       opt.plan = !opt.plan;
       onUIUpdate();
       redrawPreview();
+    } else if (tool === 'rail' && lk === 'b' && opt.parallel) {
+      opt.parStations = !opt.parStations;
+      onUIUpdate();
+      if (lastMouse) parHover({ lngLat: lastMouse.lngLat, point: lastMouse.point });
     } else if (tool === 'rail' && lk === 'b') {
       opt.autoStation = !opt.autoStation;
       onUIUpdate();
@@ -2040,6 +2081,192 @@ export function createToolController({
       redrawPreview();
     }
   });
+
+  // ---------- 並走敷設（N）：既存の線路・道路の隣に平行な別線を敷く ----------
+  // 1 回目のクリックで始点、2 回目で終点（同じ場所をもう一度＝ダブルクリックでその駅間だけ）。カーソルのある側に敷く
+  let par = null; // { cor, sA, side, edgeId, range:[s0,s1] }
+  let parPlan = null;
+  let parCorCache = null;
+
+  function ensureParLayers() {
+    if (map.getSource('par-hl')) return;
+    map.addSource('par-hl', { type: 'geojson', data: EMPTY });
+    map.addLayer({ id: 'par-src', type: 'line', source: 'par-hl', filter: ['==', ['get', 'r'], 'src'], layout: { 'line-cap': 'round', 'line-join': 'round' }, paint: { 'line-color': '#f97316', 'line-width': 10, 'line-opacity': 0.28 } });
+    map.addLayer({ id: 'par-new', type: 'line', source: 'par-hl', filter: ['==', ['get', 'r'], 'new'], layout: { 'line-cap': 'round', 'line-join': 'round' }, paint: { 'line-color': '#5b6cff', 'line-width': 4, 'line-opacity': 0.95 } });
+    map.addLayer({ id: 'par-st', type: 'circle', source: 'par-hl', filter: ['==', ['get', 'r'], 'st'], paint: { 'circle-radius': 6, 'circle-color': '#fff', 'circle-stroke-color': '#5b6cff', 'circle-stroke-width': 3 } });
+  }
+
+  function setParData(feats) {
+    ensureParLayers();
+    map.getSource('par-hl')?.setData(feats ? fc(feats) : EMPTY);
+  }
+
+  function cancelPar() {
+    const had = !!(par || parPlan);
+    par = null;
+    parPlan = null;
+    if (map.getSource('par-hl')) setParData(null);
+    const tip = tipEl();
+    if (tip && had) tip.hidden = true;
+  }
+
+  function parCorridor(edgeId) {
+    const g = getGame().world.graph;
+    if (parCorCache && parCorCache.edgeId === edgeId && parCorCache.ver === g._version) return parCorCache.cor;
+    const cor = corridorFrom(g, edgeId);
+    parCorCache = { edgeId, ver: g._version, cor };
+    return cor;
+  }
+
+  function parSourceHit(lngLat) {
+    const g = getGame().world.graph;
+    const mode = INFRA_EDGES[curEdgeKind()]?.mode;
+    const r = snapKmAt(lngLat, 16, { minKm: 0.01, maxKm: 1.2 });
+    return g.findNearestEdgePoint([lngLat.lng, lngLat.lat], r, (e) => e.mode === mode);
+  }
+
+  function parSpec() {
+    return { kind: curEdgeKind(), tracks: curTracks(), maxSpeedKmh: curMaxSpeed(), grade: curGrade() };
+  }
+
+  function parBuildPlan(cor, sA, sB, side) {
+    const g = getGame().world.graph;
+    const sp = parSpec();
+    const plan = planParallel(g, cor, sA, sB, side, { kind: sp.kind, tracks: sp.tracks, spacing: opt.parSpacing, stations: opt.parStations && tool === 'rail' });
+    if (!plan) return null;
+    plan.ev = evaluateInfraEdge(plan.path, sp.kind, sp.tracks, sp.maxSpeedKmh, sp.grade);
+    const stKind = sp.kind === 'shinkansen' ? 'shinkansen_station' : 'station';
+    plan.stCost = plan.stations.length * (INFRA_NODES[stKind]?.cost || 0);
+    plan.cost = plan.ev.cost + plan.stCost;
+    return plan;
+  }
+
+  function parShow(plan, cor, point, label) {
+    const feats = [];
+    if (cor) feats.push({ type: 'Feature', properties: { r: 'src' }, geometry: { type: 'LineString', coordinates: cor.xy.map(toLL) } });
+    if (plan) {
+      feats.push({ type: 'Feature', properties: { r: 'new' }, geometry: { type: 'LineString', coordinates: plan.path } });
+      for (const st of plan.stations) feats.push({ type: 'Feature', properties: { r: 'st' }, geometry: { type: 'Point', coordinates: st.ll } });
+    }
+    setParData(feats);
+    const tip = tipEl();
+    if (!tip) return;
+    if (!plan) {
+      tip.innerHTML = label;
+      placeTip(tip, point);
+      return;
+    }
+    const game = getGame();
+    const warns = [];
+    if (plan.cost > game.money && !opt.plan) warns.push('資金不足');
+    const lock = checkLocked(plan.ev.kind);
+    if (lock) warns.push(lock);
+    const sp = PARALLEL_SPACING.find(([k]) => k === opt.parSpacing)?.[1] || '';
+    const tags = [`${plan.side > 0 ? '左' : '右'}側`, `間隔 ${Math.round(plan.offsetKm * 1000)}m（${sp}）`];
+    if (plan.stations.length) tags.push(`🚉 駅 ${plan.stations.length}（${formatYen(plan.stCost)}）`);
+    if (opt.plan) tags.push('📝 計画');
+    tip.innerHTML = `⇉ <b>${plan.ev.lengthKm.toFixed(2)}km</b> · ${formatYen(plan.cost)} · ${Math.round(plan.ev.designSpeedKmh)}km/h`
+      + `<br>${tags.map((t) => `<span class="tag">${t}</span>`).join(' ')}`
+      + `<br><small>${label}</small>`
+      + `${warns.length ? `<br><span class="warn">${warns.join('・')}</span>` : ''}`;
+    placeTip(tip, point);
+  }
+
+  function parSnapS(cor, s, lngLat) {
+    const hit = snapSToNode(cor, s, snapKmAt(lngLat, 12, { minKm: 0.01, maxKm: 0.5 }));
+    return hit ? hit.s : s;
+  }
+
+  function parHover(e) {
+    const game = getGame();
+    if (!game) return;
+    const p = toXY([e.lngLat.lng, e.lngLat.lat]);
+    if (par) {
+      const pr = projectOnCorridor(par.cor, p);
+      const side = pr.dist > 0.002 ? pr.side : par.side;
+      par.side = side;
+      const sB = parSnapS(par.cor, pr.s, e.lngLat);
+      const near = Math.abs(sB - par.sA) < 0.03;
+      parPlan = near ? parBuildPlan(par.cor, par.range[0], par.range[1], side) : parBuildPlan(par.cor, par.sA, sB, side);
+      parShow(parPlan, par.cor, e.point, near ? 'もう一度クリックでこの駅間に敷く／動かして終点を決める' : 'クリックで終点（Esc・右クリックで取消）');
+      return;
+    }
+    const hit = parSourceHit(e.lngLat);
+    if (!hit) {
+      parPlan = null;
+      setParData(null);
+      const tip = tipEl();
+      if (tip) { tip.innerHTML = `⇉ 並走：並べたい${tool === 'rail' ? '線路' : '道路'}にカーソルを合わせてください`; placeTip(tip, e.point); }
+      return;
+    }
+    const cor = parCorridor(hit.edge.id);
+    const pr = projectOnCorridor(cor, p);
+    const range = cor.edgeRanges.get(hit.edge.id);
+    parPlan = parBuildPlan(cor, range[0], range[1], pr.side);
+    parShow(parPlan, cor, e.point, 'クリックで始点・ダブルクリックでこの駅間');
+  }
+
+  function parClick(e) {
+    const p = toXY([e.lngLat.lng, e.lngLat.lat]);
+    if (!par) {
+      const hit = parSourceHit(e.lngLat);
+      if (!hit) { log(`並走させる${tool === 'rail' ? '線路' : '道路'}をクリックしてください`); return; }
+      const cor = parCorridor(hit.edge.id);
+      const pr = projectOnCorridor(cor, p);
+      par = { cor, sA: parSnapS(cor, pr.s, e.lngLat), side: pr.side, edgeId: hit.edge.id, range: cor.edgeRanges.get(hit.edge.id) };
+      parHover(e);
+      return;
+    }
+    parHover(e);
+    if (parPlan) commitPar(parPlan);
+  }
+
+  async function commitPar(plan) {
+    if (committing) return;
+    const game = getGame();
+    if (!game || !plan) return;
+    committing = true;
+    try {
+      const sp = parSpec();
+      await ensurePath(plan.path, 0.25);
+      const ev = evaluateInfraEdge(plan.path, sp.kind, sp.tracks, sp.maxSpeedKmh, sp.grade);
+      if (blockedByLock(sp.kind)) return;
+      const stKind = sp.kind === 'shinkansen' ? 'shinkansen_station' : 'station';
+      if (plan.stations.length && checkLocked(stKind)) plan.stations = [];
+      if (opt.plan) {
+        const piece = {
+          id: `P${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`,
+          path: plan.path.map((q) => [q[0], q[1]]),
+          kind: sp.kind, tracks: sp.tracks, maxSpeedKmh: sp.maxSpeedKmh, grade: sp.grade,
+          cost: ev.cost, lengthKm: ev.lengthKm,
+          parallel: true,
+          stations: plan.stations.map((st) => ({ ll: st.ll, name: st.name, kind: st.kind })),
+        };
+        const add = () => { const gm = getGame(); gm.plans = [...(gm.plans || []), piece]; };
+        const del = () => { const gm = getGame(); gm.plans = (gm.plans || []).filter((q) => q.id !== piece.id); };
+        add();
+        doAction({ already: true, cost: 0, do: add, undo: del });
+        sfx('click', { ll: midLL(piece.path) });
+        cancelPar();
+        refreshPlans();
+        return;
+      }
+      const stCost = plan.stations.length * (INFRA_NODES[stKind]?.cost || 0);
+      if (ev.cost + stCost > game.money) { log(`資金が足りません（${formatYen(ev.cost + stCost)}）`); return; }
+      const res = commitGraphAction(
+        (g) => commitParallel(g, plan, { ...sp, withStations: plan.stations.length > 0 }),
+        (r) => ev.cost + r.stations.length * (INFRA_NODES[stKind]?.cost || 0),
+      );
+      if (!res) { log('並走線を敷けませんでした'); return; }
+      sfx(isRailKind(sp.kind) ? 'layRail' : 'layRoad', { ll: midLL(plan.path), kind: sp.kind, grade: sp.grade, lengthKm: ev.lengthKm });
+      log(`⇉ 並走線 ${ev.lengthKm.toFixed(1)}km を敷設しました（${formatYen(ev.cost)}）${res.stations.length ? `・駅 ${res.stations.length}` : ''}`);
+      for (const n of res.stations) onBuilt({ type: 'node', node: n });
+      cancelPar();
+      onChanged({ graph: true, top: true, info: true });
+    } finally {
+      committing = false;
+    }
+  }
 
   // ---------- 範囲選択ツール（9）：ドラッグした矩形にかかるエッジ・施設・建物を選び、一括撤去・一括改良 ----------
   let selection = emptySelection();

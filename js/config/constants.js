@@ -408,6 +408,9 @@ export const INFRA_NODES = {
 
 // 異モード間・幹線間の自動乗換リンク設定（半径 km と乗換抵抗 分）
 export const TRANSFER_RULES = [
+  // 並走線の駅（同じ駅の向かいのホーム）：対面乗換
+  { kindsA: ['station'],            kindsB: ['station'],                         maxKm: 0.06, timeMin: 1.5 },
+  { kindsA: ['shinkansen_station'], kindsB: ['shinkansen_station'],              maxKm: 0.08, timeMin: 2 },
   { kindsA: ['station'],            kindsB: ['station'],                         maxKm: 0.35, timeMin: 4 },
   { kindsA: ['station'],            kindsB: ['junction', 'ic'],                  maxKm: 0.8,  timeMin: 5 },
   { kindsA: ['shinkansen_station'], kindsB: ['station'],                         maxKm: 0.8,  timeMin: 7 },
