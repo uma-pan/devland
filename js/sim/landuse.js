@@ -165,6 +165,7 @@ export function stepLandUse(world, accessInfo, { freezeDev = false, satisfaction
   const pollMult = flags.green ? 0.6 : 1;
 
   const BASE_LAND_VALUE = 15000; // 円/m²
+  const utilGrowth = world.utilities ? world.utilities.growthMult : 1;
 
   for (const cell of mesh.cells.values()) {
     if (!cell.zone) continue;
@@ -234,7 +235,8 @@ export function stepLandUse(world, accessInfo, { freezeDev = false, satisfaction
 
       if (d >= -0.25) {
         if (targetDev > cell.dev) {
-          const rate = (0.045 + 0.085 * Math.max(0, d)) * streetFactor * (1 + (bFx ? bFx.growthBoost * 0.5 : 0));
+          // ライフラインが足りないと新規開発が止まる
+          const rate = (0.045 + 0.085 * Math.max(0, d)) * streetFactor * (1 + (bFx ? bFx.growthBoost * 0.5 : 0)) * utilGrowth;
           cell.dev = clamp(cell.dev + (targetDev - cell.dev) * rate, 0, 1);
         } else {
           // 目標が現在開発度より低い場合は緩やかに調整

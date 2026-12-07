@@ -309,6 +309,8 @@ test('airport ridership scales with the catchment population (realistic air dema
   autoGenerateLines(game.world);
   for (const [gx, gy] of mesh.gridCoordsInRadius(off(0.5, 0.6), 1.4)) mesh.setZone(gx, gy, 'R_HIGH');
   for (const [gx, gy] of mesh.gridCoordsInRadius(off(0.5, 12.4), 1.0)) mesh.setZone(gx, gy, 'O_HIGH');
+  // ライフライン（C2）が足りないと 4 万人ほどで成長が止まるので、施設をそろえておく
+  ['power_plant', 'water_plant', 'sewage_plant', 'incinerator'].forEach((kind, i) => game.world.buildings.add({ kind, ll: off(3 + i * 0.6, 6.4) }));
   for (let m = 0; m < 36; m++) stepSimulation(game);
   const ap = [...g.nodes.values()].find((n) => n.kind === 'airport');
   const pop = game.stats.pop;

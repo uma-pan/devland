@@ -10,6 +10,7 @@ import { computeSatisfaction, checkProgress } from './progress.js';
 import { recordSnapshot, SNAPSHOT_INTERVAL } from './timelapse.js';
 import { settleFleet } from '../model/fleet.js';
 import { computeServiceCoverage } from '../model/services.js';
+import { computeUtilities } from '../model/utilities.js';
 
 export function stepSimulation(game) {
   const { world } = game;
@@ -32,6 +33,9 @@ export function stepSimulation(game) {
     world.services = computeServiceCoverage(world, network);
     world._svcSig = svcSig;
   }
+
+  // Stage 2.3: ライフライン（電力・上下水道・ごみ）の需給（先月の人口・従業者で判定）
+  world.utilities = computeUtilities(world, { importPower: !!game.policy?.flags?.power_import });
 
   // Stage 2.5: 自律成長街路の伸長（幹線・拠点から補助幹線・生活街路がにょきにょき伸びる）
   const streetsAdded = world.streets ? world.streets.step(world) : 0;
@@ -82,6 +86,7 @@ export function recomputeDerivedState(game) {
   stepLandUse(game.world, accessInfo, { freezeDev: true, satisfaction: sat, policy: game.policy });
   accessInfo = computeAccessibility(game.world, network);
   game.world.services = computeServiceCoverage(game.world, network);
+  game.world.utilities = computeUtilities(game.world, { importPower: !!game.policy?.flags?.power_import });
   const { demand, tazCtx } = stepLandUse(game.world, accessInfo, { freezeDev: true, satisfaction: sat, policy: game.policy });
   const traffic = stepTraffic(game.world, network, accessInfo, { policy: game.policy });
   const stats = stepEconomy(game, { demand, traffic, tazCtx });

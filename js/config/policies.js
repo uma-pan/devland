@@ -25,6 +25,11 @@ export const POLICIES = [
     desc: '工場に緑地を義務付けて公害を抑えます。工業の立地需要は下がります。',
     effect: '公害 −40%・住環境満足度 ↑・工業需要 −8%', base: 0, perPop: 0,
   },
+  {
+    id: 'power_import', icon: '🔌', name: '電力の域外購入',
+    desc: '発電所が足りない分の電力を域外の電力会社から買います。成長は止まりませんが、1MW あたり年 2.6 億円かかります。',
+    effect: '電力不足を解消（不足分 × 2.6億円/MW・年）', base: 0, perPop: 0,
+  },
 ];
 
 export const POLICY_IDS = POLICIES.map((p) => p.id);

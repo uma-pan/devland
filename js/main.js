@@ -15,6 +15,7 @@ import {
 import { parseCellKey } from './model/grid.js';
 import { stepSimulation, recomputeDerivedState } from './sim/step.js';
 import { settleFleet } from './model/fleet.js';
+import { UTILITY_TYPES } from './model/utilities.js';
 import { STOCKS } from './config/rollingStock.js';
 import {
   OVERLAY_MODES,
@@ -1484,6 +1485,19 @@ const lineEditor = createLineEditor({
 });
 // 系統の新設・変更・廃止：経路と運行量を再計算して路線図・収支を更新
 // 車両の購入・売却・更新をログに出す（系統ごとに 1 行）
+// ライフライン不足の始まり・解消をログに出す（毎月は出さない）
+let lastUtilShort = '';
+function logUtilityShortage() {
+  const u = game?.world?.utilities;
+  if (!u) return;
+  const key = u.short.join(',');
+  if (key === lastUtilShort) return;
+  const added = u.short.filter((k) => !lastUtilShort.split(',').includes(k));
+  lastUtilShort = key;
+  if (added.length) log(`⚠️ ${added.map((k) => UTILITY_TYPES[k].name).join('・')}が不足しています。新しい開発が止まります（建物ツール「🔌 ライフライン」）`);
+  else if (!u.short.length) log('✅ ライフラインの不足が解消しました');
+}
+
 function logFleetEvents(evs) {
   if (!evs?.length || !game) return;
   for (const ev of evs) {
@@ -1830,6 +1844,7 @@ function stepMonthNow() {
   const res = stepSimulation(game);
   handleSimEvents(res?.events);
   logFleetEvents(res?.fleetEvents);
+  logUtilityShortage();
   if (yearOf() !== y0) scheduleSave();
   return res;
 }

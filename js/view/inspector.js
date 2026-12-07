@@ -4,6 +4,7 @@ import { SERVICE_TYPES, SERVICE_IDS, effectiveCoverage } from '../model/services
 import { getRegion } from '../config/regions.js';
 import { INFRA_EDGES, INFRA_NODES, INFRA_GRADES, INFRA_GRADE_KEYS, ROAD_EDGE_KINDS, RAIL_EDGE_KINDS, MESH_ZONES } from '../config/constants.js';
 import { SPECIAL_BUILDINGS } from '../config/buildings.js';
+import { UTILITY_TYPES } from '../model/utilities.js';
 import { resolveAdminAt, aggregateAdminStats } from '../config/places.js';
 import { evaluateUpgradeCost, resolveEdgeGrade } from '../model/cost.js';
 import { llToGrid, totalJobs } from '../model/grid.js';
@@ -448,6 +449,13 @@ export function renderInspector({ el, game, selected, formatYen, formatPeople, o
           <dt>定員</dt><dd>${formatPeople(def.service.capacity * (b.connected === false ? 0.5 : 1))}</dd>
           <dt>到達圏</dt><dd>道路で ${def.service.reachMin} 分（渋滞で縮む）</dd>
           <dt>利用（圏内人口）</dt><dd class="${load > 1 ? 'minus' : ''}">${formatPeople(b.svcDemand || 0)}（負荷 ${Math.round(load * 100)}%）</dd>`;
+      })() : ''}
+      ${def.utility ? (() => {
+        const ut = UTILITY_TYPES[def.utility.type];
+        const u = game.world.utilities?.[def.utility.type];
+        return `<dt>ライフライン</dt><dd>${ut.icon} ${ut.name}</dd>
+          <dt>供給能力</dt><dd>${ut.fmt(def.utility.supply * (b.connected === false ? 0.5 : 1))}</dd>
+          ${u ? `<dt>地域の需給</dt><dd class="${u.ratio < 0.999 ? 'minus' : ''}">需要 ${ut.fmt(u.demand)} ／ 供給 ${ut.fmt(u.supply)}</dd>` : ''}`;
       })() : ''}
       </dl>${def.service && (b.svcLoad || 0) > 1 ? `<p class="warn-box">定員を超えています（${Math.round(b.svcLoad * 100)}%）。圏内のカバー率が下がっているので、近くに同じ種類の施設を増やしましょう。</p>` : ''}<p class="muted small" style="margin:8px 0 4px"><b>周辺効果：</b>${bonusLines.join('・') || '—'}</p>
       ${b.connected === false ? '<p class="warn-box">この建物は道路に面していません。近くまで一般道を引くと接続され、効果が満額になります。</p>' : ''}<p class="muted small">${esc(def.desc)}</p>${backBtn}`;

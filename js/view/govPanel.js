@@ -14,6 +14,7 @@ import { POLICIES, policyCost } from '../config/policies.js';
 import { autoGenerateLines } from '../model/lines.js';
 import { sanitizePolicy } from '../model/world.js';
 import { DISTRICT_POLICIES, districtStats } from '../model/districts.js';
+import { UTILITY_TYPES, UTILITY_IDS, POWER_IMPORT_YEN_PER_MW_YEAR } from '../model/utilities.js';
 
 const TAX_GROUPS = [
   { id: 'R', label: '住宅（住民税）', tip: '上げると税収↑・住宅需要と満足度↓' },
@@ -306,7 +307,8 @@ export function createGovPanelController({ containerEl, toggleBtnEl, getGame, fo
       <p class="muted small">クリックで実施／廃止。実施中は毎年の費用がかかります（費用は人口に応じて変わります）。</p>
       <div class="policy-grid">${POLICIES.map((p) => {
         const on = !!flags[p.id];
-        const cost = policyCost(p, pop);
+        const u = game.world.utilities;
+        const cost = p.id === 'power_import' ? Math.round(Math.max(0, (u?.power.demand || 0) - (u?.power.supply || 0)) * POWER_IMPORT_YEN_PER_MW_YEAR) : policyCost(p, pop);
         return `<button type="button" class="policy-card${on ? ' on' : ''}" data-toggle-policy="${p.id}">
           <span class="pc-ico">${p.icon}</span>
           <b>${esc(p.name)}</b>
@@ -577,6 +579,7 @@ export function createGovPanelController({ containerEl, toggleBtnEl, getGame, fo
           <p class="muted small">GIS オーバーレイ「満足度」で地図上でも確認できます。</p>
         </section>
         ${renderServices(game)}
+        ${renderUtilities(game)}
       </div>`;
   }
 
@@ -625,6 +628,25 @@ export function createGovPanelController({ containerEl, toggleBtnEl, getGame, fo
       </div>`;
     }).join('');
     return `<section class="dash-box"><h3>地区とポリシー</h3>${intro}${rows}</section>`;
+  }
+
+  function renderUtilities(game) {
+    const u = game.world.utilities;
+    if (!u) return '';
+    const rows = UTILITY_IDS.map((k) => {
+      const x = u[k];
+      const t = UTILITY_TYPES[k];
+      const use = x.supply + x.imported > 0 ? x.demand / (x.supply + x.imported) : 0;
+      return `<div class="hp-row" title="${t.name}：供給 ${t.fmt(x.supply)}（うち基礎供給 ${t.fmt(x.base)}・施設 ${x.facilities} か所）${x.imported ? `・域外購入 ${t.fmt(x.imported)}` : ''}／需要 ${t.fmt(x.demand)}">
+        <span>${t.icon} ${t.name}</span>
+        <div class="hp-bar"><i style="width:${pct(Math.min(1, use))};background:${x.ratio < 0.999 ? '#ef4444' : use > 0.85 ? '#eab308' : '#16a34a'}"></i></div>
+        <b>${t.fmt(x.demand)} / ${t.fmt(x.supply + x.imported)}</b>
+      </div>`;
+    }).join('');
+    return `<section class="dash-box"><h3>ライフラインの需給（需要／供給）</h3>${rows}
+      ${u.short.length ? `<p class="warn-box">${u.short.map((k) => UTILITY_TYPES[k].name).join('・')}が不足しています（充足率 ${pct(u.ratio)}）。新しい開発が${u.growthMult <= 0 ? '止まっています' : `${pct(1 - u.growthMult)}遅れています`}。建物ツール「🔌 ライフライン」で施設を建てるか、${u.short.includes('power') ? '都市政策「電力の域外購入」で補ってください。' : '施設を増やしてください。'}</p>` : ''}
+      ${u.importCost ? `<p class="muted small">域外からの電力購入：${UTILITY_TYPES.power.fmt(u.power.imported)}（年 ${formatYen(u.importCost)}）</p>` : ''}
+      <p class="muted small">送電線・配管は敷かず、地域全体の供給量で判定します。施設がなくても県・隣町から少しだけ融通されます（約 4 万人分）。</p></section>`;
   }
 
   // 描き直しの入れ子（innerHTML でフォーカス中の入力欄が消える → blur → change → render）を防ぐ

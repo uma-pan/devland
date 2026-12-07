@@ -178,6 +178,9 @@ export function stepEconomy(game, { demand, traffic = null, tazCtx = null } = {}
   const flags = game.policy?.flags || {};
   s.policyCost = 0;
   for (const p of POLICIES) if (flags[p.id]) s.policyCost += policyCost(p, s.pop);
+  // 域外からの電力購入（不足分だけ割高な単価で買う）
+  s.utilityImportCost = flags.power_import ? (game.world.utilities?.importCost || 0) : 0;
+  s.policyCost += s.utilityImportCost;
   s.taxBy = { R: Math.round(taxBy.R), C: Math.round(taxBy.C), O: Math.round(taxBy.O), I: Math.round(taxBy.I) };
   s.operatingIncome = s.tax + s.transitRevenue - s.transitOpCost - s.upkeep - s.serviceCost - s.policyCost;
   s.netIncome = s.operatingIncome - s.debtService;
