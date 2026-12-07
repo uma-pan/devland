@@ -37,8 +37,29 @@ export const DIFFICULTIES = {
     rewardMult: 0.7,
     desc: '初期資金500億円・地方債金利が高め。路線ごとの採算を見極める経営勝負。',
   },
+  // サンドボックス（D9）：資金無限・全施設解禁。お金を気にせず国土を描く
+  sandbox: {
+    id: 'sandbox',
+    name: 'サンドボックス',
+    icon: '🏖️',
+    startMoney: 1e16,
+    infiniteMoney: true,
+    unlocks: false,
+    minCreditLimit: 1e16,
+    rateAdd: 0,
+    rewardMult: 0,
+    desc: '資金無限・全施設を最初から建設可能。採算を気にせず自由に描くモード（補助金・実績の報酬なし）。',
+  },
 };
-export const DIFFICULTY_KEYS = ['easy', 'normal', 'hard'];
+export const DIFFICULTY_KEYS = ['easy', 'normal', 'hard', 'sandbox'];
+export const SANDBOX_MONEY = 1e16;
+// 資金無限のモードでは、お金を常に一定以上に保つ
+export function refillSandboxMoney(game) {
+  if (!DIFFICULTIES[game?.difficulty]?.infiniteMoney) return false;
+  if (!(game.money >= SANDBOX_MONEY / 2)) game.money = SANDBOX_MONEY;
+  return true;
+}
+export const isSandbox = (game) => !!DIFFICULTIES[game?.difficulty]?.infiniteMoney;
 export const DEFAULT_DIFFICULTY = 'normal';
 
 // ---------- 運賃・通行料（円/人km・円/台km） ----------

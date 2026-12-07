@@ -15,6 +15,7 @@ import { computeIndustryChain } from '../model/industryChain.js';
 import { ageCells, computeDemographics } from '../model/demographics.js';
 import { applyRoadsideAmenity } from '../model/roadDetails.js';
 import { applyForest } from '../model/landMods.js';
+import { refillSandboxMoney } from '../config/progression.js';
 
 export function stepSimulation(game) {
   const { world } = game;
@@ -77,6 +78,8 @@ export function stepSimulation(game) {
   game.monthIndex++;
   const events = checkProgress(game);
   if (game.monthIndex % SNAPSHOT_INTERVAL === 0) recordSnapshot(game);
+  // サンドボックス（D9）：資金は無限
+  refillSandboxMoney(game);
   return { network, accessInfo, demand, tazCtx, traffic, stats, streetsAdded, events, fleetEvents };
 }
 

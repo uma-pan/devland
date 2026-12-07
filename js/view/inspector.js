@@ -244,7 +244,7 @@ function renderChainRows(game, cell) {
     const it = RAW_ITEMS[cell.chainItem];
     const g = GOODS[it.goes];
     return `<dt>産出</dt><dd>${it.icon} ${it.name} ${cell.chainT.toFixed(1)}t/日</dd>
-      <dt>└ 道内で加工</dt><dd class="${ch.procShare[it.id] < 0.5 ? 'minus' : ''}">${pct(ch.procShare[it.id])}（${g.icon} ${g.name}へ）</dd>`;
+      <dt>└ ${getRegion(game.regionId).inside}で加工</dt><dd class="${ch.procShare[it.id] < 0.5 ? 'minus' : ''}">${pct(ch.procShare[it.id])}（${g.icon} ${g.name}へ）</dd>`;
   }
   const pc = cellProcCapacity(cell);
   if (pc && pc.food + pc.wood > 0) {

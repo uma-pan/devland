@@ -3,7 +3,7 @@ import { PLANT_COST, FLATTEN_BASE_COST } from './model/landMods.js';
 import { registerBasemap, BASE_SOURCES, BASE_LAYERS } from './basemap.js';
 import { setRefLat } from './geo.js';
 import { ensureAround, ensurePath, ensureTerrain } from './terrain.js';
-import { getRegion, DEFAULT_REGION_ID } from './config/regions.js';
+import { getRegion, DEFAULT_REGION_ID, REGIONS, REGION_IDS } from './config/regions.js';
 import { START_YEAR, INFRA_EDGES, INFRA_NODES, INFRA_GRADES, INFRA_GRADE_KEYS, MESH_ZONES, ROAD_EDGE_KINDS, RAIL_EDGE_KINDS, INFRA_LEVELS, resolveEdgeLevel, levelLabel } from './config/constants.js';
 import { BUILDING_CATEGORIES, SPECIAL_BUILDINGS, SPECIAL_BUILDING_LIST } from './config/buildings.js';
 import { resolveEdgeGrade } from './model/cost.js';
@@ -61,12 +61,21 @@ import { createYearReport } from './view/yearReport.js';
 import { createFarePops } from './view/farePops.js';
 import { createTimelapseController } from './view/timelapse.js';
 import { createShareController } from './view/share.js';
-import { DIFFICULTIES, DIFFICULTY_KEYS, DEFAULT_DIFFICULTY } from './config/progression.js';
+import { DIFFICULTIES, DIFFICULTY_KEYS, DEFAULT_DIFFICULTY, refillSandboxMoney } from './config/progression.js';
 import { lockedBy, currentMilestone, nextMilestone } from './sim/progress.js';
 import { recordSnapshot } from './sim/timelapse.js';
 
-const ACTIVE_REGION = getRegion(DEFAULT_REGION_ID);
+// 遊ぶ地域（D9）：前回のセーブの地域ではじめる。地域を切り替えると座標の基準緯度・地図の範囲も替わる
+let ACTIVE_REGION = getRegion((() => { try { return JSON.parse(localStorage.getItem(SAVE_KEY) || 'null')?.regionId; } catch { return null; } })() || DEFAULT_REGION_ID);
 setRefLat(ACTIVE_REGION.refLat);
+function applyRegion(region, { moveCamera = false } = {}) {
+  ACTIVE_REGION = region;
+  setRefLat(region.refLat);
+  if (typeof map === 'undefined' || !map) return;
+  const b = region.bounds;
+  map.setMaxBounds([[b.west - 1, b.south - 0.8], [b.east + 1, b.north + 0.8]]);
+  if (moveCamera) map.jumpTo({ ...region.initialCamera, pitch: 36, bearing: 0 });
+}
 const $ = (id) => document.getElementById(id);
 
 // ---------- 書式 ----------
@@ -128,6 +137,8 @@ function loadSaved() {
 }
 
 async function restoreGame(data) {
+  // セーブの地域の座標系に合わせてから復元する
+  if (data && typeof data === 'object') applyRegion(getRegion(data.regionId || DEFAULT_REGION_ID), { moveCamera: !!game });
   const g = deserializeGame(data, { sampleTerrain: false });
   if (!g) return null;
   setLoading('地形とセーブデータを復元しています…');
@@ -144,6 +155,7 @@ async function restoreGame(data) {
 }
 
 async function createNewGame(region = ACTIVE_REGION, difficulty = DEFAULT_DIFFICULTY) {
+  applyRegion(region, { moveCamera: true });
   const g = createGameState(region, { difficulty });
   setLoading('初期ゲートウェイを用意しています…');
   await Promise.all(region.gateways.map((gw) => ensureAround(gw.lon, gw.lat, 3)));
@@ -153,18 +165,27 @@ async function createNewGame(region = ACTIVE_REGION, difficulty = DEFAULT_DIFFIC
   return g;
 }
 
-// 新規ゲーム開始時の難易度選択（Promise で選択結果を返す）
+// 新規ゲーム開始時の地域・難易度選択（Promise で選択結果を返す。D9：地域とサンドボックス）
+let chosenRegionId = null;
 function chooseDifficulty() {
   const el = $('newGameModal');
   if (!el) return Promise.resolve(DEFAULT_DIFFICULTY);
+  let regionId = ACTIVE_REGION.id;
+  const regionHTML = () => REGION_IDS.map((id) => {
+    const r = REGIONS[id];
+    return `<button type="button" class="region-card${id === regionId ? ' on' : ''}" data-region="${id}"><b>${r.name}</b><small>${r.desc || ''}</small></button>`;
+  }).join('');
   el.innerHTML = `<div class="dash-card newgame-card">
     <h2>新しい国土をはじめる</h2>
-    <p class="muted small">白紙のリアル地形に、鉄道・道路・用途地域で街を育てます。難易度を選んでください。</p>
+    <p class="muted small">白紙のリアル地形に、鉄道・道路・用途地域で街を育てます。地域と難易度を選んでください。</p>
+    <h3 class="newgame-h">地域</h3>
+    <div class="region-grid">${regionHTML()}</div>
+    <h3 class="newgame-h">難易度</h3>
     <div class="diff-grid">${DIFFICULTY_KEYS.map((k) => {
       const d = DIFFICULTIES[k];
-      return `<button type="button" class="diff-card${k === DEFAULT_DIFFICULTY ? ' rec' : ''}" data-diff="${k}">
+      return `<button type="button" class="diff-card${k === DEFAULT_DIFFICULTY ? ' rec' : ''}${d.infiniteMoney ? ' sandbox' : ''}" data-diff="${k}">
         <span class="diff-ico">${d.icon}</span><b>${d.name}</b>
-        <span class="diff-money">初期資金 ${yen(d.startMoney)}</span>
+        <span class="diff-money">${d.infiniteMoney ? '資金 ∞' : `初期資金 ${yen(d.startMoney)}`}</span>
         <small>${d.desc}</small>${k === DEFAULT_DIFFICULTY ? '<em>おすすめ</em>' : ''}
       </button>`;
     }).join('')}</div>
@@ -172,15 +193,23 @@ function chooseDifficulty() {
   el.hidden = false;
   return new Promise((resolve) => {
     const onClick = (e) => {
+      const rb = e.target.closest('[data-region]');
+      if (rb) {
+        regionId = rb.dataset.region;
+        el.querySelectorAll('[data-region]').forEach((x) => x.classList.toggle('on', x.dataset.region === regionId));
+        return;
+      }
       const b = e.target.closest('[data-diff]');
       if (!b) return;
       el.removeEventListener('click', onClick);
       el.hidden = true;
+      chosenRegionId = regionId;
       resolve(b.dataset.diff);
     };
     el.addEventListener('click', onClick);
   });
 }
+const chosenRegion = () => getRegion(chosenRegionId || ACTIVE_REGION.id);
 
 // ---------- 地図 ----------
 registerBasemap(maplibregl);
@@ -383,8 +412,13 @@ function refreshGraph({ force = true } = {}) {
 function refreshTop() {
   if (!game) return;
   $('date').textContent = `${yearOf()}年 ${(game.monthIndex % 12) + 1}月`;
-  $('money').textContent = yen(game.money);
-  $('money').classList.toggle('minus', game.money < 0);
+  if (refillSandboxMoney(game)) {
+    $('money').textContent = '∞ サンドボックス';
+    $('money').classList.remove('minus');
+  } else {
+    $('money').textContent = yen(game.money);
+    $('money').classList.toggle('minus', game.money < 0);
+  }
   const s = game.stats;
   if (s) {
     const net = s.netIncome ?? (s.tax - s.upkeep);
@@ -1685,7 +1719,7 @@ map.on('load', async () => {
   if (!game) {
     setLoading(null);
     const diff = await chooseDifficulty();
-    game = await createNewGame(ACTIVE_REGION, diff);
+    game = await createNewGame(chosenRegion(), diff);
     setLoading(null);
     refreshAll();
     map.resize();
@@ -2063,10 +2097,9 @@ $('newGameBtn').addEventListener('click', async () => {
   resetViewState();
   try { localStorage.removeItem(SAVE_KEY); } catch (e) { /* なし */ }
   const diff = await chooseDifficulty();
-  game = await createNewGame(ACTIVE_REGION, diff);
+  game = await createNewGame(chosenRegion(), diff);
   renderedDockKey = null;
   setLoading(null);
-  map.easeTo({ ...ACTIVE_REGION.initialCamera, pitch: 36, bearing: 0 });
   refreshAll();
   if (tutorial.start()) setSpeed(0); else setSpeed(1);
 });

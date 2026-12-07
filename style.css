@@ -810,7 +810,7 @@ body.dock-drawer-compact #loading { bottom: 132px; }
 /* 難易度選択 */
 .newgame-card { width: min(760px, 100%); }
 .newgame-card h2 { margin: 0 0 4px; font-size: 20px; }
-.diff-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; margin-top: 14px; }
+.diff-grid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 10px; margin-top: 14px; }
 .diff-card {
   position: relative; display: flex; flex-direction: column; align-items: flex-start; gap: 4px; text-align: left;
   border: 2px solid var(--line); border-radius: 12px; background: #fff; padding: 14px;
@@ -1189,3 +1189,12 @@ ol.od-list li:hover span { color: #2b2fb3; text-decoration: underline; }
 .daynight-btn { padding: 5px 7px; font-variant-numeric: tabular-nums; font-weight: 600; }
 .title-badge, .happy-badge { flex-shrink: 0; }
 @media (max-width: 1680px) { #top { gap: 12px; } }
+/* 地域の選択・サンドボックス（D9） */
+.newgame-h { font-size: 13px; margin: 14px 0 0; color: var(--sub); }
+.region-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; margin-top: 8px; }
+.region-card { display: flex; flex-direction: column; gap: 4px; text-align: left; border: 2px solid var(--line); background: var(--bg); border-radius: 10px; padding: 10px 12px; cursor: pointer; }
+.region-card small { color: var(--sub); font-size: 11px; line-height: 1.4; }
+.region-card:hover { border-color: var(--ink); }
+.region-card.on { border-color: #2563eb; background: #eff6ff; }
+.diff-card.sandbox { border-style: dashed; }
+@media (max-width: 760px) { .region-grid { grid-template-columns: 1fr; } }

@@ -8,6 +8,7 @@ import { MILESTONES, ACHIEVEMENTS, BOND_AMOUNTS, BOND_TERM_MONTHS } from '../con
 import { creditInfo, quoteBondRate, issueBond, repayBond, difficultyOf, annualDebtService } from '../sim/finance.js';
 import { currentMilestone, nextMilestone } from '../sim/progress.js';
 import { resolveAdminAt } from '../config/places.js';
+import { getRegion } from '../config/regions.js';
 import { TPH_MIN, TPH_MAX, FARE_MIN, FARE_MAX, TRAIN_SPECS, carSpec, carsFor, consistForCars } from '../config/transit.js';
 import { STOCKS, DEFAULT_STOCK_FOR_KIND, SERVICE_TYPES } from '../config/rollingStock.js';
 const stockOfRow = (l) => STOCKS[l.stockId] || STOCKS[DEFAULT_STOCK_FOR_KIND[l.kind] || 'suburban'];
@@ -691,13 +692,14 @@ export function createGovPanelController({ containerEl, toggleBtnEl, getGame, fo
   // 産業チェーン（D3）：原料 → 加工 → 移出
   function renderIndustry(game) {
     const ch = game.world.industryChain;
+    const R = getRegion(game.regionId);
     if (!ch) return '<p class="muted">まだ集計されていません（時間を進めてください）。</p>';
     const t = (x) => `${Math.round(x).toLocaleString()}t`;
     const rawRows = RAW_IDS.map((id) => {
       const it = RAW_ITEMS[id];
       const g = GOODS[it.goes];
       const has = ch.raw[id] > 0.05;
-      return `<div class="hp-row" title="${it.name}：${t(ch.raw[id])}/日のうち ${pct(ch.procShare[id])} を道内の${g.name}工場で加工">
+      return `<div class="hp-row" title="${it.name}：${t(ch.raw[id])}/日のうち ${pct(ch.procShare[id])} を${R.inside}の${g.name}工場で加工">
         <span>${it.icon} ${it.name} ${t(ch.raw[id])}</span>
         <div class="hp-bar"><i style="width:${has ? pct(ch.procShare[id]) : '0%'};background:#16a34a"></i></div>
         <b>${has ? pct(ch.procShare[id]) : '—'}</b></div>`;
@@ -705,30 +707,30 @@ export function createGovPanelController({ containerEl, toggleBtnEl, getGame, fo
     const goodsRows = GOODS_IDS.map((id) => {
       const g = GOODS[id];
       const u = ch.util[id];
-      return `<div class="hp-row" title="${g.name}：加工能力 ${t(ch.cap[id])}/日・原料 ${t(ch.input[id])}/日${ch.imports[id] > 0 ? `・不足分 ${t(ch.imports[id])}/日は道外から仕入れ` : ''}">
+      return `<div class="hp-row" title="${g.name}：加工能力 ${t(ch.cap[id])}/日・原料 ${t(ch.input[id])}/日${ch.imports[id] > 0 ? `・不足分 ${t(ch.imports[id])}/日は${R.outside}から仕入れ` : ''}">
         <span>${g.icon} ${g.name} ${t(ch.cap[id])}</span>
         <div class="hp-bar"><i style="width:${pct(Math.min(1, u))};background:${u < 0.5 ? '#eab308' : '#2563eb'}"></i></div>
         <b>${ch.cap[id] > 0 ? pct(u) : '—'}</b></div>`;
     }).join('');
     const hints = [];
-    if (ch.cap.food + ch.cap.wood <= 0) hints.push('工業地域がまだないため、原料はすべて加工されずに道外へ出ています。工業地域を指定すると道内で加工され、農林水産業の手取りが上がります。');
+    if (ch.cap.food + ch.cap.wood <= 0) hints.push(`工業地域がまだないため、原料はすべて加工されずに${R.outside}へ出ています。工業地域を指定すると${R.inside}で加工され、農林水産業の手取りが上がります。`);
     else {
       if (ch.util.food < 0.6) hints.push(`食品工場の原料が足りません（稼働 ${pct(ch.util.food)}）。平坦な土地・水辺に「調整/農」を指定して畑作・酪農・漁業を育てるか、港を整備しましょう。`);
-      if (ch.share.food < 0.6 && ch.input.food > 0) hints.push(`農水産物の ${pct(1 - ch.share.food)} が加工されずに道外へ出ています。準工業地域（食品加工が得意）を増やしましょう。`);
+      if (ch.share.food < 0.6 && ch.input.food > 0) hints.push(`農水産物の ${pct(1 - ch.share.food)} が加工されずに${R.outside}へ出ています。準工業地域（食品加工が得意）を増やしましょう。`);
       if (ch.cap.wood > 0 && ch.util.wood < 0.6) hints.push(`製材・製紙工場の木材が足りません（稼働 ${pct(ch.util.wood)}）。斜面に「調整/農」を指定すると林業が育ちます。`);
       if (ch.input.wood > 0 && ch.share.wood < 0.6) hints.push('木材の多くが加工されずに出ています。工業専用地域（製材・製紙が得意）を増やしましょう。');
     }
-    return `<section class="dash-box"><h3>🌾 原料の産出（t/日）と道内で加工される割合</h3>${rawRows}
+    return `<section class="dash-box"><h3>🌾 原料の産出（t/日）と${R.inside}で加工される割合</h3>${rawRows}
       <p class="muted small">「調整/農」のセルの地形で原料が決まります：平坦＝畑作・米、なだらか＝酪農、急斜面＝林業、水辺＝漁業。港 ${ch.ports} か所の水揚げも水産に入ります。</p></section>
       <section class="dash-box"><h3>🏭 工場の加工能力（t/日）と稼働率</h3>${goodsRows}
-      <p class="muted small">準工業地域は食品加工 75%・製材 25%、工業専用地域は食品 45%・製材・製紙 55% の割合で加工能力を持ちます。稼働率が高いほど工業の生産性（GDP）と成長が上がり（最大 +15%）、道内で加工される割合が高いほど農林水産業の生産性と成長が上がります（最大 +10%）。</p></section>
+      <p class="muted small">準工業地域は食品加工 75%・製材 25%、工業専用地域は食品 45%・製材・製紙 55% の割合で加工能力を持ちます。稼働率が高いほど工業の生産性（GDP）と成長が上がり（最大 +15%）、${R.inside}で加工される割合が高いほど農林水産業の生産性と成長が上がります（最大 +10%）。</p></section>
       <section class="dash-box"><h3>🚢 消費と移出（1日）</h3>
-      <dl class="kv"><dt>道内の食品消費</dt><dd>${t(ch.localFood)}</dd>
+      <dl class="kv"><dt>${R.inside}の食品消費</dt><dd>${t(ch.localFood)}</dd>
       <dt>加工品の移出</dt><dd>${GOODS.food.icon} ${t(ch.exports.food)} ・ ${GOODS.wood.icon} ${t(ch.exports.wood)}</dd>
       <dt>未加工の原料の移出</dt><dd>${t(ch.exports.raw)}</dd>
-      <dt>原料の道外からの仕入れ</dt><dd>${t(ch.imports.food + ch.imports.wood)}</dd>
+      <dt>原料の${R.outside}からの仕入れ</dt><dd>${t(ch.imports.food + ch.imports.wood)}</dd>
       <dt>原料の価値（年）</dt><dd>${formatYen(ch.rawValueYear)}</dd>
-      <dt>道内加工による付加価値（年）</dt><dd>${formatYen(ch.addedValueYear)}</dd>
+      <dt>${R.inside}加工による付加価値（年）</dt><dd>${formatYen(ch.addedValueYear)}</dd>
       <dt>チェーンの貨物（1日）</dt><dd>${t(ch.freightT)}（トラック ${Math.round(ch.freightT / 10).toLocaleString()} 台分）</dd></dl>
       ${hints.length ? `<p class="warn-box">${hints.join('<br>')}</p>` : '<p class="muted small">原料と加工能力のつり合いがとれています。</p>'}</section>`;
   }
