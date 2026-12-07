@@ -118,6 +118,7 @@ export class StreetNetwork {
     this.nodeBuckets.clear();
     this.segBuckets.clear();
     this.cellSegs.clear();
+    this._reachFull = true;
     this.seededAnchors.clear();
     this.lastSeedSig = '';
     this.stepCount = 0;
@@ -161,16 +162,16 @@ export class StreetNetwork {
     const km = bucketKey(Math.floor(seg.mx * invCell), Math.floor(seg.my * invCell));
     const k1 = bucketKey(Math.floor(seg.x1 * invCell), Math.floor(seg.y1 * invCell));
     let list = this.cellSegs.get(k0);
-    if (!list) { list = []; this.cellSegs.set(k0, list); }
+    if (!list) { list = []; this.cellSegs.set(k0, list); this._newKeys?.add(k0); }
     list.push(seg.id);
     if (km !== k0) {
       list = this.cellSegs.get(km);
-      if (!list) { list = []; this.cellSegs.set(km, list); }
+      if (!list) { list = []; this.cellSegs.set(km, list); this._newKeys?.add(km); }
       list.push(seg.id);
     }
     if (k1 !== k0 && k1 !== km) {
       list = this.cellSegs.get(k1);
-      if (!list) { list = []; this.cellSegs.set(k1, list); }
+      if (!list) { list = []; this.cellSegs.set(k1, list); this._newKeys?.add(k1); }
       list.push(seg.id);
     }
   }
@@ -526,6 +527,7 @@ export class StreetNetwork {
     this.nodeBuckets.clear();
     this.segBuckets.clear();
     this.cellSegs.clear();
+    this._reachFull = true;
     this.seededAnchors.clear();
     this.lastSeedSig = '';
 
@@ -774,13 +776,40 @@ export class StreetNetwork {
     }
 
     const cellSegs = this.cellSegs;
-    for (const cell of mesh.cells.values()) {
-      if (!cell.zone) { cell.streetReach = 0; continue; }
+    // 差分更新：前回から街路が増えただけ（幹線・施設・塗りの変化なし）なら、新しく街路が入ったセルの周囲 2 セルだけ計算し直す
+    const zoneVer = mesh._zoneVer || 0;
+    const canDiff = !this._reachFull && this._reachMesh === mesh && this._reachZoneVer === zoneVer
+      && this._reachInfra === infraCells && this._newKeys && this._newKeys.size < 4000;
+    const newKeys = this._newKeys;
+    this._newKeys = new Set();
+    this._reachFull = false;
+    this._reachMesh = mesh;
+    this._reachZoneVer = zoneVer;
+    this._reachInfra = infraCells;
+    if (canDiff) {
+      const seen = new Set();
+      for (const k of newKeys) {
+        const bx = Math.floor(k / 2097152) - 1048576, by = (k % 2097152) - 1048576;
+        for (let dx = -2; dx <= 2; dx++) for (let dy = -2; dy <= 2; dy++) {
+          const cell = mesh.get(bx + dx, by + dy);
+          if (!cell || seen.has(cell)) continue;
+          seen.add(cell);
+          this._reachCell(cell, cellSegs, infraCells);
+        }
+      }
+      return;
+    }
+    for (const cell of mesh.cells.values()) this._reachCell(cell, cellSegs, infraCells);
+  }
+
+  _reachCell(cell, cellSegs, infraCells) {
+    {
+      if (!cell.zone) { cell.streetReach = 0; return; }
       const cx = cell.gx, cy = cell.gy;
       const ck = bucketKey(cx, cy);
       if (cellSegs.has(ck) || (infraCells && infraCells.has(ck))) {
         cell.streetReach = 1.0;
-        continue;
+        return;
       }
       // まず3×3近傍をチェック（見つかれば即 0.62 確定）
       let near1 = false;
@@ -791,7 +820,7 @@ export class StreetNetwork {
           if (cellSegs.has(k) || (infraCells && infraCells.has(k))) { near1 = true; break; }
         }
       }
-      if (near1) { cell.streetReach = 0.62; continue; }
+      if (near1) { cell.streetReach = 0.62; return; }
 
       // 外周リング（チェビシェフ距離 2）のみチェック
       let near2 = false;

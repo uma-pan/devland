@@ -155,6 +155,7 @@ export class MeshGrid {
 
   // ゾーニング設定・解除。水域や開発不可（buildable <= 0）のセルは塗らない
   setZone(gx, gy, zone) {
+    this._zoneVer = (this._zoneVer || 0) + 1; // 街路到達度の差分更新が「塗り替えあり」を知るため
     const ik = intKey(gx, gy);
     if (zone === null) {
       const cell = this._byInt.get(ik);

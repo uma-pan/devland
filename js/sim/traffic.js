@@ -96,6 +96,9 @@ const AIR_TRIPS_PER_RESIDENT = 0.012;
 const AIR_TRIPS_PER_OFFICE_JOB = 0.006;
 const AIR_ACCESS_TAU_MIN = 80; // アクセス時間による減衰（80分で約37%）
 
+// OD の裾切り：発ノードの全トリップの 0.15% 未満しか行かない着地は省く
+export const OD_MIN_SHARE = 0.0015;
+
 export function stepTraffic(world, network, accessInfo, { policy = null } = {}) {
   const flags = policy?.flags || {};
   const accessMult = flags.parkride ? 0.4 : 1;
@@ -331,8 +334,16 @@ export function stepTraffic(world, network, accessInfo, { policy = null } = {}) 
     }
 
     if (wSum <= 0) continue;
+    // 長い裾（全体の OD_MIN_SHARE 未満の着地）は切り捨てて残りに配り直す：組数を減らし、計算量を O(M × 実効着地数) に抑える
+    const cut = wSum * OD_MIN_SHARE;
+    let kept = 0;
+    for (let j = 0; j < activeCount; j++) {
+      if (weights[j] > 0 && weights[j] < cut) weights[j] = 0;
+      else kept += weights[j];
+    }
+    if (kept <= 0) continue;
     nodeOutflow.set(O.node.id, (nodeOutflow.get(O.node.id) || 0) + O.originTrips);
-    const scale = O.originTrips / wSum;
+    const scale = O.originTrips / kept;
 
     for (let j = 0; j < activeCount; j++) {
       const wj = weights[j];

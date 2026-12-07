@@ -470,6 +470,7 @@ export function renderInspector({ el, game, selected, formatYen, formatPeople, o
       <dt>設定最高速度</dt><dd>${targetSpd} km/h</dd>
       <dt>実効設計速度</dt><dd>${actualSpd} km/h${curveNote}</dd>
       <dt>実効所要時間</dt><dd>${(e.effectiveTimeMin || e.freeFlowTimeMin).toFixed(1)} 分</dd>
+      ${e.mode === 'rail' && (e.crowdMult || 1) > 1.005 ? `<dt>混雑による体感</dt><dd class="minus">所要時間 +${Math.round(((e.crowdMult || 1) - 1) * 100)}%<small>（乗車率 ${congPct}%・並行路線や別の経路へ乗客が逃げます）</small></dd>` : ''}
       <dt>旅客断面交通量</dt><dd>${formatPeople(e.flowPassenger || 0)}/日</dd>
       <dt>貨物断面交通量</dt><dd>${formatPeople(e.flowFreight || 0)}/日</dd>
       <dt>輸送容量</dt><dd>${formatPeople(e.capacity)}/日</dd>

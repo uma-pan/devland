@@ -46,6 +46,13 @@ class MinHeap {
   }
 }
 
+// 鉄道の混雑による体感時間の倍率：乗車率 70% まで 1、100% で約 1.14、150% で約 1.6、200% で約 2.5
+export const CROWD_START = 0.7;
+export function railCrowdMult(load) {
+  const r = Math.max(0, Math.min(3, load || 0));
+  return 1 + 0.45 * Math.max(0, r - CROWD_START) + 0.9 * Math.max(0, r - 1) ** 2;
+}
+
 // BPR 型混雑関数で各エッジの実効所要時間（分）を更新する
 // t = t0 * (1 + alpha * (flow / cap)^beta)
 export function updateEdgeEffectiveTimes(graph, { alpha = 0.15, beta = 4, maxRatio = 3.0 } = {}) {
@@ -56,7 +63,13 @@ export function updateEdgeEffectiveTimes(graph, { alpha = 0.15, beta = 4, maxRat
     // 鉄道：走る車種の最高速度と追い越し待ち（applyTransitService が書き込む）
     if (edge.mode === 'rail') t0 = t0 * (edge.lineTimeMult || 1) + (edge.lineDelayMin || 0);
     const ratio = Math.max(0, Math.min(maxRatio, Number.isFinite(edge.congestion) ? edge.congestion : 0));
-    edge.effectiveTimeMin = t0 * (1 + alpha * Math.pow(ratio, beta));
+    if (edge.mode === 'rail') {
+      // 鉄道は乗車率 70% を超えると「混んだ電車に乗る時間」として体感所要時間が延びる（前月の乗車率で決まり、翌月の経路選択に効く）
+      edge.crowdMult = railCrowdMult(ratio);
+      edge.effectiveTimeMin = t0 * edge.crowdMult;
+    } else {
+      edge.effectiveTimeMin = t0 * (1 + alpha * Math.pow(ratio, beta));
+    }
   }
 }
 
