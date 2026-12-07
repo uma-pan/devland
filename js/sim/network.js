@@ -312,8 +312,10 @@ function buildIndexedAdjacency(graph, mode, idxToNode, nodeToIdx, idxToEdge) {
       const okB = b.mode === 'road' || b.kind === 'port' || b.kind === 'airport';
       if (!okA || !okB) continue;
     }
-    adjTo[u].push(v); adjTime[u].push(tr.timeMin); adjEdge[u].push(-1); adjFlags[u].push(FLAG_TRANSFER);
-    adjTo[v].push(u); adjTime[v].push(tr.timeMin); adjEdge[v].push(-1); adjFlags[v].push(FLAG_TRANSFER);
+    // フェリー航路のリンクは -(2 + 系統番号) で印をつけ、配分時に乗船客を数える
+    const le = tr.ferry ? -(2 + (parseInt(String(tr.ferry).slice(1), 10) || 0)) : -1;
+    adjTo[u].push(v); adjTime[u].push(tr.timeMin); adjEdge[u].push(le); adjFlags[u].push(FLAG_TRANSFER);
+    adjTo[v].push(u); adjTime[v].push(tr.timeMin); adjEdge[v].push(le); adjFlags[v].push(FLAG_TRANSFER);
   }
 
   return { adjTo, adjTime, adjEdge, adjFlags };

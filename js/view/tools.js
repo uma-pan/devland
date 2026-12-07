@@ -171,6 +171,7 @@ export function createToolController({
   // 画面ピクセル基準のスナップ半径(km)：拡大時は細かく、広域でも吸い寄せすぎないよう上限・下限を設定
   // 系統ツールでクリックできるノード：鉄道は駅、バスは一般道の交差点と駅
   function linePickFilter() {
+    if (getLineMode() === 'ferry') return (n) => n.kind === 'port';
     if (getLineMode() !== 'bus') return (n) => n.kind === 'station' || n.kind === 'shinkansen_station';
     const g = getGame()?.world?.graph;
     if (!g) return () => false;

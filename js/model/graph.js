@@ -761,10 +761,10 @@ export class InfraGraph {
   }
 
   // 異モード・新幹線↔在来線間の自動乗換リンク（Virtual Transfer Edge）を動的生成する（トポロジー不変の間はキャッシュ）
-  // 乗換リンク（距離ルールによる自動リンク）＋路線バスのフィーダーリンク（applyTransitService が毎月書き込む）
+  // 乗換リンク（距離ルールによる自動リンク）＋路線バスのフィーダー・フェリー航路のリンク（applyTransitService が毎月書き込む）
   getTransferLinks() {
     const rule = this._ruleTransferLinks();
-    const extra = (this.busLinks || []).filter((l) => this.nodes.has(l.from) && this.nodes.has(l.to));
+    const extra = (this.serviceLinks || []).filter((l) => this.nodes.has(l.from) && this.nodes.has(l.to));
     return extra.length ? rule.concat(extra) : rule;
   }
 

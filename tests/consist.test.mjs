@@ -38,7 +38,7 @@ test('折れ線の切り出しとオフセット：カーブに沿って曲が�
 });
 
 test('車両長と待つ人の点', () => {
-  for (const [id, s] of Object.entries(STOCKS)) assert.ok(s.carLenM >= 10 && s.carLenM <= 35, id);
+  for (const [id, s] of Object.entries(STOCKS)) assert.ok(s.groups.includes('ferry') ? s.carLenM >= 20 && s.carLenM <= 200 : s.carLenM >= 10 && s.carLenM <= 35, id);
   assert.equal(crowdDots(0), 0);
   assert.ok(crowdDots(5000) >= 5 && crowdDots(5000) <= 10);
   assert.equal(crowdDots(1e7), 48);

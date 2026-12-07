@@ -47,6 +47,20 @@ export function createTransitLayer(map) {
         'line-opacity': ['interpolate', ['linear'], ['zoom'], 10, 0, 10.6, 0.8],
       },
     }, before);
+    // フェリー航路：海上の破線
+    map.addLayer({
+      id: 'transit-ferry',
+      type: 'line',
+      source: 'transit-lines',
+      filter: ['==', ['get', 'bus'], 2],
+      layout: { 'line-cap': 'round', 'line-join': 'round' },
+      paint: {
+        'line-color': ['get', 'color'],
+        'line-width': ['interpolate', ['linear'], ['zoom'], 6, 1.2, 12, 3],
+        'line-dasharray': [2, 1.6],
+        'line-opacity': 0.85,
+      },
+    }, before);
     map.addLayer({
       id: 'bus-stops',
       type: 'circle',
@@ -119,6 +133,10 @@ export function createTransitLayer(map) {
     const busOn = new Map();
     const stopF = [];
     for (const l of transit.all()) {
+      if (l.mode === 'ferry' && l.valid && l.route?.path?.length >= 2) {
+        features.push({ type: 'Feature', properties: { color: l.color, o: 0, lineId: l.id, bus: 2 }, geometry: { type: 'LineString', coordinates: l.route.path } });
+        continue;
+      }
       if (l.mode !== 'bus' || !l.valid || !l.route?.edgeIds) continue;
       for (const id of l.route.edgeIds) {
         const e = graph.getEdge(id);
@@ -145,6 +163,7 @@ export function createTransitLayer(map) {
     const color = draft.color || '#2563eb';
     const route = draft.stops.length >= 2 ? computeLineRoute(graph, { stops: draft.stops, express: !!draft.express, mode: draft.mode || undefined, extraStops: draft.extraStops || [], removedStops: draft.removedStops || [] }) : null;
     const lines = [];
+    if (route?.valid && route.ferry) lines.push({ type: 'Feature', properties: { color }, geometry: { type: 'LineString', coordinates: route.path } });
     if (route?.valid) {
       for (const id of route.edgeIds) {
         const e = graph.getEdge(id);

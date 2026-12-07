@@ -59,7 +59,7 @@ test('路線バスが駅へのフィーダーになり、鉄道利用と収入�
   assert.equal(bus.trainKind, 'bus');
   assert.ok(bus.route.busStops.length >= 7);
   assert.ok(bus.route.stations.includes(sA), '駅前を通る');
-  assert.ok(graph.busLinks.length > 0, 'フィーダーリンクができる');
+  assert.ok(graph.serviceLinks.length > 0, 'フィーダーリンクができる');
   assert.ok(bus.busRiders > 0, 'バスの利用者がいる');
   assert.ok(game.stats.modeShare.rail > railNoBus, `鉄道分担率が上がる ${railNoBus} → ${game.stats.modeShare.rail}`);
   const fin = computeTransportFinance(graph, game.world.transit);

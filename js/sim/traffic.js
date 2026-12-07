@@ -73,7 +73,7 @@ function buildModeAccessors(graph, accessNodes, nodeToIdx) {
 }
 
 // 最短経路木の訪問逆順 1 パス O(V) で全終点への配分量をエッジへ一括集約する
-function flushTreeDemands(demandBySrc, modeMap, targetEdgeArr) {
+function flushTreeDemands(demandBySrc, modeMap, targetEdgeArr, ferryRide = null) {
   for (const [srcIdx, demand] of demandBySrc) {
     const tree = modeMap.get(srcIdx);
     if (!tree) continue;
@@ -86,6 +86,7 @@ function flushTreeDemands(demandBySrc, modeMap, targetEdgeArr) {
       if (pNode < 0) continue;
       const pEdge = prevEdge[v];
       if (pEdge >= 0) targetEdgeArr[pEdge] += f;
+      else if (pEdge <= -2 && ferryRide) ferryRide.set(-pEdge - 2, (ferryRide.get(-pEdge - 2) || 0) + f);
       demand[pNode] += f;
     }
   }
@@ -466,7 +467,13 @@ export function stepTraffic(world, network, accessInfo, { policy = null } = {}) 
 
   // 2.5 蓄積した OD 需要を最短経路木の逆順 1 パスでエッジ流量へ一括展開
   flushTreeDemands(railDemandBySrc, matRail, edgePassArr);
-  flushTreeDemands(roadDemandBySrc, matRoad, edgePassArr);
+  const ferryRide = new Map(); // 系統番号 → 乗船客/日
+  flushTreeDemands(roadDemandBySrc, matRoad, edgePassArr, ferryRide);
+  for (const line of world.transit?.all() || []) {
+    if (line.mode !== 'ferry') continue;
+    const num = parseInt(String(line.id).slice(1), 10) || 0;
+    line.ferryRiders = Math.round((line.ferryRiders || 0) * 0.55 + (ferryRide.get(num) || 0) * 0.45);
+  }
   flushTreeDemands(freightDemandBySrc, matRoad, edgeFreightArr);
 
   // 3. エッジ流量・混雑率を EMA (alpha=0.45) で平滑更新（BPR フィードバックの発振防止）

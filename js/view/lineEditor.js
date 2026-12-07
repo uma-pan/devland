@@ -66,6 +66,8 @@ export function createLineEditor({ getGame, transitLayer, log, formatYen, format
   }
 
   const isBus = (d) => d?.mode === 'bus';
+  const isFerry = (d) => d?.mode === 'ferry';
+  const nonRail = (d) => !!d?.mode;
   // 草案から経路計算用の系統オブジェクト
   const routeSpec = (d) => ({ stops: d.stops, express: !!d.express, mode: d.mode || undefined, extraStops: d.extraStops || [], removedStops: d.removedStops || [] });
 
@@ -110,6 +112,13 @@ export function createLineEditor({ getGame, transitLayer, log, formatYen, format
     if (!g) return;
     const d = ensure();
     if (isBus(d)) { pickBus(d, nodeId); return; }
+    if (isFerry(d)) {
+      const n = g.getNode(nodeId);
+      if (n?.kind !== 'port') { log('航路は港湾どうしを結びます（⚓ 港をクリック）'); return; }
+      if (d.stops[d.stops.length - 1] === nodeId) d.stops.pop(); else d.stops.push(nodeId);
+      redraw();
+      return;
+    }
     const last = d.stops[d.stops.length - 1];
     if (last === nodeId) {
       d.stops.pop();
@@ -140,14 +149,16 @@ export function createLineEditor({ getGame, transitLayer, log, formatYen, format
     if (!g || !draft || draft.stops.length < 2) return null;
     const route = computeLineRoute(g, routeSpec(draft));
     if (!route.valid) return { route };
-    if (isBus(draft)) {
+    if (nonRail(draft)) {
       const svc = svcOf(draft);
-      const allowed = ['bus', 'brt'];
-      const stockId = allowed.includes(draft.stock) ? draft.stock : 'bus';
-      const pl = { valid: true, trainKind: 'bus', route, ...svc, consist: 1, stock: stockId, stockId };
+      const allowed = isBus(draft) ? ['bus', 'brt'] : ['ferry', 'hydrofoil'];
+      const stockId = allowed.includes(draft.stock) ? draft.stock : allowed[0];
+      // 車種で速さが変わるので選んだ車種で引き直す（フェリー）
+      const r2 = isFerry(draft) ? computeLineRoute(g, { ...routeSpec(draft), stock: stockId }) : route;
+      const pl = { valid: true, trainKind: draft.mode, route: r2, ...svc, consist: 1, stock: stockId, stockId };
       const eff = effectiveTph(svc);
       const committed = draft.editId ? transit()?.get(draft.editId) : null;
-      return { route, trainKind: 'bus', bus: true, cost: lineTrainCost(pl), trains: trainsNeeded(pl), eff, daily: dailyTrains(svc), capacity: Math.round(eff * STOCKS[stockId].capPerCar * 18 * 2 * 0.35), stockId, allowed, cap: STOCKS[stockId].capPerCar, cars: 1, committed };
+      return { route: r2, trainKind: draft.mode, bus: isBus(draft), ferry: isFerry(draft), cost: lineTrainCost(pl), trains: trainsNeeded(pl), eff, daily: dailyTrains(svc), capacity: Math.round(eff * STOCKS[stockId].capPerCar * 18 * 2 * 0.35), stockId, allowed, cap: STOCKS[stockId].capPerCar, cars: 1, committed };
     }
     const trainKind = lineTrainKind(g, route);
     const svc = svcOf(draft);
@@ -174,7 +185,7 @@ export function createLineEditor({ getGame, transitLayer, log, formatYen, format
     const p = preview();
     if (!p?.route?.valid) { log(isBus(draft) ? '一般道でつながっていません' : '停車駅の間で線路がつながっていません'); return; }
     const spec = { name: draft.name.trim(), color: draft.color, stops: draft.stops, ...svcOf(draft), tphOff: draft.tphOff ?? null, express: !!draft.express, stock: p.stockId, svcType: draft.svcType || (draft.express ? 'rapid' : 'local'), surcharge: draft.surcharge, mode: draft.mode || null, extraStops: draft.extraStops || [], removedStops: draft.removedStops || [] };
-    if (isBus(draft)) spec.consist = 1;
+    if (nonRail(draft)) spec.consist = 1;
     let line;
     if (draft.editId && t.get(draft.editId)) {
       if (!spec.name) delete spec.name;
@@ -185,14 +196,16 @@ export function createLineEditor({ getGame, transitLayer, log, formatYen, format
         const g = graph();
         const trim = (s) => String(s || '').replace(/駅$/, '');
         const nm = (id) => trim(g.getNode(id)?.name || (isBus(draft) ? '' : ''));
-        spec.name = isBus(draft)
-          ? `${nm(draft.stops[0]) || '市内'}〜${nm(draft.stops[draft.stops.length - 1]) || '循環'}バス`
-          : `${nm(draft.stops[0])}〜${nm(draft.stops[draft.stops.length - 1])}線`;
+        const a = nm(draft.stops[0]), b = nm(draft.stops[draft.stops.length - 1]);
+        spec.name = isBus(draft) ? `${a || '市内'}〜${b || '循環'}バス`
+          : isFerry(draft) ? `${a.replace(/港$/, '')}〜${b.replace(/港$/, '')}航路`
+          : `${a}〜${b}線`;
       }
       const short = SERVICE_TYPES[spec.svcType]?.short;
       if (spec.svcType !== 'local' && short && !spec.name.includes(short)) spec.name = `${short} ${spec.name}`;
       line = t.add(spec);
-      if (isBus(draft)) log(`🚌 路線バス「${line.name}」が運行を開始しました（${tphLabel(line)}・バス停${line.route?.busStops?.length || p.route.busStops.length}か所）`);
+      if (isFerry(draft)) log(`⛴️ 航路「${line.name}」が就航しました（${tphLabel(line)}）`);
+      else if (isBus(draft)) log(`🚌 路線バス「${line.name}」が運行を開始しました（${tphLabel(line)}・バス停${line.route?.busStops?.length || p.route.busStops.length}か所）`);
       else log(`🚃 新系統「${line.name}」が運行を開始しました（${tphLabel(line)}）`);
     }
     draft = null;
@@ -244,11 +257,12 @@ export function createLineEditor({ getGame, transitLayer, log, formatYen, format
     }
     else if (act === 'stock') d.stock = b.dataset.v;
     else if (act === 'mode') {
-      const m = b.dataset.v === 'bus' ? 'bus' : null;
+      const m = b.dataset.v === 'bus' || b.dataset.v === 'ferry' ? b.dataset.v : null;
       if (m !== (d.mode || null)) {
         lastMode = m;
         draft = { ...fresh(), color: d.color, name: d.name, mode: m };
-        if (m) Object.assign(draft, { tph: 4, tphOff: 2, first: 6, last: 23 });
+        if (m === 'bus') Object.assign(draft, { tph: 4, tphOff: 2, first: 6, last: 23 });
+        if (m === 'ferry') Object.assign(draft, { tph: 1, tphOff: 1, first: 7, last: 21 });
       }
     }
     else if (act === 'diagram') diagOpen = !diagOpen;
@@ -336,6 +350,7 @@ export function createLineEditor({ getGame, transitLayer, log, formatYen, format
 
   function summaryHTML() {
     const d = draft;
+    if (isFerry(d) || (!d && lastMode === 'ferry')) return `<b>⛴️ 航路${d?.editId ? `の編集：${esc(d.name)}` : ''}</b>港（⚓）を順にクリックすると、港どうしを結ぶ定期航路になります。カーフェリーは旅客と自動車を運び、陸路でつながっていない街どうしを結びます。高速船は速いが定員が少なく運航費が高め。`;
     if (isBus(d) || (!d && lastMode === 'bus')) return `<b>🚌 路線バス${d?.editId ? `の編集：${esc(d.name)}` : ''}</b>交差点や駅を順にクリックすると、一般道を通るバス路線になります（バス停は約400m間隔で自動配置）。できた経路をクリックするとバス停の追加・削除。駅前を通ると、バス停の周り（徒歩450m）から駅へ乗客を運び、駅勢圏が広がります。渋滞すると遅れます。`;
     if (d?.editId) return `<b>🚃 系統の編集：${esc(d.name)}</b>駅をクリックで停車駅を追加（停車駅を再クリックで外す）。${d.express ? '快速は選んだ駅だけに停車し、ほかは通過します。' : '経路上の駅はすべて停車します。'}`;
     return '<b>🚃 運行系統</b>駅を順にクリックして系統を作ります。系統が走っていない線路には列車が来ません。本数を増やすと待ち時間が減り輸送力が上がりますが、車両費がかさみます。「快速」にすると選んだ駅だけに止まって速くなります。';
@@ -375,9 +390,15 @@ export function createLineEditor({ getGame, transitLayer, log, formatYen, format
     const p = preview();
     const stopChips = d.stops.length
       ? d.stops.map((id, i) => `<span class="ln-stop" style="--lc:${d.color}">${i + 1}. ${esc(g.getNode(id)?.name || (g.getNode(id)?.mode === 'road' ? '交差点' : '?'))}</span>`).join('<span class="ln-arrow">→</span>')
-      : `<span class="muted small">${isBus(d) ? '地図上の交差点・駅をクリックして経路を作る' : '地図上の駅をクリックして停車駅を追加'}</span>`;
+      : `<span class="muted small">${isBus(d) ? '地図上の交差点・駅をクリックして経路を作る' : isFerry(d) ? '地図上の港（⚓）をクリックして寄港地を追加' : '地図上の駅をクリックして停車駅を追加'}</span>`;
     let info = '';
-    if (p?.route?.valid && p.bus) {
+    if (p?.route?.valid && p.ferry) {
+      const stk = STOCKS[p.stockId];
+      const r = p.route;
+      const cl = p.committed;
+      info = `<div class="ln-info">航路 ${r.lengthKm.toFixed(0)}km・所要${Math.floor(r.timeMin / 60) ? `${Math.floor(r.timeMin / 60)}時間` : ''}${Math.round(r.timeMin % 60)}分・寄港${r.ports.length}港・待ち平均${Math.round(30 / Math.max(0.1, p.eff))}分<br>
+        ${esc(stk.name)}（${stk.vmax}km/h・定員${stk.capPerCar}人） ${p.trains}隻・輸送力 ${formatPeople(p.capacity)}/日・運航費 <b>${formatYen(p.cost)}/年</b>${cl?.valid ? `<br>乗船 <b>${formatPeople(cl.ferryRiders || 0)}/日</b>` : ''}</div>`;
+    } else if (p?.route?.valid && p.bus) {
       const stk = STOCKS[p.stockId];
       const r = p.route;
       const cl = p.committed;
@@ -405,7 +426,7 @@ export function createLineEditor({ getGame, transitLayer, log, formatYen, format
       info = `<div class="ln-info">${p.route.lengthKm.toFixed(1)}km・所要${Math.round(p.route.timeMin)}分（表定${sched}km/h）・${p.route.stations.length}駅停車${passN ? `・<b>${passN}駅通過</b>` : ''}・待ち平均${(30 / Math.max(0.1, p.eff)).toFixed(1)}分（実効${p.eff}本/時）<br>
         ${esc(stk.name)}（最高${stk.vmax}km/h・加速${stk.accel}km/h/s） ${p.trains}編成×${p.cars}${stk.unit}（1編成 定員${Math.round(p.cap)}人）・輸送力 ${formatPeople(p.capacity)}/日・車両運行費 <b>${formatYen(p.cost)}/年</b>${singleWarn}${opsWarn.length ? `<br>${opsWarn.join('<br>')}` : ''}</div>`;
     } else if (p?.route) {
-      info = `<div class="ln-info neg">${isBus(d) ? '一般道でつながっていません（高速道路はバスが走りません）' : '停車駅の間で線路がつながっていません'}</div>`;
+      info = `<div class="ln-info neg">${isBus(d) ? '一般道でつながっていません（高速道路はバスが走りません）' : isFerry(d) ? '寄港地はすべて港湾にしてください' : '停車駅の間で線路がつながっていません'}</div>`;
     }
     const colors = LINE_COLORS.map((c) => `<button type="button" class="ln-color${c === d.color ? ' on' : ''}" data-line-act="color" data-v="${c}" style="background:${c}" title="${c}"></button>`).join('');
     const kind = p?.trainKind || 'rail';
@@ -437,23 +458,23 @@ export function createLineEditor({ getGame, transitLayer, log, formatYen, format
       <div class="ln-row"><span class="dd-lbl">運転時間</span>始発 ${hourSel('first', svc.first, FIRST_HOUR_RANGE)} 〜 終電 ${hourSel('last', svc.last, LAST_HOUR_RANGE)} <small class="muted">（${hours}時間・1日 片道${p?.daily ?? dailyTrains(svc)}本）</small></div>
       <div class="tt-chart" title="時間帯別の運転本数（濃い色＝ラッシュ時）">${bars.join('')}</div>
       <div class="tt-axis"><span>4時</span><span>12時</span><span>20時</span><span>翌1時</span></div>
-      ${isBus(d) ? '' : `<div class="ln-row"><span class="dd-lbl">編成</span>${slider('cars', cars, 1, cs.max, 1, cars, 1)}<small class="muted">（標準${cs.base}${cs.unit}）</small></div>`}
+      ${nonRail(d) ? '' : `<div class="ln-row"><span class="dd-lbl">編成</span>${slider('cars', cars, 1, cs.max, 1, cars, 1)}<small class="muted">（標準${cs.base}${cs.unit}）</small></div>`}
       <div class="ln-row"><span class="dd-lbl">運賃</span>${slider('fare', Math.round(d.fare * 100), FARE_MIN * 100, FARE_MAX * 100, 5, Math.round(d.fare * 100), 5)}<small class="muted">（標準100%）</small></div>
       <div class="ln-row"><span class="dd-lbl">プリセット</span><div class="seg">${Object.entries(PRESETS).map(([k, v]) => `<button type="button" data-line-act="preset" data-v="${k}" title="${v.title}">${v.label}</button>`).join('')}</div></div>
     </div>`;
     const editor = `<div class="ln-editor">
       <div class="ln-row"><input data-line-input="1" class="ln-name" maxlength="24" placeholder="系統名（空欄で自動）" value="${esc(d.name)}"><div class="ln-colors">${colors}</div></div>
-      ${d.editId ? '' : `<div class="ln-row"><span class="dd-lbl">乗り物</span><div class="seg"><button type="button" data-line-act="mode" data-v="rail" class="${isBus(d) ? '' : 'on'}">🚃 鉄道</button><button type="button" data-line-act="mode" data-v="bus" class="${isBus(d) ? 'on' : ''}">🚌 路線バス</button></div></div>`}
+      ${d.editId ? '' : `<div class="ln-row"><span class="dd-lbl">乗り物</span><div class="seg"><button type="button" data-line-act="mode" data-v="rail" class="${nonRail(d) ? '' : 'on'}">🚃 鉄道</button><button type="button" data-line-act="mode" data-v="bus" class="${isBus(d) ? 'on' : ''}">🚌 路線バス</button><button type="button" data-line-act="mode" data-v="ferry" class="${isFerry(d) ? 'on' : ''}">⛴️ 航路</button></div></div>`}
       <div class="ln-stops">${stopChips}</div>
       ${svcBox}
-      ${isBus(d) ? '' : `<div class="ln-row"><span class="dd-lbl">種別</span><div class="seg">${SERVICE_TYPE_IDS.map((k) => `<button type="button" data-line-act="svc" data-v="${k}" class="${(d.svcType || (d.express ? 'rapid' : 'local')) === k ? 'on' : ''}" title="${SERVICE_TYPES[k].stopsAll ? '経路上の駅すべてに停車' : 'クリックした駅だけに停車して所要時間を短縮'}${SERVICE_TYPES[k].surcharge ? '・料金券（運賃に上乗せ）を取れる' : ''}">${SERVICE_TYPES[k].name}</button>`).join('')}</div></div>`}
-      ${p?.allowed ? `<div class="ln-row"><span class="dd-lbl">車種</span><select data-line-range="stock">${p.allowed.map((k) => `<option value="${k}"${k === p.stockId ? ' selected' : ''}>${STOCKS[k].name}（${STOCKS[k].vmax}km/h・${STOCKS[k].capPerCar}人/${STOCKS[k].unit === '編成' ? '編成' : '両'}）</option>`).join('')}</select></div>` : ''}
+      ${nonRail(d) ? '' : `<div class="ln-row"><span class="dd-lbl">種別</span><div class="seg">${SERVICE_TYPE_IDS.map((k) => `<button type="button" data-line-act="svc" data-v="${k}" class="${(d.svcType || (d.express ? 'rapid' : 'local')) === k ? 'on' : ''}" title="${SERVICE_TYPES[k].stopsAll ? '経路上の駅すべてに停車' : 'クリックした駅だけに停車して所要時間を短縮'}${SERVICE_TYPES[k].surcharge ? '・料金券（運賃に上乗せ）を取れる' : ''}">${SERVICE_TYPES[k].name}</button>`).join('')}</div></div>`}
+      ${p?.allowed ? `<div class="ln-row"><span class="dd-lbl">車種</span><select data-line-range="stock">${p.allowed.map((k) => `<option value="${k}"${k === p.stockId ? ' selected' : ''}>${STOCKS[k].name}（${STOCKS[k].vmax}km/h・${STOCKS[k].capPerCar}人/${STOCKS[k].unit}）</option>`).join('')}</select></div>` : ''}
       ${SERVICE_TYPES[d.svcType]?.surcharge ? `<div class="ln-row"><span class="dd-lbl" title="特急料金・ライナー券。収入は増えるが、乗客は運賃が高いほど避ける">料金券</span>${slider('surcharge', Math.round((d.surcharge ?? DEFAULT_SURCHARGE[d.svcType] ?? 0) * 100), 0, SURCHARGE_MAX * 100, 10, Math.round((d.surcharge ?? DEFAULT_SURCHARGE[d.svcType] ?? 0) * 100), 10)}<small class="muted">（運賃への上乗せ）</small></div>` : ''}
-      ${info}${diagOpen && p?.route?.valid && !p.bus ? `<div class="dg-box"><div class="dd-lbl">📈 ダイヤグラム（ラッシュ時の1時間・実線＝下り／破線＝上り・${d.tph}本/時・${SERVICE_TYPES[d.svcType || (d.express ? 'rapid' : 'local')].short}）</div>${diagramSVG(g, p.route, { tph: d.tph, color: d.color, overtakes: diagOvertakes(d) })}${diagOvertakes(d).length ? '<p class="muted small"><span style="color:#ef4444">■</span> 追い越せず遅い列車の後ろを走る区間。途中駅を 2 面 4 線（待避線）にすると解消します</p>' : ''}</div>` : ''}${sectionLoadHTML(d)}
+      ${info}${diagOpen && p?.route?.valid && !p.bus && !p.ferry ? `<div class="dg-box"><div class="dd-lbl">📈 ダイヤグラム（ラッシュ時の1時間・実線＝下り／破線＝上り・${d.tph}本/時・${SERVICE_TYPES[d.svcType || (d.express ? 'rapid' : 'local')].short}）</div>${diagramSVG(g, p.route, { tph: d.tph, color: d.color, overtakes: diagOvertakes(d) })}${diagOvertakes(d).length ? '<p class="muted small"><span style="color:#ef4444">■</span> 追い越せず遅い列車の後ろを走る区間。途中駅を 2 面 4 線（待避線）にすると解消します</p>' : ''}</div>` : ''}${sectionLoadHTML(d)}
       <div class="ln-row ln-actions">
         <button type="button" class="mini-btn" data-line-act="undo"${d.stops.length ? '' : ' disabled'}>↶ 1駅戻す</button>
         <button type="button" class="mini-btn" data-line-act="reverse"${d.stops.length > 1 ? '' : ' disabled'}>⇄ 反転</button>
-        ${isBus(d) ? '' : `<button type="button" class="mini-btn${diagOpen ? ' on' : ''}" data-line-act="diagram"${p?.route?.valid ? '' : ' disabled'}>📈 ダイヤ</button>`}
+        ${nonRail(d) ? '' : `<button type="button" class="mini-btn${diagOpen ? ' on' : ''}" data-line-act="diagram"${p?.route?.valid ? '' : ' disabled'}>📈 ダイヤ</button>`}
         <button type="button" class="mini-btn" data-line-act="clear">${d.editId ? '編集をやめる' : 'クリア'}</button>
         <button type="button" class="ln-commit" data-line-act="commit"${p?.route?.valid ? '' : ' disabled'}>${d.editId ? '変更を保存' : '✓ 運行開始'}</button>
       </div>
