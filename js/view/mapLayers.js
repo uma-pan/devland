@@ -858,6 +858,9 @@ function applyPaintState(map) {
 export function setOverlayMode(map, modeId) {
   currentOverlay = modeId;
   applyPaintState(map);
+  if (modeId === 'congestion' && layerState.graphFlowDirty && layerState.graphRef) {
+    updateGraphLayers(map, layerState.graphRef, { force: true });
+  }
 }
 
 // ゾーニングツール選択中だけ用途カラーを強調し、通常時は白い2.5D都市景観を引き立てる
@@ -907,10 +910,16 @@ const layerState = {
   streetsEmpty: true,
   streetsBBox: null,
   streetsTier: -1,
+  streetsSegCount: -1,
   bldEmpty: true,
   bldBBox: null,
   bldDetail: null,
   specialSig: '',
+  unconnSig: '',
+  graphRef: null,
+  graphTopoVer: -1,
+  hubGeo: null,
+  graphFlowDirty: false,
 };
 
 // ゾーニングドラッグ中など、250m メッシュ面だけを超軽量更新する
@@ -922,12 +931,12 @@ export function updateMeshCellsOnly(map, grid, { zoom = map.getZoom() } = {}) {
 }
 
 // ズームレベルに応じて 250m セルまたは 1km マクロ集約、自律街路・2.5D立体建物を更新する
-export function updateMeshLayer(map, grid, { zoom = map.getZoom(), bounds = null, streets = null, buildings = null, graph = null, skipBuildings = false } = {}) {
+export function updateMeshLayer(map, grid, { zoom = map.getZoom(), bounds = null, streets = null, buildings = null, graph = null, skipBuildings = false, forceStreets = true } = {}) {
   const src = map.getSource('mesh-cells');
   if (!src || !grid) return;
   const macro = zoom < 9.5;
   src.setData(grid.toGeoJSON({ macro }));
-  updateLocalStreetsLayer(map, grid, { zoom, bounds, streets, force: true });
+  updateLocalStreetsLayer(map, grid, { zoom, bounds, streets, force: forceStreets });
   if (!skipBuildings) {
     updateBuildingsLayer(map, grid, { zoom, bounds, streets, buildings, graph, force: true });
   }
@@ -942,11 +951,14 @@ export function updateLocalStreetsLayer(map, grid, { zoom = map.getZoom(), bound
       layerState.streetsEmpty = true;
       layerState.streetsBBox = null;
       layerState.streetsTier = -1;
+      layerState.streetsSegCount = -1;
     }
     return;
   }
   const minTier = zoom >= 11.3 ? 3 : 2;
-  if (!force && !bounds && !layerState.streetsEmpty && layerState.streetsTier === minTier) {
+  const segCount = streets ? streets.segmentCount : -1;
+  if (!force && !bounds && !layerState.streetsEmpty && layerState.streetsTier === minTier &&
+      (!streets || (layerState.streetsSegCount === segCount && !streets.hasFreshSegments))) {
     const viewNow = clampBBoxToCamera(map, 0.02, zoom);
     if (bboxContains(layerState.streetsBBox, viewNow)) return;
   }
@@ -956,16 +968,19 @@ export function updateLocalStreetsLayer(map, grid, { zoom = map.getZoom(), bound
     layerState.streetsEmpty = false;
     layerState.streetsBBox = bbox;
     layerState.streetsTier = minTier;
+    layerState.streetsSegCount = segCount;
   } else if (zoom >= 11.2) {
     src.setData(grid.toLocalStreetsGeoJSON(bbox));
     layerState.streetsEmpty = false;
     layerState.streetsBBox = bbox;
     layerState.streetsTier = minTier;
+    layerState.streetsSegCount = -1;
   } else if (!layerState.streetsEmpty) {
     src.setData(EMPTY);
     layerState.streetsEmpty = true;
     layerState.streetsBBox = null;
     layerState.streetsTier = -1;
+    layerState.streetsSegCount = -1;
   }
 }
 
@@ -989,7 +1004,7 @@ export function updateBuildingsLayer(map, grid, { zoom = map.getZoom(), bounds =
   const bbox = bounds || clampBBoxToCamera(map, 0.26, zoom);
   const c = typeof map.getCenter === 'function' ? map.getCenter() : null;
   const centerXY = c ? toXY([c.lng, c.lat]) : null;
-  const maxFeats = detail === 'high' ? 3600 : 2400;
+  const maxFeats = detail === 'high' ? 3200 : 2200;
 
   if (detail === 'high' && streets && streets.segmentCount > 0) {
     const { fc, coveredCells } = streets.toRoadsideBuildingsGeoJSON(grid, bbox, {
@@ -1146,14 +1161,37 @@ function ensureJunctionLayers(map) {
   });
 }
 
-export function updateGraphLayers(map, graph) {
+export function updateGraphLayers(map, graph, { force = false } = {}) {
   if (!graph) return;
-  const { edges, nodes, crossings } = graph.toGeoJSON();
   ensureJunctionLayers(map);
+  const hubGeo = buildHubBuildingsGeoJSON(graph);
+  const topoChanged = force
+    || layerState.graphRef !== graph
+    || layerState.graphTopoVer !== graph._version
+    || layerState.hubGeo !== hubGeo;
+
+  layerState.graphRef = graph;
+
+  if (!topoChanged) {
+    // トポロジー不変の月次更新：混雑率オーバーレイ時のみ infra-edges を再送信し、通常時は 5 ソース全部スキップ
+    if (currentOverlay === 'congestion') {
+      const { edges } = graph.toGeoJSON();
+      map.getSource('infra-edges')?.setData(edges);
+      layerState.graphFlowDirty = false;
+    } else {
+      layerState.graphFlowDirty = true;
+    }
+    return;
+  }
+
+  const { edges, nodes, crossings } = graph.toGeoJSON();
   const jf = junctionFeatures(graph);
   map.getSource('junctions')?.setData(jf.points);
   map.getSource('infra-edges')?.setData(edges);
   map.getSource('infra-nodes')?.setData(nodes);
   map.getSource('infra-crossings')?.setData(crossings);
-  map.getSource('hub-buildings-3d')?.setData(buildHubBuildingsGeoJSON(graph));
+  map.getSource('hub-buildings-3d')?.setData(hubGeo);
+  layerState.graphTopoVer = graph._version;
+  layerState.hubGeo = hubGeo;
+  layerState.graphFlowDirty = false;
 }

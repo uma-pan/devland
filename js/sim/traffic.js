@@ -12,68 +12,83 @@ function stationWaitMin(node) {
 
 const clamp = (x, a, b) => Math.max(a, Math.min(b, x));
 
-// オーバーフロー安全な多項ロジット（ソフトマックス）
-function softmax(utilities) {
-  let maxU = -Infinity;
-  for (const k in utilities) {
-    if (Number.isFinite(utilities[k]) && utilities[k] > maxU) maxU = utilities[k];
-  }
-  const probs = {};
-  if (!Number.isFinite(maxU)) return probs;
-  let sum = 0;
-  for (const k in utilities) {
-    const u = utilities[k];
-    if (!Number.isFinite(u)) { probs[k] = 0; continue; }
-    const e = Math.exp(Math.max(-50, u - maxU));
-    probs[k] = e;
-    sum += e;
-  }
-  if (sum <= 0) return probs;
-  for (const k in probs) probs[k] /= sum;
-  return probs;
-}
-
-// 拠点ノード u の最寄り鉄道駅・道路ノード（乗換リンク1ホップ以内）を引くヘルパー
-function buildModeAccessors(graph, accessNodes) {
+// 拠点ノード u の最寄り鉄道駅・道路ノード（乗換リンク1ホップ以内）を整数インデックス付きで構築
+function buildModeAccessors(graph, accessNodes, nodeToIdx) {
   const transfers = graph.getTransferLinks();
   const nearByNode = new Map();
-  for (const n of accessNodes) nearByNode.set(n.id, []);
-  for (const tr of transfers) {
+  for (let i = 0; i < accessNodes.length; i++) nearByNode.set(accessNodes[i].id, []);
+  for (let i = 0; i < transfers.length; i++) {
+    const tr = transfers[i];
     nearByNode.get(tr.from)?.push({ id: tr.to, timeMin: tr.timeMin });
     nearByNode.get(tr.to)?.push({ id: tr.from, timeMin: tr.timeMin });
   }
 
-  const railGateway = new Map(); // nodeId -> { nodeId, extraMin }
+  const railGateway = new Map(); // nodeId -> { nodeId, idx, node, extraMin }
   const roadGateway = new Map();
-  for (const n of accessNodes) {
-    const served = (x) => x && (x.serviceTph === undefined || x.serviceTph > 0);
+  const served = (x) => x && (x.serviceTph === undefined || x.serviceTph > 0);
+
+  for (let i = 0; i < accessNodes.length; i++) {
+    const n = accessNodes[i];
     if (n.mode === 'rail') {
-      if (served(n)) railGateway.set(n.id, { nodeId: n.id, extraMin: 0 });
+      if (served(n)) {
+        const idx = nodeToIdx.get(n.id);
+        if (idx !== undefined) railGateway.set(n.id, { nodeId: n.id, idx, node: n, extraMin: 0 });
+      }
     } else {
       let best = null;
-      for (const nb of nearByNode.get(n.id) || []) {
-        const target = graph.getNode(nb.id);
-        if (target?.mode === 'rail' && served(target) && (!best || nb.timeMin < best.extraMin)) {
-          best = { nodeId: nb.id, extraMin: nb.timeMin };
+      const nbs = nearByNode.get(n.id);
+      if (nbs) {
+        for (let k = 0; k < nbs.length; k++) {
+          const nb = nbs[k];
+          const target = graph.getNode(nb.id);
+          if (target?.mode === 'rail' && served(target) && (!best || nb.timeMin < best.extraMin)) {
+            const idx = nodeToIdx.get(nb.id);
+            if (idx !== undefined) best = { nodeId: nb.id, idx, node: target, extraMin: nb.timeMin };
+          }
         }
       }
       if (best) railGateway.set(n.id, best);
     }
 
     if (n.mode === 'road' || n.kind === 'port' || n.kind === 'airport') {
-      roadGateway.set(n.id, { nodeId: n.id, extraMin: 0 });
+      const idx = nodeToIdx.get(n.id);
+      if (idx !== undefined) roadGateway.set(n.id, { nodeId: n.id, idx, node: n, extraMin: 0 });
     } else {
       let best = null;
-      for (const nb of nearByNode.get(n.id) || []) {
-        const target = graph.getNode(nb.id);
-        if (target && (target.mode === 'road' || target.kind === 'port' || target.kind === 'airport') && (!best || nb.timeMin < best.extraMin)) {
-          best = { nodeId: nb.id, extraMin: nb.timeMin };
+      const nbs = nearByNode.get(n.id);
+      if (nbs) {
+        for (let k = 0; k < nbs.length; k++) {
+          const nb = nbs[k];
+          const target = graph.getNode(nb.id);
+          if (target && (target.mode === 'road' || target.kind === 'port' || target.kind === 'airport') && (!best || nb.timeMin < best.extraMin)) {
+            const idx = nodeToIdx.get(nb.id);
+            if (idx !== undefined) best = { nodeId: nb.id, idx, node: target, extraMin: nb.timeMin };
+          }
         }
       }
       if (best) roadGateway.set(n.id, best);
     }
   }
   return { railGateway, roadGateway };
+}
+
+// 最短経路木の訪問逆順 1 パス O(V) で全終点への配分量をエッジへ一括集約する
+function flushTreeDemands(demandBySrc, modeMap, targetEdgeArr) {
+  for (const [srcIdx, demand] of demandBySrc) {
+    const tree = modeMap.get(srcIdx);
+    if (!tree) continue;
+    const { order, orderLen, prevNode, prevEdge } = tree;
+    for (let k = orderLen - 1; k >= 1; k--) {
+      const v = order[k];
+      const f = demand[v];
+      if (f === 0) continue;
+      const pNode = prevNode[v];
+      if (pNode < 0) continue;
+      const pEdge = prevEdge[v];
+      if (pEdge >= 0) targetEdgeArr[pEdge] += f;
+      demand[pNode] += f;
+    }
+  }
 }
 
 // 航空旅客（乗降計・人/日）：勢力圏の住民1人あたり 0.012回/日（年4.4回・来訪者含む）、オフィス従業者は出張分を上乗せ
@@ -87,153 +102,208 @@ export function stepTraffic(world, network, accessInfo, { policy = null } = {}) 
   const roadPenalty = flags.nocar ? 0.6 : 0;
   const railBonus = flags.pass ? 0.3 : 0;
   const { graph, mesh } = world;
-  const { accessNodes } = network;
+  const { accessNodes, indexed } = network;
+  const { N, idxToNode, nodeToIdx, idxToEdge, byMode } = indexed;
+  const E = idxToEdge.length;
   const { nodeStats } = accessInfo;
 
-  // 今月の割当バッファ（最後に EMA で既存エッジ流量とブレンドして振動を防ぐ）
-  const edgePass = new Map();
-  const edgeFreight = new Map();
-  const nodeRide = new Map();
+  // 今月の割当バッファ（型付き配列で Map 検索・文字列ハッシュを回避）
+  const edgePassArr = new Float64Array(E);
+  const edgeFreightArr = new Float64Array(E);
+  const nodeRideArr = new Float64Array(N);
   const nodeInflow = new Map();
   const nodeOutflow = new Map();
 
-  for (const e of graph.edges.values()) {
-    edgePass.set(e.id, 0);
-    edgeFreight.set(e.id, 0);
-  }
-  for (const n of graph.nodes.values()) {
-    nodeRide.set(n.id, 0);
+  // ノードごとの事前計算（施設フラグ・駅待ち時間・運賃不効用・混雑不効用）
+  const isFacNode = new Uint8Array(N);
+  const stWait = new Float64Array(N);
+  const stFarePen = new Float64Array(N);
+  const stCrowdPen = new Float64Array(N);
+  for (let i = 0; i < N; i++) {
+    const n = idxToNode[i];
+    isFacNode[i] = INFRA_NODES[n.kind]?.isFacility ? 1 : 0;
+    stWait[i] = stationWaitMin(n);
+    stFarePen[i] = Math.log(Math.max(0.3, n.fareMult || 1));
+    stCrowdPen[i] = Math.max(0, (n.congestion || 0) - 0.9) * 0.6;
     nodeInflow.set(n.id, 0);
     nodeOutflow.set(n.id, 0);
   }
 
-  const { railGateway, roadGateway } = buildModeAccessors(graph, accessNodes);
+  const { railGateway, roadGateway } = buildModeAccessors(graph, accessNodes, nodeToIdx);
 
   // アクティブな発着ノードのみ抽出（人口・雇用・ハブのいずれも0のノードはOD計算から除外）
   const activeNodes = [];
-  for (const n of accessNodes) {
+  const activeById = new Map();
+  for (let i = 0; i < accessNodes.length; i++) {
+    const n = accessNodes[i];
     const st = nodeStats.get(n.id) || { pop: 0, jobs: 0, commercial: 0, office: 0, industry: 0 };
     const extAttr = n.kind === 'airport' ? 4000 : n.kind === 'port' ? 1500 : n.kind === 'shinkansen_station' ? 2500 : 0;
     const originTrips = st.pop * 1.4; // 日あたり発トリップ（往復換算）
     const destAttr = st.jobs * 1.2 + st.commercial * 0.8 + extAttr;
     if (originTrips > 1 || destAttr > 1 || st.industry > 1) {
-      activeNodes.push({ node: n, st, originTrips, destAttr });
+      const idx = nodeToIdx.get(n.id) ?? -1;
+      const entry = {
+        node: n,
+        idx,
+        x: n.xy[0],
+        y: n.xy[1],
+        st,
+        originTrips,
+        destAttr,
+        rg: railGateway.get(n.id) || null,
+        dg: roadGateway.get(n.id) || null,
+      };
+      activeNodes.push(entry);
+      activeById.set(n.id, entry);
     }
   }
 
   const tripsByMode = { rail: 0, shinkansen: 0, road: 0, walk: 0 };
   const pkmByMode = { rail: 0, shinkansen: 0, road: 0, walk: 0 };
 
-  // OD 1組のトリップを手段分担（徒歩・鉄道・自動車）して経路へ配分
+  const matMulti = byMode.multimodal;
+  const matRail = byMode.rail;
+  const matRoad = byMode.road;
+
+  // 始点ごとの終点需要バッファ（最後に最短経路木の逆順 1 パスでエッジ流量へ一括変換）
+  const railDemandBySrc = new Map();
+  const roadDemandBySrc = new Map();
+  const freightDemandBySrc = new Map();
+  const getBuf = (map, srcIdx) => {
+    let arr = map.get(srcIdx);
+    if (!arr) { arr = new Float64Array(N); map.set(srcIdx, arr); }
+    return arr;
+  };
+
+  // OD 1組のトリップを手段分担（徒歩・鉄道・自動車）して需要バッファへ加算（オブジェクト生成ゼロ・reconstructPath ゼロ）
   function assignModes(O, D, trips) {
-    const straightKm = Math.hypot(O.node.xy[0] - D.node.xy[0], O.node.xy[1] - D.node.xy[1]);
-    const utilities = {};
+    const dx = O.x - D.x;
+    const dy = O.y - D.y;
+    const straightKm = Math.sqrt(dx * dx + dy * dy);
+
+    let uWalk = -Infinity;
+    let uRail = -Infinity;
+    let uRoad = -Infinity;
 
     // 徒歩（2.5km以内）
     if (straightKm <= 2.5) {
       const tWalk = (straightKm / 4.5) * 60 + 4;
-      utilities.walk = -0.14 * tWalk + 0.25;
+      uWalk = -0.14 * tWalk + 0.25;
     }
 
     // 鉄道（在来線・新幹線）
-    let railPath = null;
-    const rgO = railGateway.get(O.node.id);
-    const rgD = railGateway.get(D.node.id);
-    if (rgO && rgD && rgO.nodeId !== rgD.nodeId) {
-      const tRailCore = network.travelTime('rail', rgO.nodeId, rgD.nodeId);
-      if (Number.isFinite(tRailCore)) {
-        railPath = network.reconstructPath('rail', rgO.nodeId, rgD.nodeId);
-        const originSt = graph.getNode(rgO.nodeId);
-        const wait = stationWaitMin(originSt); // 運転間隔の半分を待つ
-        const tRail = tRailCore + (rgO.extraMin + rgD.extraMin) * accessMult + wait;
-        const transferPen = (railPath?.transfers || 0) * 0.35;
-        // 運賃倍率が高いほど敬遠される（2倍で約7分相当の不効用）
-        const farePen = Math.log(Math.max(0.3, originSt?.fareMult || 1)) * 1.0;
-        // 駅が処理容量を超えて混雑していると敬遠される（前月の混雑率）
-        const destSt = graph.getNode(rgD.nodeId);
-        const crowdPen = (Math.max(0, (originSt?.congestion || 0) - 0.9) + Math.max(0, (destSt?.congestion || 0) - 0.9)) * 0.6;
-        if (Number.isFinite(tRail)) utilities.rail = -0.092 * tRail - transferPen - farePen - crowdPen + 0.45 + railBonus;
+    const rgO = O.rg;
+    const rgD = D.rg;
+    let railTree = null;
+    let hasRail = false;
+    if (rgO && rgD && rgO.idx !== rgD.idx) {
+      railTree = matRail.get(rgO.idx);
+      if (railTree) {
+        const tRailCore = railTree.dist[rgD.idx];
+        if (Number.isFinite(tRailCore)) {
+          const tRail = tRailCore + (rgO.extraMin + rgD.extraMin) * accessMult + stWait[rgO.idx];
+          if (Number.isFinite(tRail)) {
+            const transferPen = railTree.transfers[rgD.idx] * 0.35;
+            const farePen = stFarePen[rgO.idx];
+            const crowdPen = stCrowdPen[rgO.idx] + stCrowdPen[rgD.idx];
+            uRail = -0.092 * tRail - transferPen - farePen - crowdPen + 0.45 + railBonus;
+            hasRail = true;
+          }
+        }
       }
     }
 
     // 自動車（高速道路・主要幹線）
-    let roadPath = null;
-    const dgO = roadGateway.get(O.node.id);
-    const dgD = roadGateway.get(D.node.id);
+    const dgO = O.dg;
+    const dgD = D.dg;
     let tRoad = Infinity;
-    if (dgO && dgD && dgO.nodeId !== dgD.nodeId) {
-      const tRoadCore = network.travelTime('road', dgO.nodeId, dgD.nodeId);
-      if (Number.isFinite(tRoadCore)) {
-        roadPath = network.reconstructPath('road', dgO.nodeId, dgD.nodeId);
-        tRoad = tRoadCore + dgO.extraMin + dgD.extraMin + 4;
+    let hasRoadPath = false;
+    if (dgO && dgD && dgO.idx !== dgD.idx) {
+      const roadTree = matRoad.get(dgO.idx);
+      if (roadTree) {
+        const tRoadCore = roadTree.dist[dgD.idx];
+        if (Number.isFinite(tRoadCore)) {
+          tRoad = tRoadCore + dgO.extraMin + dgD.extraMin + 4;
+          hasRoadPath = true;
+        }
       }
     }
     // 一般生活道路フォールバック（15km以内）
     const tLocalFallback = straightKm <= 15 ? (straightKm / 24) * 60 + 6 : Infinity;
-    const effectiveRoadTime = Math.min(tRoad, tLocalFallback);
+    const effectiveRoadTime = tRoad < tLocalFallback ? tRoad : tLocalFallback;
     if (Number.isFinite(effectiveRoadTime)) {
-      utilities.road = -0.105 * effectiveRoadTime + 0.1 - roadPenalty;
+      uRoad = -0.105 * effectiveRoadTime + 0.1 - roadPenalty;
     }
 
-    const probs = softmax(utilities);
-    if (probs.walk > 0) {
-      const tw = trips * probs.walk;
+    // インライン 3 分岐ソフトマックス（アロケーションゼロ）
+    let maxU = uWalk;
+    if (uRail > maxU) maxU = uRail;
+    if (uRoad > maxU) maxU = uRoad;
+    if (!Number.isFinite(maxU)) return;
+
+    const eWalk = Number.isFinite(uWalk) ? Math.exp(Math.max(-50, uWalk - maxU)) : 0;
+    const eRail = hasRail ? Math.exp(Math.max(-50, uRail - maxU)) : 0;
+    const eRoad = Number.isFinite(uRoad) ? Math.exp(Math.max(-50, uRoad - maxU)) : 0;
+    const eSum = eWalk + eRail + eRoad;
+    if (eSum <= 0) return;
+    const invSum = 1 / eSum;
+
+    if (eWalk > 0) {
+      const tw = trips * (eWalk * invSum);
       tripsByMode.walk += tw;
       pkmByMode.walk += tw * straightKm;
     }
 
-    if (probs.rail > 0 && railPath) {
-      const tr = trips * probs.rail;
-      const bucket = railPath.usesShinkansen ? 'shinkansen' : 'rail';
-      tripsByMode[bucket] += tr;
-      pkmByMode[bucket] += tr * straightKm;
-      for (const eid of railPath.edgeIds) {
-        edgePass.set(eid, (edgePass.get(eid) || 0) + tr);
+    if (eRail > 0) {
+      const tr = trips * (eRail * invSum);
+      if (railTree.usesShinkansen[rgD.idx]) {
+        tripsByMode.shinkansen += tr;
+        pkmByMode.shinkansen += tr * straightKm;
+      } else {
+        tripsByMode.rail += tr;
+        pkmByMode.rail += tr * straightKm;
       }
-      // 乗降駅に利用者を加算
-      nodeRide.set(rgO.nodeId, (nodeRide.get(rgO.nodeId) || 0) + tr);
-      nodeRide.set(rgD.nodeId, (nodeRide.get(rgD.nodeId) || 0) + tr);
+      getBuf(railDemandBySrc, rgO.idx)[rgD.idx] += tr;
+      nodeRideArr[rgO.idx] += tr;
+      nodeRideArr[rgD.idx] += tr;
     }
 
-    if (probs.road > 0) {
-      const tc = trips * probs.road;
+    if (eRoad > 0) {
+      const tc = trips * (eRoad * invSum);
       tripsByMode.road += tc;
       pkmByMode.road += tc * straightKm;
-      if (roadPath && tRoad <= tLocalFallback) {
-        for (const eid of roadPath.edgeIds) {
-          edgePass.set(eid, (edgePass.get(eid) || 0) + tc);
-        }
-        if (INFRA_NODES[dgO.nodeId ? graph.getNode(dgO.nodeId)?.kind : '']?.isFacility) {
-          nodeRide.set(dgO.nodeId, (nodeRide.get(dgO.nodeId) || 0) + tc);
-        }
-        if (INFRA_NODES[dgD.nodeId ? graph.getNode(dgD.nodeId)?.kind : '']?.isFacility) {
-          nodeRide.set(dgD.nodeId, (nodeRide.get(dgD.nodeId) || 0) + tc);
-        }
+      if (hasRoadPath && tRoad <= tLocalFallback) {
+        getBuf(roadDemandBySrc, dgO.idx)[dgD.idx] += tc;
+        if (isFacNode[dgO.idx]) nodeRideArr[dgO.idx] += tc;
+        if (isFacNode[dgD.idx]) nodeRideArr[dgD.idx] += tc;
       }
     }
   }
 
-  // 1. Node 単位の OD 推計 & 多項ロジット分担 & 最短経路配分（O(M^2)）
-  for (let i = 0; i < activeNodes.length; i++) {
+  // 1. Node 単位の OD 推計 & 多項ロジット分担（O(M^2)）
+  const activeCount = activeNodes.length;
+  const weights = new Float64Array(activeCount);
+  for (let i = 0; i < activeCount; i++) {
     const O = activeNodes[i];
     if (O.originTrips <= 1) continue;
+    const distMulti = matMulti.get(O.idx)?.dist;
+    const ox = O.x, oy = O.y;
 
-    // 各着地への重力モデル重みを計算
-    const weights = new Float64Array(activeNodes.length);
     let wSum = 0;
-    for (let j = 0; j < activeNodes.length; j++) {
+    for (let j = 0; j < activeCount; j++) {
       const D = activeNodes[j];
-      if (D.destAttr <= 0) continue;
+      if (D.destAttr <= 0) { weights[j] = 0; continue; }
       let tBest;
       if (i === j) {
         tBest = 8; // 同一ノード勢圏内の移動
       } else {
-        const tNet = network.travelTime('multimodal', O.node.id, D.node.id);
-        const straightKm = Math.hypot(O.node.xy[0] - D.node.xy[0], O.node.xy[1] - D.node.xy[1]);
-        const tLocalRoad = straightKm <= 15 ? (straightKm / 24) * 60 + 5 : Infinity;
-        tBest = Math.min(tNet, tLocalRoad);
+        const tNet = distMulti ? distMulti[D.idx] : Infinity;
+        const ddx = ox - D.x, ddy = oy - D.y;
+        const d2 = ddx * ddx + ddy * ddy;
+        const tLocalRoad = d2 <= 225 ? (Math.sqrt(d2) / 24) * 60 + 5 : Infinity;
+        tBest = tNet < tLocalRoad ? tNet : tLocalRoad;
       }
-      if (!Number.isFinite(tBest) || tBest > 180) continue;
+      if (!Number.isFinite(tBest) || tBest > 180) { weights[j] = 0; continue; }
       const w = D.destAttr * Math.exp(-0.042 * tBest);
       weights[j] = w;
       wSum += w;
@@ -241,17 +311,18 @@ export function stepTraffic(world, network, accessInfo, { policy = null } = {}) 
 
     if (wSum <= 0) continue;
     nodeOutflow.set(O.node.id, (nodeOutflow.get(O.node.id) || 0) + O.originTrips);
+    const scale = O.originTrips / wSum;
 
-    for (let j = 0; j < activeNodes.length; j++) {
-      if (weights[j] <= 0) continue;
-      const D = activeNodes[j];
-      const trips = O.originTrips * (weights[j] / wSum);
+    for (let j = 0; j < activeCount; j++) {
+      const wj = weights[j];
+      if (wj <= 0) continue;
+      const trips = wj * scale;
       if (trips < 0.5) continue;
+      const D = activeNodes[j];
 
       nodeInflow.set(D.node.id, (nodeInflow.get(D.node.id) || 0) + trips);
 
       if (i === j) {
-        // 同一勢圏内トリップ（徒歩・域内生活道路）
         tripsByMode.walk += trips;
         pkmByMode.walk += trips * 0.8;
         continue;
@@ -261,66 +332,101 @@ export function stepTraffic(world, network, accessInfo, { policy = null } = {}) 
     }
   }
 
-  // 1b. 航空旅客：空港の勢力圏の住民・来訪者が飛行機を使う（実際の地方空港は勢力圏人口1人あたり年3〜5回）。
-  // 空港までのアクセス時間が長いほど利用は減り、複数の空港があれば近い方に分かれる。
-  // 空港への行き来（アクセス交通）も鉄道・道路に配分する
+  // 1b. 航空旅客：空港の勢力圏の住民・来訪者が飛行機を使う
   const airports = accessNodes.filter((n) => n.kind === 'airport');
   const airPax = new Map();
   if (airports.length) {
-    const apActive = airports.map((a) => activeNodes.find((x) => x.node.id === a.id) || { node: a, st: {} });
-    for (const O of activeNodes) {
+    const apActive = airports.map((a) => activeById.get(a.id) || {
+      node: a,
+      idx: nodeToIdx.get(a.id) ?? -1,
+      x: a.xy[0],
+      y: a.xy[1],
+      st: {},
+      rg: railGateway.get(a.id) || null,
+      dg: roadGateway.get(a.id) || null,
+    });
+    const apWs = new Float64Array(apActive.length);
+    for (let i = 0; i < activeCount; i++) {
+      const O = activeNodes[i];
       const base = (O.st.pop || 0) * AIR_TRIPS_PER_RESIDENT + (O.st.office || 0) * AIR_TRIPS_PER_OFFICE_JOB;
       if (base < 0.5) continue;
-      const ws = apActive.map((A) => {
-        if (A.node.id === O.node.id) return { A, t: 8, w: 1 };
-        const km = Math.hypot(O.node.xy[0] - A.node.xy[0], O.node.xy[1] - A.node.xy[1]);
-        // 道路網が未整備でも一般道で向かえる（平均40km/h）
-        const t = Math.min(network.travelTime('multimodal', O.node.id, A.node.id), km <= 150 ? (km / 40) * 60 + 10 : Infinity);
-        return { A, t, w: Number.isFinite(t) ? Math.exp(-t / AIR_ACCESS_TAU_MIN) : 0 };
-      });
-      const wSum = ws.reduce((a, x) => a + x.w, 0);
+      const distMulti = matMulti.get(O.idx)?.dist;
+      let wSum = 0;
+      for (let k = 0; k < apActive.length; k++) {
+        const A = apActive[k];
+        let w;
+        if (A.idx === O.idx) {
+          w = 1;
+        } else {
+          const km = Math.hypot(O.x - A.x, O.y - A.y);
+          const tNet = distMulti ? distMulti[A.idx] : Infinity;
+          const tRoadEst = km <= 150 ? (km / 40) * 60 + 10 : Infinity;
+          const t = tNet < tRoadEst ? tNet : tRoadEst;
+          w = Number.isFinite(t) ? Math.exp(-t / AIR_ACCESS_TAU_MIN) : 0;
+        }
+        apWs[k] = w;
+        wSum += w;
+      }
       if (wSum <= 0) continue;
       const pax = base * Math.min(1, wSum);
-      for (const { A, w } of ws) {
+      const scale = pax / wSum;
+      for (let k = 0; k < apActive.length; k++) {
+        const w = apWs[k];
         if (w <= 0) continue;
-        const trips = pax * (w / wSum);
+        const A = apActive[k];
+        const trips = w * scale;
         airPax.set(A.node.id, (airPax.get(A.node.id) || 0) + trips);
-        if (A.node.id !== O.node.id && trips >= 0.5) assignModes(O, A, trips);
+        if (A.idx !== O.idx && trips >= 0.5) assignModes(O, A, trips);
       }
     }
   }
 
-  // 2. 貨物トリップ配分（工業ノード → 最寄り港湾・空港・高速IC）
-  const freightHubs = accessNodes.filter((n) => n.kind === 'port' || n.kind === 'airport');
+  // 2. 貨物トリップ配分（工業ノード → 最寄り港湾・空港）
+  const freightHubs = [];
+  for (let i = 0; i < accessNodes.length; i++) {
+    const n = accessNodes[i];
+    if (n.kind === 'port' || n.kind === 'airport') {
+      const idx = nodeToIdx.get(n.id);
+      if (idx !== undefined) freightHubs.push({ node: n, idx });
+    }
+  }
   const airFreight = new Map();
   if (freightHubs.length) {
-    for (const O of activeNodes) {
+    for (let i = 0; i < activeCount; i++) {
+      const O = activeNodes[i];
       if (O.st.industry <= 10) continue;
+      const roadTree = matRoad.get(O.idx);
+      if (!roadTree) continue;
+      const distRoad = roadTree.dist;
       const freightVol = O.st.industry * 0.65;
       let bestHub = null;
       let bestTime = Infinity;
-      for (const h of freightHubs) {
-        const t = network.travelTime('road', O.node.id, h.id);
+      for (let k = 0; k < freightHubs.length; k++) {
+        const h = freightHubs[k];
+        const t = distRoad[h.idx];
         if (t < bestTime) { bestTime = t; bestHub = h; }
       }
       if (bestHub && Number.isFinite(bestTime)) {
-        const path = network.reconstructPath('road', O.node.id, bestHub.id);
-        if (path) {
-          for (const eid of path.edgeIds) {
-            edgeFreight.set(eid, (edgeFreight.get(eid) || 0) + freightVol);
-          }
-          if (bestHub.kind === 'airport') airFreight.set(bestHub.id, (airFreight.get(bestHub.id) || 0) + freightVol);
-          else nodeRide.set(bestHub.id, (nodeRide.get(bestHub.id) || 0) + freightVol);
+        if (bestHub.idx !== O.idx) {
+          getBuf(freightDemandBySrc, O.idx)[bestHub.idx] += freightVol;
         }
+        if (bestHub.node.kind === 'airport') airFreight.set(bestHub.node.id, (airFreight.get(bestHub.node.id) || 0) + freightVol);
+        else nodeRideArr[bestHub.idx] += freightVol;
       }
     }
   }
 
+  // 2.5 蓄積した OD 需要を最短経路木の逆順 1 パスでエッジ流量へ一括展開
+  flushTreeDemands(railDemandBySrc, matRail, edgePassArr);
+  flushTreeDemands(roadDemandBySrc, matRoad, edgePassArr);
+  flushTreeDemands(freightDemandBySrc, matRoad, edgeFreightArr);
+
   // 3. エッジ流量・混雑率を EMA (alpha=0.45) で平滑更新（BPR フィードバックの発振防止）
   const ALPHA = 0.45;
-  for (const e of graph.edges.values()) {
-    const nextP = edgePass.get(e.id) || 0;
-    const nextF = edgeFreight.get(e.id) || 0;
+  for (let ei = 0; ei < E; ei++) {
+    const e = idxToEdge[ei];
+    const nextP = edgePassArr[ei];
+    const nextF = edgeFreightArr[ei];
     e.flowPassenger = Math.round(e.flowPassenger * (1 - ALPHA) + nextP * ALPHA);
     e.flowFreight = Math.round(e.flowFreight * (1 - ALPHA) + nextF * ALPHA);
     const load = e.flowPassenger + e.flowFreight * 1.5;
@@ -332,13 +438,14 @@ export function stepTraffic(world, network, accessInfo, { policy = null } = {}) 
     e.congestion = cap > 0 ? clamp(load / cap, 0, 3.0) : 0;
   }
 
-  for (const n of graph.nodes.values()) {
+  for (let ni = 0; ni < N; ni++) {
+    const n = idxToNode[ni];
     // 空港の利用者は航空旅客数（乗降計）。アクセス交通・貨物は含めない
     if (n.kind === 'airport') {
-      nodeRide.set(n.id, airPax.get(n.id) || 0);
+      nodeRideArr[ni] = airPax.get(n.id) || 0;
       n.airFreight = Math.round((n.airFreight || 0) * (1 - ALPHA) + (airFreight.get(n.id) || 0) * ALPHA);
     }
-    const nextR = nodeRide.get(n.id) || 0;
+    const nextR = nodeRideArr[ni];
     n.ridership = Math.round(n.ridership * (1 - ALPHA) + nextR * ALPHA);
     n.congestion = n.capacity > 0 ? clamp(n.ridership / n.capacity, 0, 3.0) : 0;
   }
@@ -347,7 +454,8 @@ export function stepTraffic(world, network, accessInfo, { policy = null } = {}) 
 
   // 4. ノード混雑率を 250m セルへ還元（O(N)）
   const nodeAreaCong = new Map();
-  for (const n of accessNodes) {
+  for (let i = 0; i < accessNodes.length; i++) {
+    const n = accessNodes[i];
     let maxEdgeCong = n.congestion || 0;
     for (const e of graph.edgesOf(n.id)) {
       if (e.congestion > maxEdgeCong) maxEdgeCong = e.congestion;

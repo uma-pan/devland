@@ -171,66 +171,271 @@ export function runDijkstra(adj, startId, maxTimeMin = 240) {
   return { dist, prev };
 }
 
+// 整数ノード専用バイナリ最小ヒープ（再利用可能・アロケーションゼロ）
+class IntMinHeap {
+  constructor(cap = 256) {
+    this.keys = new Float64Array(cap);
+    this.vals = new Int32Array(cap);
+    this.size = 0;
+  }
+  clear() { this.size = 0; }
+  _grow() {
+    const nextCap = this.keys.length * 2;
+    const nk = new Float64Array(nextCap);
+    const nv = new Int32Array(nextCap);
+    nk.set(this.keys);
+    nv.set(this.vals);
+    this.keys = nk;
+    this.vals = nv;
+  }
+  push(key, val) {
+    if (this.size >= this.keys.length) this._grow();
+    const keys = this.keys, vals = this.vals;
+    let i = this.size++;
+    keys[i] = key;
+    vals[i] = val;
+    while (i > 0) {
+      const p = (i - 1) >> 1;
+      if (keys[p] <= keys[i]) break;
+      const tk = keys[p]; keys[p] = keys[i]; keys[i] = tk;
+      const tv = vals[p]; vals[p] = vals[i]; vals[i] = tv;
+      i = p;
+    }
+  }
+  popVal() {
+    const n = --this.size;
+    const keys = this.keys, vals = this.vals;
+    const topV = vals[0];
+    if (n > 0) {
+      const lastK = keys[n], lastV = vals[n];
+      keys[0] = lastK;
+      vals[0] = lastV;
+      let i = 0;
+      while (true) {
+        let s = i;
+        const l = (i << 1) + 1;
+        const r = l + 1;
+        if (l < n && keys[l] < keys[s]) s = l;
+        if (r < n && keys[r] < keys[s]) s = r;
+        if (s === i) break;
+        const tk = keys[i]; keys[i] = keys[s]; keys[s] = tk;
+        const tv = vals[i]; vals[i] = vals[s]; vals[s] = tv;
+        i = s;
+      }
+    }
+    return topV;
+  }
+}
+
+const FLAG_TRANSFER = 1;
+const FLAG_SHINKANSEN = 2;
+
+function buildIndexedAdjacency(graph, mode, idxToNode, nodeToIdx, idxToEdge) {
+  const N = idxToNode.length;
+  const adjTo = new Array(N);
+  const adjTime = new Array(N);
+  const adjEdge = new Array(N);
+  const adjFlags = new Array(N);
+  for (let i = 0; i < N; i++) {
+    adjTo[i] = [];
+    adjTime[i] = [];
+    adjEdge[i] = [];
+    adjFlags[i] = [];
+  }
+
+  const jDelay = (n, edge) => (
+    n && (n.kind === 'junction' || n.kind === 'ic') ? junctionEdgeDelayMin(graph, n, edge) : 0
+  );
+
+  for (let ei = 0; ei < idxToEdge.length; ei++) {
+    const edge = idxToEdge[ei];
+    if (mode === 'rail' && edge.mode !== 'rail') continue;
+    if (mode === 'road' && edge.mode !== 'road') continue;
+    if (edge.mode === 'rail' && edge.serviceTph === 0) continue;
+    const u = nodeToIdx.get(edge.from);
+    const v = nodeToIdx.get(edge.to);
+    if (u === undefined || v === undefined) continue;
+
+    let t = Number.isFinite(edge.effectiveTimeMin) && edge.effectiveTimeMin > 0
+      ? edge.effectiveTimeMin
+      : Math.max(0.1, edge.freeFlowTimeMin || 0.1);
+    const nFrom = idxToNode[u];
+    const nTo = idxToNode[v];
+    if (edge.mode === 'rail') t += 0.3 * (stopShare(nFrom) + stopShare(nTo));
+    else if (edge.mode === 'road') t += 0.5 * (jDelay(nFrom, edge) + jDelay(nTo, edge));
+
+    const flags = edge.kind === 'shinkansen' ? FLAG_SHINKANSEN : 0;
+    adjTo[u].push(v); adjTime[u].push(t); adjEdge[u].push(ei); adjFlags[u].push(flags);
+    if (!edge.oneway) {
+      adjTo[v].push(u); adjTime[v].push(t); adjEdge[v].push(ei); adjFlags[v].push(flags);
+    }
+  }
+
+  if (mode !== 'rail') {
+    for (const r of rampLinks(graph)) {
+      const u = nodeToIdx.get(r.from);
+      const v = nodeToIdx.get(r.to);
+      if (u === undefined || v === undefined) continue;
+      const tm = r.timeMin + 0.5 * rampDelayMin(graph, idxToNode[u]);
+      adjTo[u].push(v); adjTime[u].push(tm); adjEdge[u].push(-1); adjFlags[u].push(0);
+      adjTo[v].push(u); adjTime[v].push(tm); adjEdge[v].push(-1); adjFlags[v].push(0);
+    }
+  }
+
+  const transfers = graph.getTransferLinks();
+  for (let i = 0; i < transfers.length; i++) {
+    const tr = transfers[i];
+    const u = nodeToIdx.get(tr.from);
+    const v = nodeToIdx.get(tr.to);
+    if (u === undefined || v === undefined) continue;
+    const a = idxToNode[u];
+    const b = idxToNode[v];
+    if (mode === 'rail') {
+      if (a.mode !== 'rail' || b.mode !== 'rail') continue;
+    } else if (mode === 'road') {
+      const okA = a.mode === 'road' || a.kind === 'port' || a.kind === 'airport';
+      const okB = b.mode === 'road' || b.kind === 'port' || b.kind === 'airport';
+      if (!okA || !okB) continue;
+    }
+    adjTo[u].push(v); adjTime[u].push(tr.timeMin); adjEdge[u].push(-1); adjFlags[u].push(FLAG_TRANSFER);
+    adjTo[v].push(u); adjTime[v].push(tr.timeMin); adjEdge[v].push(-1); adjFlags[v].push(FLAG_TRANSFER);
+  }
+
+  return { adjTo, adjTime, adjEdge, adjFlags };
+}
+
+const sharedHeap = new IntMinHeap(512);
+
+function runIndexedDijkstra(N, adjTo, adjTime, adjEdge, adjFlags, startIdx, maxTimeMin) {
+  const dist = new Float64Array(N);
+  dist.fill(Infinity);
+  const prevNode = new Int32Array(N);
+  prevNode.fill(-1);
+  const prevEdge = new Int32Array(N);
+  prevEdge.fill(-1);
+  const transfers = new Uint16Array(N);
+  const usesShinkansen = new Uint8Array(N);
+  const order = new Int32Array(N);
+  let orderLen = 0;
+
+  dist[startIdx] = 0;
+  sharedHeap.clear();
+  sharedHeap.push(0, startIdx);
+
+  while (sharedHeap.size > 0) {
+    const d = sharedHeap.keys[0];
+    const u = sharedHeap.popVal();
+    if (d > dist[u]) continue;
+    if (d > maxTimeMin) break;
+    order[orderLen++] = u;
+
+    const nbTo = adjTo[u];
+    const nbTime = adjTime[u];
+    const nbEdge = adjEdge[u];
+    const nbFlags = adjFlags[u];
+    const uTr = transfers[u];
+    const uSh = usesShinkansen[u];
+    const len = nbTo.length;
+    for (let i = 0; i < len; i++) {
+      const nd = d + nbTime[i];
+      if (nd > maxTimeMin) continue;
+      const v = nbTo[i];
+      if (nd < dist[v]) {
+        dist[v] = nd;
+        prevNode[v] = u;
+        prevEdge[v] = nbEdge[i];
+        const fl = nbFlags[i];
+        transfers[v] = uTr + (fl & FLAG_TRANSFER);
+        usesShinkansen[v] = uSh | ((fl & FLAG_SHINKANSEN) ? 1 : 0);
+        sharedHeap.push(nd, v);
+      }
+    }
+  }
+
+  return { dist, prevNode, prevEdge, transfers, usesShinkansen, order, orderLen };
+}
+
 // 全アクセス拠点ノードを起点としたモード別最短所要時間行列を算出する
 export function computeNetworkState(graph, { maxTimeMin = 240 } = {}) {
   updateEdgeEffectiveTimes(graph);
   const accessNodes = getAccessNodes(graph);
 
-  const modes = ['multimodal', 'rail', 'road'];
-  const matrices = { multimodal: new Map(), rail: new Map(), road: new Map() };
-  const trees = { multimodal: new Map(), rail: new Map(), road: new Map() };
+  const idxToNode = [];
+  const nodeToIdx = new Map();
+  for (const n of graph.nodes.values()) {
+    nodeToIdx.set(n.id, idxToNode.length);
+    idxToNode.push(n);
+  }
+  const idxToEdge = [];
+  for (const e of graph.edges.values()) {
+    idxToEdge.push(e);
+  }
+  const N = idxToNode.length;
 
-  for (const mode of modes) {
-    const adj = buildAdjacency(graph, mode);
-    for (const node of accessNodes) {
+  const modes = ['multimodal', 'rail', 'road'];
+  const byMode = { multimodal: new Map(), rail: new Map(), road: new Map() };
+
+  for (let m = 0; m < modes.length; m++) {
+    const mode = modes[m];
+    const { adjTo, adjTime, adjEdge, adjFlags } = buildIndexedAdjacency(graph, mode, idxToNode, nodeToIdx, idxToEdge);
+    const modeMap = byMode[mode];
+    for (let i = 0; i < accessNodes.length; i++) {
+      const node = accessNodes[i];
       if (mode === 'rail' && node.mode !== 'rail') continue;
       if (mode === 'road' && node.mode !== 'road' && node.kind !== 'port' && node.kind !== 'airport') continue;
-      const res = runDijkstra(adj, node.id, maxTimeMin);
-      matrices[mode].set(node.id, res.dist);
-      trees[mode].set(node.id, res.prev);
+      const sIdx = nodeToIdx.get(node.id);
+      if (sIdx === undefined) continue;
+      modeMap.set(sIdx, runIndexedDijkstra(N, adjTo, adjTime, adjEdge, adjFlags, sIdx, maxTimeMin));
     }
   }
 
+  const indexed = { N, idxToNode, nodeToIdx, idxToEdge, byMode };
+
   function travelTime(mode, fromId, toId) {
     if (fromId === toId) return 0;
-    const row = matrices[mode]?.get(fromId);
-    if (!row) return Infinity;
-    const t = row.get(toId);
-    return t === undefined ? Infinity : t;
+    const u = nodeToIdx.get(fromId);
+    const v = nodeToIdx.get(toId);
+    if (u === undefined || v === undefined) return Infinity;
+    const res = byMode[mode]?.get(u);
+    if (!res) return Infinity;
+    return res.dist[v];
   }
 
   // 最短経路のエッジID・通過ノードID列を復元する
   function reconstructPath(mode, fromId, toId) {
     if (fromId === toId) return { edgeIds: [], nodeIds: [fromId], transfers: 0, usesShinkansen: false };
-    const prev = trees[mode]?.get(fromId);
-    if (!prev || !prev.has(toId)) return null;
+    const u = nodeToIdx.get(fromId);
+    const v = nodeToIdx.get(toId);
+    if (u === undefined || v === undefined) return null;
+    const res = byMode[mode]?.get(u);
+    if (!res || !Number.isFinite(res.dist[v])) return null;
+
     const edgeIds = [];
     const nodeIds = [toId];
-    let transfers = 0;
-    let usesShinkansen = false;
-    let cur = toId;
+    let cur = v;
     let guard = 0;
-    while (cur !== fromId && guard++ < 500) {
-      const step = prev.get(cur);
-      if (!step) return null;
-      if (step.edgeId) {
-        edgeIds.push(step.edgeId);
-        if (step.kind === 'shinkansen') usesShinkansen = true;
-      }
-      if (step.transfer) transfers++;
-      cur = step.from;
-      nodeIds.push(cur);
+    while (cur !== u && guard++ < 500) {
+      const pNode = res.prevNode[cur];
+      if (pNode < 0) return null;
+      const pEdge = res.prevEdge[cur];
+      if (pEdge >= 0) edgeIds.push(idxToEdge[pEdge].id);
+      cur = pNode;
+      nodeIds.push(idxToNode[cur].id);
     }
-    if (cur !== fromId) return null;
+    if (cur !== u) return null;
     edgeIds.reverse();
     nodeIds.reverse();
-    return { edgeIds, nodeIds, transfers, usesShinkansen };
+    return {
+      edgeIds,
+      nodeIds,
+      transfers: res.transfers[v],
+      usesShinkansen: res.usesShinkansen[v] !== 0,
+    };
   }
 
   return {
     accessNodes,
-    matrices,
-    trees,
+    indexed,
     travelTime,
     reconstructPath,
   };

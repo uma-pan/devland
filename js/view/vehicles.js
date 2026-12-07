@@ -4,10 +4,11 @@ import { toXY, toLL } from '../geo.js';
 import { INFRA_EDGES } from '../config/constants.js';
 
 const EMPTY = { type: 'FeatureCollection', features: [] };
-const MAX_VEHICLES = 700;
+const MAX_VEHICLES = 420;
 const MIN_ZOOM = 9.2;
-const FRAME_MS = 33;
-const REBUILD_MS = 2500;
+const FRAME_MS = 66;       // 通常時は ~15fps で MapLibre GeoJSON Worker 飽和を防ぐ
+const FOLLOW_FRAME_MS = 33; // 列車追跡中のみ 30fps
+const REBUILD_MS = 3500;
 
 // 画面上の見かけの速さ（px/秒）：最高速度 120km/h の列車で約 70px/秒
 const PX_PER_SEC_AT_120 = 70;
@@ -20,12 +21,14 @@ function vehicleClass(edge) {
 
 export function createVehicleLayer(map) {
   let enabled = true;
+  let paused = false;
   let getGraph = () => null;
   let getTransit = () => null;
+  let isBusy = () => false;
   let trains = []; // 運行系統ごとの列車（系統カラーで描画）
-  let lineGeom = new Map(); // lineId -> { sig, xy[], cum[], len, speedKmh }
+  let lineGeom = new Map(); // lineId -> { sig, xy[], cum[], len, speedKmh, bb }
   let vehicles = [];
-  let geomCache = new Map(); // edgeId -> { xy[], cum[], len, ver }
+  let geomCache = new Map(); // edgeId -> { path, xy[], cum[], len, minLon, maxLon, minLat, maxLat }
   let lastGraphVer = -1;
   let lastRebuild = 0;
   let lastFrame = 0;
@@ -35,6 +38,7 @@ export function createVehicleLayer(map) {
   let follow = null; // { tid, lid }
   let onFollow = () => {};
   let lastFollowEmit = 0;
+  let sourceIsEmpty = true;
 
   function ensureLayers() {
     if (map.getSource('vehicles')) return;
@@ -63,19 +67,31 @@ export function createVehicleLayer(map) {
   function edgeGeom(e) {
     let g = geomCache.get(e.id);
     if (g && g.path === e.path) return g;
-    const xy = e.path.map((p) => toXY(p));
-    const cum = [0];
-    for (let i = 1; i < xy.length; i++) {
-      cum.push(cum[i - 1] + Math.hypot(xy[i][0] - xy[i - 1][0], xy[i][1] - xy[i - 1][1]));
+    const pts = e.path;
+    const xy = new Array(pts.length);
+    const cum = new Float64Array(pts.length);
+    let minLon = Infinity, maxLon = -Infinity, minLat = Infinity, maxLat = -Infinity;
+    for (let i = 0; i < pts.length; i++) {
+      const p = pts[i];
+      if (p[0] < minLon) minLon = p[0];
+      if (p[0] > maxLon) maxLon = p[0];
+      if (p[1] < minLat) minLat = p[1];
+      if (p[1] > maxLat) maxLat = p[1];
+      xy[i] = toXY(p);
+      if (i > 0) {
+        const dx = xy[i][0] - xy[i - 1][0];
+        const dy = xy[i][1] - xy[i - 1][1];
+        cum[i] = cum[i - 1] + Math.sqrt(dx * dx + dy * dy);
+      }
     }
-    g = { path: e.path, xy, cum, len: cum[cum.length - 1] || 0.001 };
+    g = { path: pts, xy, cum, len: cum[pts.length - 1] || 0.001, minLon, maxLon, minLat, maxLat };
     geomCache.set(e.id, g);
     return g;
   }
 
   function pointAt(g, s, side) {
     const { xy, cum, len } = g;
-    const d = Math.max(0, Math.min(len, s));
+    const d = s < 0 ? 0 : s > len ? len : s;
     let lo = 0, hi = cum.length - 1;
     while (hi - lo > 1) {
       const mid = (lo + hi) >> 1;
@@ -84,14 +100,16 @@ export function createVehicleLayer(map) {
     const segLen = cum[hi] - cum[lo] || 1e-6;
     const t = (d - cum[lo]) / segLen;
     const a = xy[lo], b = xy[hi];
-    const dx = (b[0] - a[0]) / segLen, dy = (b[1] - a[1]) / segLen;
+    const invSeg = 1 / segLen;
+    const dx = (b[0] - a[0]) * invSeg;
+    const dy = (b[1] - a[1]) * invSeg;
     // 進行方向の左側へ少しずらして上下線・対向車線を分ける（日本は道路も鉄道も左側通行）
-    const ox = -dy * side, oy = dx * side;
-    return toLL([a[0] + (b[0] - a[0]) * t + ox, a[1] + (b[1] - a[1]) * t + oy]);
+    return toLL([a[0] + (b[0] - a[0]) * t - dy * side, a[1] + (b[1] - a[1]) * t + dx * side]);
   }
 
   // 断面交通量から各エッジの目標車両数を決め、既存車両を維持しつつ増減させる
-  function rebuild(graph) {
+  function rebuild(graph, zoom) {
+    const capMax = zoom < 11 ? 220 : MAX_VEHICLES;
     const wants = [];
     let total = 0;
     for (const e of graph.edges.values()) {
@@ -100,12 +118,12 @@ export function createVehicleLayer(map) {
       if (cls !== 'c' && e.serviceTph !== undefined) continue;
       const flow = (e.flowPassenger || 0) + (cls === 'c' ? (e.flowFreight || 0) * 1.2 : 0);
       if (flow < 50) continue;
-      const perKm = cls === 'c' ? Math.min(3.2, flow / 7000) : Math.min(0.9, flow / 25000);
+      const perKm = cls === 'c' ? Math.min(2.6, flow / 8000) : Math.min(0.8, flow / 25000);
       const n = Math.max(1, Math.round(perKm * e.lengthKm));
       wants.push({ e, cls, n });
       total += n;
     }
-    const scale = total > MAX_VEHICLES ? MAX_VEHICLES / total : 1;
+    const scale = total > capMax ? capMax / total : 1;
     const byEdge = new Map();
     for (const v of vehicles) {
       if (!graph.getEdge(v.eid)) continue;
@@ -129,7 +147,6 @@ export function createVehicleLayer(map) {
         });
       }
     }
-    // 車両の移り先（隣接エッジ）で増えた分は次回の rebuild で調整される
     vehicles = next;
   }
 
@@ -141,16 +158,25 @@ export function createVehicleLayer(map) {
     const cached = lineGeom.get(line.id);
     if (cached && cached.sig === sig) return cached;
     const xy = [];
+    let minLon = Infinity, maxLon = -Infinity, minLat = Infinity, maxLat = -Infinity;
     r.edgeIds.forEach((id, i) => {
       const e = graph.getEdge(id);
       if (!e?.path) return;
       const pts = e.from === r.nodeIds[i] ? e.path : [...e.path].reverse();
-      for (let k = xy.length ? 1 : 0; k < pts.length; k++) xy.push(toXY(pts[k]));
+      for (let k = xy.length ? 1 : 0; k < pts.length; k++) {
+        const p = pts[k];
+        if (p[0] < minLon) minLon = p[0];
+        if (p[0] > maxLon) maxLon = p[0];
+        if (p[1] < minLat) minLat = p[1];
+        if (p[1] > maxLat) maxLat = p[1];
+        xy.push(toXY(p));
+      }
     });
     if (xy.length < 2) return null;
-    const cum = [0];
-    for (let i = 1; i < xy.length; i++) cum.push(cum[i - 1] + Math.hypot(xy[i][0] - xy[i - 1][0], xy[i][1] - xy[i - 1][1]));
-    // 停車駅の位置（経路上の距離）：ノード座標に最も近い経路点で求める
+    const cum = new Float64Array(xy.length);
+    for (let i = 1; i < xy.length; i++) {
+      cum[i] = cum[i - 1] + Math.hypot(xy[i][0] - xy[i - 1][0], xy[i][1] - xy[i - 1][1]);
+    }
     const stops = [];
     let k = 0;
     for (const nid of r.stations || []) {
@@ -165,7 +191,12 @@ export function createVehicleLayer(map) {
       k = best;
       stops.push({ s: cum[best], name: n.name || '駅' });
     }
-    const g = { sig, path: null, xy, cum, stops, len: cum[cum.length - 1] || 0.001, speedKmh: Math.max(20, (r.lengthKm / Math.max(1, r.timeMin)) * 60) };
+    const g = {
+      sig, path: null, xy, cum, stops,
+      len: cum[xy.length - 1] || 0.001,
+      speedKmh: Math.max(20, (r.lengthKm / Math.max(1, r.timeMin)) * 60),
+      minLon, maxLon, minLat, maxLat,
+    };
     lineGeom.set(line.id, g);
     return g;
   }
@@ -184,7 +215,7 @@ export function createVehicleLayer(map) {
       const g = routeGeom(graph, line);
       if (!g) continue;
       const roundTripMin = (line.route.timeMin || 1) * 2 + 6;
-      const n = Math.max(1, Math.min(36, Math.round((roundTripMin * line.tph) / 60)));
+      const n = Math.max(1, Math.min(28, Math.round((roundTripMin * line.tph) / 60)));
       const have = prev.get(line.id) || [];
       const cycle = g.len * 2;
       const base = have.length ? have[0].p : Math.random() * cycle;
@@ -204,7 +235,6 @@ export function createVehicleLayer(map) {
       const d = INFRA_EDGES[x.kind];
       if (!d || d.mode !== curDef?.mode) return false;
       if (d.mode === 'rail') return (d.railGroup || 'conventional') === (curDef.railGroup || 'conventional');
-      // 一方通行（ランプなど）は描かれた向きにしか入れない
       if (x.oneway && x.from !== nodeId) return false;
       return true;
     });
@@ -212,12 +242,29 @@ export function createVehicleLayer(map) {
     return cands[Math.floor(Math.random() * cands.length)];
   }
 
+  function setSourceEmpty(src) {
+    if (!sourceIsEmpty) {
+      src.setData(EMPTY);
+      sourceIsEmpty = true;
+    }
+  }
+
   function tick(now) {
     rafId = 0;
-    if (!enabled) return;
+    if (!enabled || (paused && !follow)) return;
     rafId = requestAnimationFrame(tick);
-    if (now - lastFrame < FRAME_MS) return;
-    const dt = Math.min(0.1, (now - (lastT || now)) / 1000);
+    if (document.hidden) { lastT = now; return; }
+    const frameMs = follow ? FOLLOW_FRAME_MS : FRAME_MS;
+    if (now - lastFrame < frameMs) return;
+
+    // カメラ移動・ゾーニング塗装中は GeoJSON 再送信を止めてパン/ズームの 60fps を最優先する
+    if (!follow && (map.isMoving() || isBusy())) {
+      lastT = now;
+      lastFrame = now;
+      return;
+    }
+
+    const dt = Math.min(0.12, (now - (lastT || now)) / 1000);
     lastT = now;
     lastFrame = now;
     const graph = getGraph();
@@ -225,15 +272,21 @@ export function createVehicleLayer(map) {
     if (!graph || !src) return;
     const zoom = map.getZoom();
     if (zoom < MIN_ZOOM) {
-      if (vehicles.length || trains.length) { vehicles = []; trains = []; src.setData(EMPTY); }
+      if (vehicles.length || trains.length) { vehicles = []; trains = []; }
+      setSourceEmpty(src);
       return;
     }
     if (graph._version !== lastGraphVer || now - lastRebuild > REBUILD_MS) {
       if (graph._version !== lastGraphVer) geomCache = new Map();
       lastGraphVer = graph._version;
       lastRebuild = now;
-      rebuild(graph);
+      rebuild(graph, zoom);
       rebuildTrains(graph);
+    }
+
+    if (!vehicles.length && !trains.length) {
+      setSourceEmpty(src);
+      return;
     }
 
     const c = map.getCenter();
@@ -246,11 +299,13 @@ export function createVehicleLayer(map) {
     const w = b.getWest() - padLon, ea = b.getEast() + padLon, so = b.getSouth() - padLat, no = b.getNorth() + padLat;
 
     const features = [];
-    for (const v of vehicles) {
+    for (let i = 0; i < vehicles.length; i++) {
+      const v = vehicles[i];
       let e = graph.getEdge(v.eid);
       if (!e) continue;
       let g = edgeGeom(e);
-      const spd = (e.designSpeedKmh || INFRA_EDGES[e.kind]?.maxSpeedKmh || 60) * v.jitter / (1 + Math.pow(e.congestion || 0, 2) * 1.5);
+      const cong = e.congestion || 0;
+      const spd = (e.designSpeedKmh || INFRA_EDGES[e.kind]?.maxSpeedKmh || 60) * v.jitter / (1 + cong * cong * 1.5);
       v.s += v.dir * spd * kmPerSecPerKmh * dt;
       if (v.s > g.len || v.s < 0) {
         const endNode = v.s > g.len ? e.to : e.from;
@@ -265,7 +320,6 @@ export function createVehicleLayer(map) {
           e = nx;
           g = ng;
         } else if (e.oneway) {
-          // 一方通行の行き止まりでは折り返さず、始点から出直す
           v.dir = 1;
           v.s = 0;
         } else {
@@ -273,28 +327,40 @@ export function createVehicleLayer(map) {
           v.s = Math.max(0, Math.min(g.len, v.s));
         }
       }
+      // エッジ全体が画面外なら pointAt + toLL を丸ごとスキップ
+      if (g.maxLon < w || g.minLon > ea || g.maxLat < so || g.minLat > no) continue;
       const ll = pointAt(g, v.s, side * v.dir);
       if (ll[0] < w || ll[0] > ea || ll[1] < so || ll[1] > no) continue;
       features.push({ type: 'Feature', properties: { m: v.m }, geometry: { type: 'Point', coordinates: ll } });
     }
+
     if (follow && !trains.some((t) => t.id === follow.tid)) {
       const alt = trains.find((t) => t.lid === follow.lid);
       if (alt) follow.tid = alt.id; else stopFollow();
     }
     let followed = null;
-    for (const t of trains) {
+    for (let i = 0; i < trains.length; i++) {
+      const t = trains[i];
       const g = lineGeom.get(t.lid);
       if (!g) continue;
       t.p = (t.p + g.speedKmh * kmPerSecPerKmh * dt) % t.cycle;
+      const isF = follow && t.id === follow.tid;
+      if (!isF && (g.maxLon < w || g.minLon > ea || g.maxLat < so || g.minLat > no)) continue;
       const fwd = t.p < g.len;
       const s = fwd ? t.p : t.cycle - t.p;
       const ll = pointAt(g, s, side * (fwd ? 1 : -1));
-      const isF = follow && t.id === follow.tid;
       if (isF) followed = { t, g, s, fwd, ll };
       if (!isF && (ll[0] < w || ll[0] > ea || ll[1] < so || ll[1] > no)) continue;
       features.push({ type: 'Feature', properties: { m: t.m, c: t.c, tid: t.id, lid: t.lid, f: isF ? 1 : 0 }, geometry: { type: 'Point', coordinates: ll } });
     }
-    src.setData({ type: 'FeatureCollection', features });
+
+    if (features.length === 0) {
+      setSourceEmpty(src);
+    } else {
+      sourceIsEmpty = false;
+      src.setData({ type: 'FeatureCollection', features });
+    }
+
     if (followed) {
       map.jumpTo({ center: followed.ll });
       if (now - lastFollowEmit > 250) {
@@ -322,15 +388,25 @@ export function createVehicleLayer(map) {
     if (!f) return false;
     follow = { tid: Number(f.properties.tid), lid: f.properties.lid };
     if (map.getZoom() < 12) map.jumpTo({ zoom: 12.5 });
+    start();
     return true;
   }
 
   map.on('dragstart', () => stopFollow());
 
   function start() {
-    if (!rafId && enabled) {
+    if (!rafId && enabled && (!paused || follow)) {
       lastT = 0;
       rafId = requestAnimationFrame(tick);
+    }
+  }
+
+  function setPaused(next) {
+    paused = !!next;
+    if (paused && !follow) {
+      if (rafId) { cancelAnimationFrame(rafId); rafId = 0; }
+    } else if (enabled) {
+      start();
     }
   }
 
@@ -343,14 +419,16 @@ export function createVehicleLayer(map) {
       rafId = 0;
       vehicles = [];
       trains = [];
-      map.getSource('vehicles')?.setData(EMPTY);
+      const src = map.getSource('vehicles');
+      if (src) setSourceEmpty(src);
     }
   }
 
   return {
-    init(graphGetter, transitGetter = () => null) {
+    init(graphGetter, transitGetter = () => null, busyGetter = () => false) {
       getGraph = graphGetter;
       getTransit = transitGetter;
+      isBusy = busyGetter;
       ensureLayers();
       start();
     },
@@ -360,7 +438,11 @@ export function createVehicleLayer(map) {
       lineGeom = new Map();
       geomCache = new Map();
       lastGraphVer = -1;
+      sourceIsEmpty = false;
+      const src = map.getSource('vehicles');
+      if (src) setSourceEmpty(src);
     },
+    setPaused,
     setEnabled,
     isEnabled: () => enabled,
     followAt,

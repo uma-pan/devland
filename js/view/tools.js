@@ -506,11 +506,30 @@ export function createToolController({
   }
 
   // ---------- 敷設プレビューの解析（縦断・踏切・駅間） ----------
-  function analyzePreview(p) {
+  let lastAnalyzeAt = 0;
+  let lastAnalyzeKey = '';
+  let lastAnalyzeRes = null;
+  let lastLayHtml = '';
+
+  function analyzePreview(p, { force = false } = {}) {
     const g = getGame()?.world?.graph;
     const kind = p.ev.kind;
-    p.prof = analyzeProfile(p.path, { kind, grade: p.ev.grade });
-    p.crossings = g ? g.previewCrossings(p.path, kind, p.ev.grade) : [];
+    const end = p.path[p.path.length - 1];
+    const start = p.path[0];
+    const key = `${start[0].toFixed(4)},${start[1].toFixed(4)}:${end[0].toFixed(4)},${end[1].toFixed(4)}:${kind}:${p.ev.grade}:${p.traced ? 1 : 0}:${g ? g._version : 0}`;
+    const now = performance.now();
+    if (!force && lastAnalyzeRes && (key === lastAnalyzeKey || now - lastAnalyzeAt < 65)) {
+      p.prof = lastAnalyzeRes.prof;
+      p.crossings = lastAnalyzeRes.crossings;
+      return;
+    }
+    const prof = analyzeProfile(p.path, { kind, grade: p.ev.grade });
+    const crossings = g ? g.previewCrossings(p.path, kind, p.ev.grade) : [];
+    p.prof = prof;
+    p.crossings = crossings;
+    lastAnalyzeAt = now;
+    lastAnalyzeKey = key;
+    lastAnalyzeRes = { prof, crossings };
   }
 
   let stDistCache = null;
@@ -531,7 +550,11 @@ export function createToolController({
   function renderLayPanel() {
     const el = document.getElementById('layPanel');
     if (!el) return;
-    if (!chain || !preview || (tool !== 'rail' && tool !== 'road') || preview.ev.lengthKm < 0.02) { el.hidden = true; return; }
+    if (!chain || !preview || (tool !== 'rail' && tool !== 'road') || preview.ev.lengthKm < 0.02) {
+      if (!el.hidden) el.hidden = true;
+      lastLayHtml = '';
+      return;
+    }
     const ev = preview.ev;
     const prof = preview.prof || {};
     const base = ev.cost / (ev.mult || 1);
@@ -572,11 +595,15 @@ export function createToolController({
     const hint = prof.overLimit && ev.grade === 'surface'
       ? '<p class="lp-hint">急な坂を勾配上限まで緩めるため、トンネル・橋梁が増えて建設費が上がり、速度も落ちます。迂回するか地下/高架を検討しましょう。</p>'
       : '';
-    el.innerHTML = `<div class="lp-head"><b>📐 縦断図・工事内訳${opt.plan ? '（計画）' : ''}</b><small>${ev.lengthKm.toFixed(2)}km・${gradeDef.name}</small></div>
+    const html = `<div class="lp-head"><b>📐 縦断図・工事内訳${opt.plan ? '（計画）' : ''}</b><small>${ev.lengthKm.toFixed(2)}km・${gradeDef.name}</small></div>
       ${prof.known ? profileSVG(prof, { width: 272, height: 58 }) : '<div class="muted small">地形データ読込中…</div>'}
       <dl class="lp-stats">${rows.map(([k, v]) => `<dt>${k}</dt><dd>${v}</dd>`).join('')}</dl>
       <div class="lp-bar">${bar}</div><div class="lp-legend">${legend}</div>${hint}`;
-    el.hidden = false;
+    if (html !== lastLayHtml) {
+      el.innerHTML = html;
+      lastLayHtml = html;
+    }
+    if (el.hidden) el.hidden = false;
   }
 
   function hideTip() {
@@ -675,7 +702,7 @@ export function createToolController({
       if (!chain) return;
       const g = chainPiece(T);
       preview = { ...g, ev: evaluateInfraEdge(g.path, curEdgeKind(), curTracks(), curMaxSpeed(), curGrade()) };
-      analyzePreview(preview);
+      analyzePreview(preview, { force: true });
       refreshDraft();
       showTip(lastMouse.point);
     }
@@ -832,9 +859,11 @@ export function createToolController({
     ensureIcLayers();
     map.getSource('ic-plan')?.setData(fcData || EMPTY);
   }
+  let icHoverKey = '';
   function cancelIcPick() {
     icPick = null;
     icPlan = null;
+    icHoverKey = '';
     setIcPlanData(null);
     const tip = tipEl();
     if (tip) tip.hidden = true;
@@ -846,6 +875,12 @@ export function createToolController({
     const ll = [e.lngLat.lng, e.lngLat.lat];
     const tip = tipEl();
     const formName = IC_FORMS[opt.icForm].name;
+    const hKey = `${icPick ? `${icPick.ll[0].toFixed(5)},${icPick.ll[1].toFixed(5)}` : '0'}:${Math.round(ll[0] * 6000)},${Math.round(ll[1] * 6000)}:${opt.icForm}:${g._version}:${Math.round(map.getZoom() * 2)}`;
+    if (hKey === icHoverKey) {
+      if (tip && !tip.hidden) placeTip(tip, e.point);
+      return;
+    }
+    icHoverKey = hKey;
     if (!icPick) {
       const hit = g.findNearestEdgePoint(ll, snapKmAt(e.lngLat, 15, { minKm: 0.008, maxKm: 1.5 }), isHwEdge);
       setSnapPoint(hit ? hit.ll : null);
@@ -885,6 +920,7 @@ export function createToolController({
       const hit = g.findNearestEdgePoint(ll, snapKmAt(lngLat, 15, { minKm: 0.008, maxKm: 1.5 }), isHwEdge);
       if (!hit) { log('ICは高速道路・バイパスの上から作り始めてください'); return; }
       icPick = { ll: hit.ll };
+      icHoverKey = '';
       setIcPlanData({ type: 'FeatureCollection', features: [{ type: 'Feature', properties: { ic: false }, geometry: { type: 'Point', coordinates: hit.ll } }] });
       return;
     }
@@ -904,6 +940,7 @@ export function createToolController({
   function cycleIcForm() {
     const i = IC_FORM_IDS.indexOf(opt.icForm);
     opt.icForm = IC_FORM_IDS[(i + 1) % IC_FORM_IDS.length];
+    icHoverKey = '';
     log(`IC の形式：${IC_FORMS[opt.icForm].name}`);
     onUIUpdate();
   }
@@ -926,11 +963,18 @@ export function createToolController({
     return { title: '立体交差', what: `${kn}を高架にして交差点をまたぐ・${plan.tracks}車線`, done: `${kn}の立体交差を建設しました`, note: '通過交通は信号なしで高架を、出入りする車は地上の側道と交差点を通ります' };
   }
   const overpassSnap = (lngLat) => snapKmAt(lngLat, 15, { minKm: 0.008, maxKm: 1.2 });
+  let overpassHoverKey = '';
   function overpassHover(e) {
     const game = getGame();
     const g = game.world.graph;
-    const plan = planOverpass(g, [e.lngLat.lng, e.lngLat.lat], { snapKm: overpassSnap(e.lngLat) });
     const tip = tipEl();
+    const oKey = `${Math.round(e.lngLat.lng * 6000)},${Math.round(e.lngLat.lat * 6000)}:${g._version}:${Math.round(map.getZoom() * 2)}`;
+    if (oKey === overpassHoverKey) {
+      if (tip && !tip.hidden) placeTip(tip, e.point);
+      return;
+    }
+    overpassHoverKey = oKey;
+    const plan = planOverpass(g, [e.lngLat.lng, e.lngLat.lat], { snapKm: overpassSnap(e.lngLat) });
     setSnapPoint(null);
     if (plan.ok) {
       setIcPlanData(plan.preview);
@@ -1534,6 +1578,9 @@ export function createToolController({
     tool = t;
     endChain();
     cancelIcPick();
+    overpassHoverKey = '';
+    lastAnalyzeKey = '';
+    lastAnalyzeRes = null;
     rotHold = null;
     if (rotDrag) { rotDrag = null; map.dragRotate.enable(); }
     setSnapPoint(null);

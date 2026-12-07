@@ -194,13 +194,20 @@ let lastStreetLod = null;
 const bldLodFor = (z) => (z >= 12.2 ? 'high' : z >= 10.2 ? 'mid' : 'none');
 const streetLodFor = (z) => (z >= 11.3 ? 3 : z >= 10.4 ? 2 : 0);
 
-function refreshMesh() {
+function refreshMesh({ skipBuildings = false, forceStreets = true } = {}) {
   if (!game?.world?.mesh) return;
   const z = map.getZoom();
   lastMeshMacro = z < 9.5;
   lastBldLod = bldLodFor(z);
   lastStreetLod = streetLodFor(z);
-  updateMeshLayer(map, game.world.mesh, { zoom: z, streets: game.world.streets, buildings: game.world.buildings, graph: game.world.graph });
+  updateMeshLayer(map, game.world.mesh, {
+    zoom: z,
+    streets: game.world.streets,
+    buildings: game.world.buildings,
+    graph: game.world.graph,
+    skipBuildings,
+    forceStreets,
+  });
 }
 window.__refreshMesh = refreshMesh;
 
@@ -344,13 +351,13 @@ function refreshBuildingAccess() {
   updateBuildingAccessMarkers(map, b);
 }
 
-function refreshGraph() {
+function refreshGraph({ force = true } = {}) {
   if (!game?.world?.graph) return;
-  updateGraphLayers(map, game.world.graph);
+  updateGraphLayers(map, game.world.graph, { force });
   refreshBuildingAccess();
   transitLayer.update(game.world);
   demandLayer.update(game.world);
-  refreshLabels();
+  if (force) refreshLabels();
 }
 
 function refreshTop() {
@@ -1345,24 +1352,46 @@ const share = createShareController({
 
 // ---------- マップイベント ----------
 let rafId = 0;
-const pendingSync = { full: false, streets: false };
+const pendingSync = { full: false, buildings: false, streets: false, streetsForce: false };
+let lastAutoMeshSync = 0;
+let lastAutoBldSync = 0;
+let lastAutoPanelSync = 0;
 
-function flushPendingVisualSync() {
+function flushPendingVisualSync({ force = false } = {}) {
   if (!game?.ready) return;
+  const now = performance.now();
   if (pendingSync.full) {
+    // 高速再生中はメッシュ・グラフ再送信を 350ms 間隔、3D 建物再構築を 1100ms 間隔に間引く
+    if (!force && now - lastAutoMeshSync < 350) return;
+    const doBuildings = force || (pendingSync.buildings && now - lastAutoBldSync >= 1100);
     pendingSync.full = false;
     pendingSync.streets = false;
-    refreshMesh();
-    refreshGraph();
-    if (selected) refreshInfo();
+    const forceStreets = pendingSync.streetsForce;
+    pendingSync.streetsForce = false;
+    if (doBuildings) pendingSync.buildings = false;
+    refreshMesh({ skipBuildings: !doBuildings, forceStreets });
+    refreshGraph({ force: false });
+    lastAutoMeshSync = now;
+    if (doBuildings) lastAutoBldSync = now;
+  } else if (pendingSync.buildings) {
+    if (!force && now - lastAutoBldSync < 1100) return;
+    pendingSync.buildings = false;
+    const z = map.getZoom();
+    lastBldLod = bldLodFor(z);
+    updateBuildingsLayer(map, game.world.mesh, { zoom: z, streets: game.world.streets, buildings: game.world.buildings, graph: game.world.graph, force: true });
+    lastAutoBldSync = now;
   } else if (pendingSync.streets) {
+    if (!force && now - lastAutoMeshSync < 280) return;
     pendingSync.streets = false;
-    updateLocalStreetsLayer(map, game.world.mesh, { zoom: map.getZoom(), streets: game.world.streets, force: true });
+    const forceStreets = pendingSync.streetsForce;
+    pendingSync.streetsForce = false;
+    updateLocalStreetsLayer(map, game.world.mesh, { zoom: map.getZoom(), streets: game.world.streets, force: forceStreets });
+    lastAutoMeshSync = now;
   }
 }
 
 function ensureLoop() {
-  if (!rafId && (speed > 0 || pendingSync.full || pendingSync.streets)) {
+  if (!rafId && (speed > 0 || pendingSync.full || pendingSync.buildings || pendingSync.streets)) {
     lastT = performance.now();
     rafId = requestAnimationFrame(animate);
   }
@@ -1373,7 +1402,7 @@ map.on('load', async () => {
   transitLayer.init();
   demandLayer.init();
   setOverlayMode(map, activeOverlay);
-  vehicles.init(() => game?.world?.graph, () => game?.world?.transit);
+  vehicles.init(() => game?.world?.graph, () => game?.world?.transit, () => isWasdPanning || tools.isPainting());
   const saved = loadSaved();
   game = saved ? await restoreGame(saved) : null;
   if (!game) {
@@ -1397,8 +1426,8 @@ map.on('load', async () => {
 let isWasdPanning = false;
 
 async function handleCameraSettle() {
-  if (pendingSync.full || pendingSync.streets) {
-    flushPendingVisualSync();
+  if (pendingSync.full || pendingSync.buildings || pendingSync.streets) {
+    flushPendingVisualSync({ force: true });
   } else if (game?.world?.mesh?.size) {
     const z = map.getZoom();
     // 前回パディング範囲内に収まっており LOD 変化もない場合は再構築をスキップ
@@ -1531,7 +1560,16 @@ map.on('zoom', () => {
 let speed = 0;
 function setSpeed(s) {
   speed = s;
+  vehicles.setPaused(s === 0);
   document.querySelectorAll('#speed button').forEach((b) => b.classList.toggle('on', Number(b.dataset.speed) === s));
+  if (s === 0 && game?.ready) {
+    if ((pendingSync.full || pendingSync.buildings || pendingSync.streets) && !isWasdPanning && !map.isMoving() && !tools.isPainting()) {
+      flushPendingVisualSync({ force: true });
+    }
+    if (selected) refreshInfo();
+    if (dashboard.isOpen()) dashboard.render();
+    if (govPanel.isOpen() && !govPanel.isInteracting()) govPanel.render();
+  }
   ensureLoop();
 }
 document.querySelectorAll('#speed button').forEach((b) => b.addEventListener('click', () => setSpeed(Number(b.dataset.speed))));
@@ -1602,35 +1640,48 @@ function animate(now) {
   lastT = now;
 
   if (speed && game?.ready && !tools.isPainting()) {
-    acc += dt * speed;
+    // 1フレームにシミュレーションが溜まりすぎて画面が固まるのを防ぐ（最大 2 ステップ / 22ms）
+    acc = Math.min(acc + dt * speed, MONTH_MS * 2.5);
     let ticked = false;
     let totalStreetsAdded = 0;
-    while (acc >= MONTH_MS) {
+    let stepsRun = 0;
+    const simStart = performance.now();
+    while (acc >= MONTH_MS && stepsRun < 2) {
       acc -= MONTH_MS;
       const res = stepMonthNow();
       totalStreetsAdded += res?.streetsAdded || 0;
       ticked = true;
+      stepsRun++;
+      if (performance.now() - simStart > 22) break;
     }
     if (ticked) {
       refreshTop();
-      if (dashboard.isOpen()) dashboard.render();
-      if (govPanel.isOpen() && !govPanel.isInteracting()) govPanel.render();
+      if (now - lastAutoPanelSync >= 400) {
+        if (selected) refreshInfo();
+        if (dashboard.isOpen()) dashboard.render();
+        if (govPanel.isOpen() && !govPanel.isInteracting()) govPanel.render();
+        lastAutoPanelSync = now;
+      }
       if (game.world.buildings) updateBuildingAccessMarkers(map, game.world.buildings);
       timelapse.refresh();
+      if (totalStreetsAdded > 0 || game.world.streets?.hasFreshSegments) {
+        pendingSync.streetsForce = true;
+      }
       if (game.monthIndex % 2 === 0) {
         pendingSync.full = true;
-      } else if (totalStreetsAdded > 0 || game.world.streets?.hasFreshSegments) {
+        pendingSync.buildings = true;
+      } else if (pendingSync.streetsForce) {
         pendingSync.streets = true;
       }
     }
   }
 
   // カメラ操作・アニメーション中は重たい GeoJSON 再送信を保留し、操作終了後に反映してカクつきを防ぐ
-  if ((pendingSync.full || pendingSync.streets) && !isWasdPanning && !map.isMoving() && !tools.isPainting()) {
+  if ((pendingSync.full || pendingSync.buildings || pendingSync.streets) && !isWasdPanning && !map.isMoving() && !tools.isPainting()) {
     flushPendingVisualSync();
   }
 
-  if (speed > 0 || pendingSync.full || pendingSync.streets) {
+  if (speed > 0 || pendingSync.full || pendingSync.buildings || pendingSync.streets) {
     rafId = requestAnimationFrame(animate);
   }
 }
@@ -1646,7 +1697,9 @@ $('newGameBtn').addEventListener('click', async () => {
   delete b.dataset.armed; b.textContent = '最初からやり直す';
   setSpeed(0);
   pendingSync.full = false;
+  pendingSync.buildings = false;
   pendingSync.streets = false;
+  pendingSync.streetsForce = false;
   game.ready = false;
   try { localStorage.removeItem(SAVE_KEY); } catch (e) { /* なし */ }
   for (const entry of labelMarkers.values()) entry.marker.remove();
