@@ -38,8 +38,10 @@ export function stepEconomy(game, { demand, traffic = null, tazCtx = null } = {}
     s.modeShare = { ...traffic.modeShare };
     s.passengerKm = { ...traffic.passengerKm };
     s.totalTrips = traffic.totalTrips || 0;
+    if (traffic.fares) s.fares = { ...traffic.fares };
   } else if (game.stats?.modeShare) {
     s.modeShare = { ...game.stats.modeShare };
+    if (game.stats.fares) s.fares = { ...game.stats.fares };
   }
 
   // 税率（標準10%）による用途別の税収倍率

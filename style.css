@@ -1155,3 +1155,11 @@ ol.od-list li:hover span { color: #2b2fb3; text-decoration: underline; }
 .save-file { display: flex; gap: 8px; margin-top: 12px; flex-wrap: wrap; }
 .file-pick { cursor: pointer; }
 .save-msg { margin: 10px 0 0; font-size: 12.5px; color: #166534; }
+.fare-sys { margin: 8px 0 12px; padding: 10px 12px; border: 1px solid #e5e7eb; border-radius: 10px; background: #f8fafc; }
+.fare-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
+.fare-types { display: flex; gap: 4px; }
+.fare-types .mini-btn.on { background: #0f766e; color: #fff; border-color: #0f766e; }
+.fare-params { display: flex; gap: 10px; flex-wrap: wrap; margin: 8px 0 6px; }
+.fare-in { display: flex; align-items: center; gap: 4px; font-size: 12px; }
+.fare-in input { width: 64px; }
+.fare-table { display: flex; gap: 10px; flex-wrap: wrap; font-size: 12px; }

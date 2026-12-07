@@ -1,5 +1,6 @@
 // 経営パネル：財政（収支内訳・地方債）・路線収支ランキング・目標（称号/実績）・住民満足度
 import { summarizeGroups } from '../model/groups.js';
+import { FARE_TYPES, fareTable, fareCenter } from '../model/fares.js';
 import { INFRA_EDGES } from '../config/constants.js';
 import { MILESTONES, ACHIEVEMENTS, BOND_AMOUNTS, BOND_TERM_MONTHS } from '../config/progression.js';
 import { creditInfo, quoteBondRate, issueBond, repayBond, difficultyOf, annualDebtService } from '../sim/finance.js';
@@ -88,6 +89,14 @@ export function createGovPanelController({ containerEl, toggleBtnEl, getGame, fo
     if (f) { lineFilter = f.dataset.lineFilter; render(); return; }
     const game = getGame();
     if (!game) return;
+    const ft = e.target.closest('[data-fare-type]');
+    if (ft) {
+      game.world.transit.setFareSystem({ type: ft.dataset.fareType });
+      log(`運賃体系を${FARE_TYPES[ft.dataset.fareType].name}に変更しました`);
+      onTransitChanged();
+      render();
+      return;
+    }
     const editL = e.target.closest('[data-edit-line]');
     if (editL) { setOpen(false); onEditLine(editL.dataset.editLine); return; }
     const delL = e.target.closest('[data-del-line]');
@@ -171,6 +180,17 @@ export function createGovPanelController({ containerEl, toggleBtnEl, getGame, fo
       if (l && v && v !== l.name) {
         game.world.transit.update(id, { name: v });
         log(`系統名を「${v}」に変更しました`);
+        onTransitChanged();
+      }
+      render();
+      return;
+    }
+    const fp = e.target.closest('[data-fare-param]');
+    if (fp) {
+      const v = Number(fp.value);
+      if (Number.isFinite(v)) {
+        const key = fp.dataset.fareParam;
+        game.world.transit.setFareSystem({ [key]: key === 'transferDiscount' ? v / 100 : v });
         onTransitChanged();
       }
       render();
@@ -319,6 +339,26 @@ export function createGovPanelController({ containerEl, toggleBtnEl, getGame, fo
       ${renderPolicyCards(game)}`;
   }
 
+  // 運賃体系（全系統共通）：対キロ制・ゾーン制・均一制と乗継割引
+  function renderFareSystem(game) {
+    const f = game.world.transit.fareSystem;
+    const st = game.stats?.fares;
+    const inp = (key, val, min, max, step, unit, title) => `<label class="fare-in" title="${title}"><span>${title}</span><input type="number" data-fare-param="${key}" value="${val}" min="${min}" max="${max}" step="${step}">${unit}</label>`;
+    const params = f.type === 'zone'
+      ? `${inp('zoneBase', f.zoneBase, 0, 1500, 10, '円', '1ゾーン')}${inp('zoneStep', f.zoneStep, 0, 800, 10, '円', 'ゾーン加算')}${inp('ringKm', f.ringKm, 1, 50, 1, 'km', 'ゾーン幅')}`
+      : f.type === 'flat'
+        ? inp('flat', f.flat, 0, 2000, 10, '円', '均一運賃')
+        : `${inp('base', f.base, 0, 1000, 10, '円', '初乗り')}${inp('baseKm', f.baseKm, 0, 20, 1, 'km', '初乗り区間')}${inp('perKm', f.perKm, 0, 80, 1, '円/km', '加算')}`;
+    const center = f.type === 'zone' ? fareCenter(game.world.graph, f) : null;
+    const tbl = fareTable(f).map((r) => `<span><small>${r.km}km</small> <b>${r.yen}円</b></span>`).join('');
+    return `<div class="fare-sys">
+      <div class="fare-head"><b>🎫 運賃体系</b><span class="fare-types">${Object.entries(FARE_TYPES).map(([k, t]) => `<button type="button" class="mini-btn${k === f.type ? ' on' : ''}" data-fare-type="${k}" title="${esc(t.desc)}">${t.name}</button>`).join('')}</span></div>
+      <div class="fare-params">${params}<label class="fare-in" title="乗り換えるたびにかかる初乗り運賃のうち割り引く割合（100%＝通算運賃）"><span>乗継割引</span><input type="number" data-fare-param="transferDiscount" value="${Math.round(f.transferDiscount * 100)}" min="0" max="100" step="10">%</label></div>
+      <div class="fare-table">${tbl}${center ? `<small class="muted">（ゾーン中心：${esc(center.name)}）</small>` : ''}</div>
+      <p class="muted small">${esc(FARE_TYPES[f.type].desc)}。系統ごとの「割増%」は割増・割引としてこの運賃に掛かります。${st?.trips ? `在来線の平均運賃 <b>${st.avgFare}円</b>（${formatPeople(st.trips)}/日）` : ''}</p>
+    </div>`;
+  }
+
   function renderTransitLines(game) {
     const all = (game.lines || []).filter((l) => l.lineId);
     const unserved = [...game.world.graph.nodes.values()].filter((n) => (n.kind === 'station' || n.kind === 'shinkansen_station') && !(n.serviceTph > 0));
@@ -340,10 +380,10 @@ export function createGovPanelController({ containerEl, toggleBtnEl, getGame, fo
           <td class="${g.headway.evenness < 0.5 ? 'minus' : 'plus'}" title="${g.headway.stationId ? `${esc(game.world.graph.getNode(g.headway.stationId)?.name || '')}で最大${Math.round(g.headway.maxGap)}分あく` : ''}">${Math.round(g.headway.evenness * 100)}%</td>
           <td class="${g.profit < 0 ? 'minus' : 'plus'}">${g.profit >= 0 ? '+' : ''}${formatYen(g.profit)}</td></tr>`).join('')}</tbody></table></div>
         <p class="muted small" style="margin:4px 0 10px">グループは系統の編集で設定します。「🕒 等間隔に揃える」で発車時刻のずらしを自動で調整できます。</p>` : '';
-    return `${head}${groupBox}
+    return `${head}${renderFareSystem(game)}${groupBox}
       <p class="muted small" style="margin:0 0 8px">系統の営業損益 合計 <b class="${total < 0 ? 'minus' : 'plus'}">${total >= 0 ? '+' : ''}${formatYen(total)}</b>／年（運賃 − 駅・車両運行費 − 線路維持費の按分）</p>
       <div class="admin-table-wrap"><table class="admin-table line-table">
-        <thead><tr><th>系統</th><th>延長・駅</th><th title="ラッシュ時（7〜9時・17〜19時）の本数">ラッシュ</th><th title="日中・夜間の本数">日中</th><th>運賃%</th><th>両数</th><th>利用者</th><th>混雑</th><th>営業損益</th><th></th></tr></thead>
+        <thead><tr><th>系統</th><th>延長・駅</th><th title="ラッシュ時（7〜9時・17〜19時）の本数">ラッシュ</th><th title="日中・夜間の本数">日中</th><th title="運賃体系に対する割増・割引（標準＝100%）">割増%</th><th>両数</th><th>利用者</th><th>混雑</th><th>営業損益</th><th></th></tr></thead>
         <tbody>${sorted.map((l) => {
           const w = Math.round((Math.abs(l.profit) / maxAbs) * 100);
           const warn = !l.valid ? '<span class="warn-badge" title="停車駅の間の線路が途切れています">⚠不通</span>'
@@ -354,7 +394,7 @@ export function createGovPanelController({ containerEl, toggleBtnEl, getGame, fo
             <td>${l.lengthKm.toFixed(1)}km・${l.stations}駅${l.passed ? `<small class="muted">（${l.passed}駅通過）</small>` : ''}</td>
             <td>${num(l, 'tph', l.tph, TPH_MIN, TPH_MAX, 1, 'ラッシュ時の本数（本/時・片道）')}</td>
             <td>${num(l, 'tphOff', l.tphOff ?? l.tph, TPH_MIN, TPH_MAX, 1, '日中・夜間の本数（本/時・片道）')}</td>
-            <td>${num(l, 'fare', Math.round(l.fare * 100), FARE_MIN * 100, FARE_MAX * 100, 5, '運賃（標準＝100%）')}</td>
+            <td>${num(l, 'fare', Math.round(l.fare * 100), FARE_MIN * 100, FARE_MAX * 100, 5, '割増・割引（運賃体系の運賃に掛ける。標準＝100%）')}</td>
             <td>${num(l, 'cars', Math.max(1, Math.round(stockOfRow(l).baseCars * l.consist)), 1, stockOfRow(l).maxCars, 1, `編成両数（${stockOfRow(l).name}・最大${stockOfRow(l).maxCars}）`)}</td>
             <td>${formatPeople(l.riders)}/日</td>
             <td>${pct(l.maxCong)}</td>
@@ -494,8 +534,15 @@ export function createGovPanelController({ containerEl, toggleBtnEl, getGame, fo
       </div>`;
   }
 
+  // 描き直しの入れ子（innerHTML でフォーカス中の入力欄が消える → blur → change → render）を防ぐ
+  let rendering = false;
   function render() {
     if (!open) return;
+    if (rendering) { setTimeout(render, 0); return; }
+    rendering = true;
+    try { renderNow(); } finally { rendering = false; }
+  }
+  function renderNow() {
     const game = getGame();
     if (!game?.stats) return;
     let body = '';

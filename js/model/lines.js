@@ -1,5 +1,6 @@
 // 運行系統（列車の運転系統）レジストリ：停車駅列・本数・運賃・カラーと、線路網上の経路・運行サービス量の算出
 // 系統が走っていない線路区間には列車が来ない（旅客は利用できない）
+import { normalizeFareSystem } from './fares.js';
 import { INFRA_EDGES } from '../config/constants.js';
 import { TRAIN_SPECS, SERVICE_HOURS_PER_DAY, LINE_COLORS, maxTphForTracks, sanitizeLineService, effectiveTph, DEFAULT_FIRST_HOUR, DEFAULT_LAST_HOUR } from '../config/transit.js';
 import { runDijkstra } from '../sim/network.js';
@@ -61,6 +62,13 @@ export class TransitLines {
     this.lines = [];
     this.nextNum = 1;
     this.version = 0;
+    this.fareSystem = normalizeFareSystem(null);
+  }
+
+  setFareSystem(patch) {
+    this.fareSystem = normalizeFareSystem({ ...this.fareSystem, ...patch });
+    this.version++;
+    return this.fareSystem;
   }
 
   get size() { return this.lines.length; }
@@ -123,12 +131,14 @@ export class TransitLines {
         last: last !== DEFAULT_LAST_HOUR ? last : undefined,
         express: express ? true : undefined,
       })),
+      fareSystem: { ...this.fareSystem },
     };
   }
 
   deserialize(data) {
     this.lines = [];
     this.nextNum = Number(data?.nextNum) || 1;
+    this.fareSystem = normalizeFareSystem(data?.fareSystem);
     for (const l of data?.lines || []) {
       if (!l || !l.id || !Array.isArray(l.stops)) continue;
       const line = {

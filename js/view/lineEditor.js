@@ -486,7 +486,7 @@ export function createLineEditor({ getGame, transitLayer, log, formatYen, format
       <div class="tt-chart" title="時間帯別の運転本数（濃い色＝ラッシュ時）">${bars.join('')}</div>
       <div class="tt-axis"><span>4時</span><span>12時</span><span>20時</span><span>翌1時</span></div>
       ${nonRail(d) ? '' : `<div class="ln-row"><span class="dd-lbl">編成</span>${slider('cars', cars, 1, cs.max, 1, cars, 1)}<small class="muted">（標準${cs.base}${cs.unit}）</small></div>`}
-      <div class="ln-row"><span class="dd-lbl">運賃</span>${slider('fare', Math.round(d.fare * 100), FARE_MIN * 100, FARE_MAX * 100, 5, Math.round(d.fare * 100), 5)}<small class="muted">（標準100%）</small></div>
+      <div class="ln-row"><span class="dd-lbl" title="運賃体系（経営パネル）の運賃に掛ける割増・割引">割増・割引</span>${slider('fare', Math.round(d.fare * 100), FARE_MIN * 100, FARE_MAX * 100, 5, Math.round(d.fare * 100), 5)}<small class="muted">（標準100%）</small></div>
       <div class="ln-row"><span class="dd-lbl">プリセット</span><div class="seg">${Object.entries(PRESETS).map(([k, v]) => `<button type="button" data-line-act="preset" data-v="${k}" title="${v.title}">${v.label}</button>`).join('')}</div></div>
     </div>`;
     const editor = `<div class="ln-editor">

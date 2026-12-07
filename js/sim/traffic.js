@@ -2,6 +2,8 @@
 import { INFRA_NODES } from '../config/constants.js';
 import { MAX_WAIT_MIN } from '../config/transit.js';
 import { updateJunctionLoads } from '../model/junctions.js';
+import { normalizeFareSystem, DEFAULT_FARE_SYSTEM, tripFare, stationZones, zonesCrossed, UTIL_PER_YEN, RAIL_DETOUR } from '../model/fares.js';
+import { TRANSIT_FARES } from '../config/progression.js';
 
 // 駅の平均待ち時間（分）：運転間隔の半分。系統未設定（旧来の自由運行）は5分
 function stationWaitMin(node) {
@@ -135,6 +137,17 @@ export function stepTraffic(world, network, accessInfo, { policy = null } = {}) 
 
   const { railGateway, roadGateway } = buildModeAccessors(graph, accessNodes, nodeToIdx);
 
+  // 運賃体系：運賃の差（標準の対キロ制との差）を不効用に、実際の運賃を収入の倍率に使う
+  const fareSys = normalizeFareSystem(world.transit?.fareSystem);
+  const fareRef = normalizeFareSystem(DEFAULT_FARE_SYSTEM);
+  const zoneMap = fareSys.type === 'zone' ? stationZones(graph, fareSys) : null;
+  const stZone = new Uint8Array(N).fill(1);
+  if (zoneMap) for (const [id, z] of zoneMap) { const k = nodeToIdx.get(id); if (k !== undefined) stZone[k] = z; }
+  const stFareMult = new Float64Array(N);
+  for (let i = 0; i < N; i++) stFareMult[i] = idxToNode[i].fareMult || 1;
+  const NOMINAL_PER_KM = TRANSIT_FARES.rail.farePerKm;
+  let fareRevDaily = 0, fareNomDaily = 0, fareTrips = 0;
+
   // アクティブな発着ノードのみ抽出（人口・雇用・ハブのいずれも0のノードはOD計算から除外）
   const activeNodes = [];
   const activeById = new Map();
@@ -218,6 +231,7 @@ export function stepTraffic(world, network, accessInfo, { policy = null } = {}) 
     const rgD = D.rg;
     let railTree = null;
     let hasRail = false;
+    let tripYen = 0;
     if (rgO && rgD && rgO.idx !== rgD.idx) {
       railTree = matRail.get(rgO.idx);
       if (railTree) {
@@ -225,8 +239,12 @@ export function stepTraffic(world, network, accessInfo, { policy = null } = {}) 
         if (Number.isFinite(tRailCore)) {
           const tRail = tRailCore + (rgO.extraMin + rgD.extraMin) * accessMult + stWait[rgO.idx];
           if (Number.isFinite(tRail)) {
-            const transferPen = railTree.transfers[rgD.idx] * 0.35;
-            const farePen = stFarePen[rgO.idx];
+            const nTr = railTree.transfers[rgD.idx];
+            const transferPen = nTr * 0.35;
+            const fq = { km: straightKm * RAIL_DETOUR, zones: zonesCrossed(stZone[rgO.idx], stZone[rgD.idx]), transfers: nTr };
+            tripYen = tripFare(fareSys, fq);
+            const dYen = (tripYen - tripFare(fareRef, fq)) * stFareMult[rgO.idx];
+            const farePen = stFarePen[rgO.idx] + clamp(dYen * UTIL_PER_YEN, -1.5, 3);
             const crowdPen = stCrowdPen[rgO.idx] + stCrowdPen[rgD.idx];
             uRail = -0.092 * tRail - transferPen - farePen - crowdPen + 0.45 + railBonus;
             hasRail = true;
@@ -285,6 +303,10 @@ export function stepTraffic(world, network, accessInfo, { policy = null } = {}) 
       } else {
         tripsByMode.rail += tr;
         pkmByMode.rail += tr * straightKm;
+        const m = stFareMult[rgO.idx];
+        fareRevDaily += tr * tripYen * m;
+        fareNomDaily += tr * straightKm * RAIL_DETOUR * NOMINAL_PER_KM * m;
+        fareTrips += tr;
       }
       getBuf(railDemandBySrc, rgO.idx)[rgD.idx] += tr;
       addOrigin(O.node.id, 'rail', tr);
@@ -523,6 +545,11 @@ export function stepTraffic(world, network, accessInfo, { policy = null } = {}) 
     cell.congestion = nid ? clamp((nodeAreaCong.get(nid) || 0) / 1.5, 0, 1) : 0;
   }
 
+  // 4b. 運賃体系による収入の倍率（区間の距離比例の収入に掛ける）
+  const scaleNow = fareNomDaily > 0 ? clamp(fareRevDaily / fareNomDaily, 0.2, 5) : 1;
+  graph.fareScale = graph.fareScale ? graph.fareScale * (1 - ALPHA) + scaleNow * ALPHA : scaleNow;
+  const fares = { type: fareSys.type, trips: Math.round(fareTrips), avgFare: fareTrips > 0 ? Math.round(fareRevDaily / fareTrips) : 0, scale: graph.fareScale };
+
   // 5. 輸送分担率の正規化（合計 = 1.0 を保証）
   const totalTrips = tripsByMode.rail + tripsByMode.shinkansen + tripsByMode.road + tripsByMode.walk;
   const modeShare = totalTrips > 0
@@ -547,6 +574,7 @@ export function stepTraffic(world, network, accessInfo, { policy = null } = {}) 
     nodeInflow,
     nodeOutflow,
     originMode,
+    fares,
   };
 }
 

@@ -30,13 +30,15 @@ export function isRevenueEdgeKind(kind) {
 }
 
 // 1エッジの年間損益（収入・運行費・維持費）を計算して edge に書き込む
-export function evaluateEdgeFinance(e) {
+// fareScale：運賃体系（初乗り・ゾーン・均一・乗継割引）による在来線の収入倍率（新幹線は対キロのまま）
+export function evaluateEdgeFinance(e, fareScale = 1) {
   const def = INFRA_EDGES[e.kind];
   let revenue = 0;
   let opCost = 0;
   if (def?.mode === 'rail') {
     const f = TRANSIT_FARES[e.kind] || TRANSIT_FARES.rail;
-    revenue = (e.flowPassenger || 0) * e.lengthKm * f.farePerKm * (e.fareMult || 1) * DAYS_PER_YEAR;
+    const fs = e.kind === 'shinkansen' ? 1 : fareScale;
+    revenue = (e.flowPassenger || 0) * e.lengthKm * f.farePerKm * (e.fareMult || 1) * fs * DAYS_PER_YEAR;
     if (e.serviceTph !== undefined) {
       // 運行系統モデル：列車の運行費は系統側で計上し、ここでは駅業務費のみ
       opCost = revenue * STATION_OP_SHARE;
@@ -236,8 +238,9 @@ export function computeTransportFinance(graph, transit = null) {
   let opCost = 0;
   let railRevenue = 0;
   let tollRevenue = 0;
+  const fareScale = Number.isFinite(graph.fareScale) ? graph.fareScale : 1;
   for (const e of graph.edges.values()) {
-    evaluateEdgeFinance(e);
+    evaluateEdgeFinance(e, fareScale);
     revenue += e.revenue;
     opCost += e.opCost;
     if (INFRA_EDGES[e.kind]?.mode === 'rail') railRevenue += e.revenue;
