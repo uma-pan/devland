@@ -65,11 +65,12 @@ test('more trains per hour raises capacity and train cost', () => {
   const { game, g, s, n } = railTown();
   const line = game.world.transit.add({ stops: [s.id, n.id], tph: 2 });
   applyTransitService(game.world);
-  const c2 = lineTrainCost(line);
+  // 回送費（車両基地との往復）は編成数に比例するので除いて比べる
+  const c2 = lineTrainCost(line) - line.deadheadCost;
   const cap2 = [...g.edges.values()].find((e) => e.mode === 'rail').serviceCapacity;
   game.world.transit.update(line.id, { tph: 10 });
   applyTransitService(game.world);
-  const c10 = lineTrainCost(line);
+  const c10 = lineTrainCost(line) - line.deadheadCost;
   const cap10 = [...g.edges.values()].find((e) => e.mode === 'rail').serviceCapacity;
   assert.ok(Math.abs(c10 / c2 - 5) < 0.01, `cost scales with tph: ${c2} → ${c10}`);
   assert.ok(cap10 > cap2 * 4.9);

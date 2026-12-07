@@ -10,6 +10,7 @@ import { BuildingRegistry } from './buildings.js';
 import { POLICY_IDS } from '../config/policies.js';
 import { TransitLines, autoGenerateLines } from './lines.js';
 import { passagesMaintPerYear } from './passages.js';
+import { depotUpkeepPerYear } from './fleet.js';
 
 export const SAVE_VERSION = 4;
 
@@ -124,6 +125,7 @@ export function createGameState(region = getRegion(DEFAULT_REGION_ID), { difficu
     stats: createEmptyStats(),
     history: [],
     ...progress,
+    fleetReady: true,
     ready: false,
   };
 }
@@ -134,6 +136,7 @@ export function serializeGame(game) {
     regionId: game.regionId,
     monthIndex: game.monthIndex,
     money: Math.round(game.money),
+    fleetReady: game.fleetReady ? true : undefined,
     graph: game.world.graph.serialize(),
     cells: game.world.mesh.serialize(),
     streets: game.world.streets ? game.world.streets.serialize() : null,
@@ -162,6 +165,8 @@ export function deserializeGame(raw, { sampleTerrain = true } = {}) {
     regionId: region.id,
     monthIndex: Number(data.monthIndex) || 0,
     money: Number.isFinite(data.money) ? data.money : START_MONEY,
+    // 車両費導入前のセーブは、走っている系統の車両を初回だけ無償で保有させる
+    fleetReady: !!data.fleetReady,
     world: { mesh: new MeshGrid(), graph: new InfraGraph(), streets: new StreetNetwork(), buildings: new BuildingRegistry(), transit: new TransitLines() },
     stats: createEmptyStats(),
     history: Array.isArray(data.history) ? data.history.slice(-240) : [],
@@ -199,6 +204,7 @@ export function computeWorldUpkeep(world) {
   for (const n of world.graph.nodes.values()) upkeep += n.upkeep || 0;
   if (world.buildings) upkeep += world.buildings.totalUpkeep();
   upkeep += passagesMaintPerYear(world.graph);
+  upkeep += depotUpkeepPerYear(world.graph);
   return upkeep;
 }
 

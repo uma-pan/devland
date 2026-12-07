@@ -8,6 +8,7 @@ import { applyTransitService } from '../model/lines.js';
 import { serviceDebt } from './finance.js';
 import { computeSatisfaction, checkProgress } from './progress.js';
 import { recordSnapshot, SNAPSHOT_INTERVAL } from './timelapse.js';
+import { settleFleet } from '../model/fleet.js';
 
 export function stepSimulation(game) {
   const { world } = game;
@@ -36,6 +37,9 @@ export function stepSimulation(game) {
   // Stage 5: 財政収支・統計集計
   stepEconomy(game, { demand, traffic, tazCtx });
 
+  // Stage 5.2: 車両の購入・売却・耐用年数での更新（月1回）
+  const fleetEvents = settleFleet(game, { advanceMonth: true });
+
   // Stage 5.5: 地方債の元利償還（月1回）
   const debt = serviceDebt(game);
   game.interestPaidAnnual = Math.round(debt.interest * 12);
@@ -47,7 +51,7 @@ export function stepSimulation(game) {
   game.monthIndex++;
   const events = checkProgress(game);
   if (game.monthIndex % SNAPSHOT_INTERVAL === 0) recordSnapshot(game);
-  return { network, accessInfo, demand, tazCtx, traffic, stats, streetsAdded, events };
+  return { network, accessInfo, demand, tazCtx, traffic, stats, streetsAdded, events, fleetEvents };
 }
 
 // ロード復元時・編集直後に monthIndex や所持金・履歴を進めずに派生状態を再計算する

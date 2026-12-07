@@ -1030,7 +1030,7 @@ body.dock-drawer-compact #loading { bottom: 132px; }
 .st-lv:hover:not([disabled]) { border-color: #6366f1; }
 .st-lv.on { border-color: #6366f1; background: #eef2ff; cursor: default; }
 .st-levels p { margin: 2px 0 0; }
-.passages { margin: 10px 0; padding: 10px; border: 1px solid #e5e7eb; border-radius: 10px; background: #faf5ff; }
+.passages, .depot-box { margin: 10px 0; padding: 10px; border: 1px solid #e5e7eb; border-radius: 10px; background: #faf5ff; }
 .psg-list { list-style: none; margin: 6px 0 0; padding: 0; display: flex; flex-direction: column; gap: 6px; }
 .psg-list li { display: flex; flex-direction: column; gap: 4px; font-size: 12px; }
 .psg-list li small { display: block; }

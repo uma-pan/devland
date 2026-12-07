@@ -14,6 +14,8 @@ import {
 } from './model/world.js';
 import { parseCellKey } from './model/grid.js';
 import { stepSimulation, recomputeDerivedState } from './sim/step.js';
+import { settleFleet } from './model/fleet.js';
+import { STOCKS } from './config/rollingStock.js';
 import {
   OVERLAY_MODES,
   REF_STATION_LAYERS,
@@ -537,6 +539,12 @@ $('info').addEventListener('click', (e) => {
   if (jc && game) {
     const res = tools.setJunctionControl(jc.dataset.nodeId, jc.dataset.junctionControl);
     if (res.ok) refreshInfo({ force: true });
+    return;
+  }
+  const dep = e.target.closest('[data-depot-level]');
+  if (dep && game) {
+    const res = tools.setDepot(dep.dataset.nodeId, Number(dep.dataset.depotLevel));
+    if (res.ok) { recomputeDerivedState(game); refreshInfo({ force: true }); }
     return;
   }
   const psgB = e.target.closest('[data-passage-build]');
@@ -1437,9 +1445,24 @@ const lineEditor = createLineEditor({
   onTransitChanged: (ev) => onTransitChanged(ev),
 });
 // 系統の新設・変更・廃止：経路と運行量を再計算して路線図・収支を更新
+// 車両の購入・売却・更新をログに出す（系統ごとに 1 行）
+function logFleetEvents(evs) {
+  if (!evs?.length || !game) return;
+  for (const ev of evs) {
+    const l = game.world.transit.get(ev.lineId);
+    const st = STOCKS[ev.stockId];
+    const unit = st?.unit === '編成' ? '編成' : (st?.unit || '両');
+    const nm = l?.name || '系統';
+    if (ev.kind === 'buy') log(`🚃 ${nm}：${st?.name || '車両'}を ${ev.cars}${unit} 購入（${yen(ev.cost)}）`);
+    else if (ev.kind === 'sell') log(`${nm}：余った車両 ${ev.cars}${unit} を売却（+${yen(-ev.cost)}）`);
+    else if (ev.kind === 'renew') log(`🔧 ${nm}：耐用年数を迎えた ${ev.cars}${unit} を新車に更新（${yen(ev.cost)}）`);
+  }
+}
+
 function onTransitChanged({ created = null } = {}) {
   if (!game) return;
   recomputeDerivedState(game);
+  logFleetEvents(settleFleet(game));
   transitLayer.update(game.world, { force: true });
   demandLayer.refresh(game.world);
   refreshTop();
@@ -1768,6 +1791,7 @@ function stepMonthNow() {
   const y0 = yearOf();
   const res = stepSimulation(game);
   handleSimEvents(res?.events);
+  logFleetEvents(res?.fleetEvents);
   if (yearOf() !== y0) scheduleSave();
   return res;
 }

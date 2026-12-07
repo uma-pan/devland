@@ -13,6 +13,7 @@ import { lineRunTimes, trainsNeeded, isLoopLine, TURN_MIN } from '../model/opera
 import { busNodeFor, roadRoute, routePolyline, projectS, BUS_STOP_MERGE_KM, BUS_FARE_YEN } from '../model/bus.js';
 import { toXY } from '../geo.js';
 import { headwayEvenness, suggestOffsets } from '../model/groups.js';
+import { requiredCars, NO_DEPOT_KM } from '../model/fleet.js';
 
 // 運行パターンのプリセット（細かい調整の出発点）
 const PRESETS = {
@@ -179,7 +180,7 @@ export function createLineEditor({ getGame, transitLayer, log, formatYen, format
       const pl = { valid: true, trainKind: draft.mode, route: r2, ...svc, consist: 1, stock: stockId, stockId };
       const eff = effectiveTph(svc);
       const committed = draft.editId ? transit()?.get(draft.editId) : null;
-      return { route: r2, trainKind: draft.mode, bus: isBus(draft), ferry: isFerry(draft), cost: lineTrainCost(pl), trains: trainsNeeded(pl), eff, daily: dailyTrains(svc), capacity: Math.round(eff * STOCKS[stockId].capPerCar * 18 * 2 * 0.35), stockId, allowed, cap: STOCKS[stockId].capPerCar, cars: 1, committed };
+      return { route: r2, trainKind: draft.mode, bus: isBus(draft), ferry: isFerry(draft), cost: lineTrainCost(pl), trains: trainsNeeded(pl), eff, daily: dailyTrains(svc), capacity: Math.round(eff * STOCKS[stockId].capPerCar * 18 * 2 * 0.35), stockId, allowed, cap: STOCKS[stockId].capPerCar, cars: 1, committed, fleet: fleetPlan({ ...pl, mode: draft.mode }, committed) };
     }
     const trainKind = lineTrainKind(g, route);
     const svc = svcOf(draft);
@@ -196,7 +197,25 @@ export function createLineEditor({ getGame, transitLayer, log, formatYen, format
     const eff = effectiveTph(svc);
     const cap = trainCapacity(pl);
     const committed = draft.editId ? transit()?.get(draft.editId) : null;
-    return { route, trainKind, cost, trains, eff, daily: dailyTrains(svc), capacity: Math.round(eff * cap * 18 * 2 * 0.35), worst, stockId, allowed, cap, cars: lineCars(pl), committed };
+    return { route, trainKind, cost, trains, eff, daily: dailyTrains(svc), capacity: Math.round(eff * cap * 18 * 2 * 0.35), worst, stockId, allowed, cap, cars: lineCars(pl), committed, fleet: fleetPlan(pl, committed) };
+  }
+
+  // 車両の手配：必要両数（予備込み）と、いまの保有から追加で買う費用
+  function fleetPlan(pl, committed) {
+    const need = requiredCars(pl);
+    const st = STOCKS[pl.stockId];
+    const have = committed?.fleet?.stockId === pl.stockId ? committed.fleet.cars : 0;
+    const buy = Math.max(0, need - have);
+    return { need, have, buy, cost: Math.round(buy * (st?.pricePerCar || 0)), life: st?.lifeYears || 0, unit: st?.unit === '編成' ? '編成' : (st?.unit || '両') };
+  }
+  function fleetLine(p) {
+    const f = p.fleet;
+    if (!f) return '';
+    const cl = p.committed;
+    const dep = cl?.valid && cl.mode !== 'bus' && cl.mode !== 'ferry'
+      ? (cl.depotId ? `・車両基地 ${esc(graph().getNode(cl.depotId)?.name || '')}（回送 ${cl.deadheadKm.toFixed(1)}km・${formatYen(cl.deadheadCost)}/年）` : `・<span class="neg">近くに車両基地がなく ${NO_DEPOT_KM}km 回送（${formatYen(cl.deadheadCost)}/年）→ 駅に車両基地を併設しましょう</span>`)
+      : '';
+    return `<br>🚃 車両 ${f.need}${f.unit}（予備込み・耐用${f.life}年）${f.buy ? `・<b>購入 ${f.buy}${f.unit} ${formatYen(f.cost)}</b>` : f.have ? '・追加購入なし' : ''}${dep}`;
   }
 
   function commit() {
@@ -424,7 +443,7 @@ export function createLineEditor({ getGame, transitLayer, log, formatYen, format
       const r = p.route;
       const cl = p.committed;
       info = `<div class="ln-info">航路 ${r.lengthKm.toFixed(0)}km・所要${Math.floor(r.timeMin / 60) ? `${Math.floor(r.timeMin / 60)}時間` : ''}${Math.round(r.timeMin % 60)}分・寄港${r.ports.length}港・待ち平均${Math.round(30 / Math.max(0.1, p.eff))}分<br>
-        ${esc(stk.name)}（${stk.vmax}km/h・定員${stk.capPerCar}人） ${p.trains}隻・輸送力 ${formatPeople(p.capacity)}/日・運航費 <b>${formatYen(p.cost)}/年</b>${cl?.valid ? `<br>乗船 <b>${formatPeople(cl.ferryRiders || 0)}/日</b>` : ''}</div>`;
+        ${esc(stk.name)}（${stk.vmax}km/h・定員${stk.capPerCar}人） ${p.trains}隻・輸送力 ${formatPeople(p.capacity)}/日・運航費 <b>${formatYen(p.cost)}/年</b>${fleetLine(p)}${cl?.valid ? `<br>乗船 <b>${formatPeople(cl.ferryRiders || 0)}/日</b>` : ''}</div>`;
     } else if (p?.route?.valid && p.bus) {
       const stk = STOCKS[p.stockId];
       const r = p.route;
@@ -433,7 +452,7 @@ export function createLineEditor({ getGame, transitLayer, log, formatYen, format
       const stNames = r.stations.map((id) => g.getNode(id)?.name).filter(Boolean);
       info = `<div class="ln-info">${r.lengthKm.toFixed(1)}km・所要${Math.round(r.timeMin)}分（表定${Math.round(r.lengthKm / Math.max(0.1, r.timeMin / 60))}km/h・渋滞込み）・バス停${r.busStops.length}か所${man ? `（手動 ${man}）` : ''}${(d.removedStops || []).length ? `・削除 ${(d.removedStops || []).length}` : ''}・待ち平均${(30 / Math.max(0.1, p.eff)).toFixed(1)}分<br>
         ${stNames.length ? `🚉 駅前に停車：${stNames.map(esc).join('・')}（駅へのフィーダーになります）` : '<span class="neg">⚠ 駅前を通っていません。駅の 350m 以内を通ると、バス停の周りから駅へ乗客を運べます</span>'}<br>
-        ${esc(stk.name)}（定員${stk.capPerCar}人） ${p.trains}台・輸送力 ${formatPeople(p.capacity)}/日・運行費 <b>${formatYen(p.cost)}/年</b>・運賃 ${Math.round(BUS_FARE_YEN * d.fare)}円${cl?.valid ? `<br>利用 <b>${formatPeople(cl.busRiders || 0)}/日</b>` : ''}</div>`;
+        ${esc(stk.name)}（定員${stk.capPerCar}人） ${p.trains}台・輸送力 ${formatPeople(p.capacity)}/日・運行費 <b>${formatYen(p.cost)}/年</b>・運賃 ${Math.round(BUS_FARE_YEN * d.fare)}円${fleetLine(p)}${cl?.valid ? `<br>利用 <b>${formatPeople(cl.busRiders || 0)}/日</b>` : ''}</div>`;
     } else if (p?.route?.valid) {
       const stk = STOCKS[p.stockId];
       const sched = p.route.timeMin > 0 ? Math.round(p.route.lengthKm / (p.route.timeMin / 60)) : 0;
@@ -451,7 +470,7 @@ export function createLineEditor({ getGame, transitLayer, log, formatYen, format
       const singleWarn = p.worst && d.tph > p.worst.limit
         ? `<br><span class="neg">⚠ 単線区間（駅間${p.worst.timeMin.toFixed(1)}分）は行き違いのため最大${p.worst.limit}本/時。途中に駅を置くか複線化を</span>` : '';
       info = `<div class="ln-info">${p.route.lengthKm.toFixed(1)}km・所要${Math.round(p.route.timeMin)}分（表定${sched}km/h）・${p.route.stations.length}駅停車${passN ? `・<b>${passN}駅通過</b>` : ''}・待ち平均${(30 / Math.max(0.1, p.eff)).toFixed(1)}分（実効${p.eff}本/時）<br>
-        ${esc(stk.name)}（最高${stk.vmax}km/h・加速${stk.accel}km/h/s） ${p.trains}編成×${p.cars}${stk.unit}（1編成 定員${Math.round(p.cap)}人）・輸送力 ${formatPeople(p.capacity)}/日・車両運行費 <b>${formatYen(p.cost)}/年</b>${singleWarn}${opsWarn.length ? `<br>${opsWarn.join('<br>')}` : ''}</div>`;
+        ${esc(stk.name)}（最高${stk.vmax}km/h・加速${stk.accel}km/h/s） ${p.trains}編成×${p.cars}${stk.unit}（1編成 定員${Math.round(p.cap)}人）・輸送力 ${formatPeople(p.capacity)}/日・車両運行費 <b>${formatYen(p.cost)}/年</b>${fleetLine(p)}${singleWarn}${opsWarn.length ? `<br>${opsWarn.join('<br>')}` : ''}</div>`;
     } else if (p?.route) {
       info = `<div class="ln-info neg">${isBus(d) ? '一般道でつながっていません（高速道路はバスが走りません）' : isFerry(d) ? '寄港地はすべて港湾にしてください' : '停車駅の間で線路がつながっていません'}</div>`;
     }

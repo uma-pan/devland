@@ -7,6 +7,7 @@ import { runDijkstra } from '../sim/network.js';
 import { STOCKS, SERVICE_TYPES, stocksForKind, lineStockId, trainCapacity, svcTypeOf, surchargeOf, SURCHARGE_MAX } from '../config/rollingStock.js';
 import { lineRunTimes, applyTurnback, applyOvertaking, isLoopLine, edgeRunMin } from './operations.js';
 import { lineStock } from '../config/rollingStock.js';
+import { assignDepots } from './fleet.js';
 import { isBusLine, computeBusRoute, busFeederLinks } from './bus.js';
 import { isFerryLine, computeFerryRoute, ferryLinks } from './ferry.js';
 
@@ -18,7 +19,7 @@ export const STOP_MIN = 0.6;
 
 const SERVICE_KEYS = ['tph', 'tphOff', 'fare', 'consist', 'first', 'last'];
 // 系統の付加情報：mode（'bus' で路線バス）、バス停の手動追加・削除（キロ程）、系統グループ、発車時刻のずらし（分）
-const EXTRA_KEYS = ['mode', 'extraStops', 'removedStops', 'group', 'offsetMin'];
+const EXTRA_KEYS = ['mode', 'extraStops', 'removedStops', 'group', 'offsetMin', 'fleet'];
 function applyExtras(line, src) {
   for (const k of EXTRA_KEYS) {
     if (src[k] === undefined) continue;
@@ -26,6 +27,7 @@ function applyExtras(line, src) {
     if (k === 'mode') line.mode = v === 'bus' || v === 'ferry' ? v : undefined;
     else if (k === 'extraStops' || k === 'removedStops') line[k] = Array.isArray(v) ? v.map(Number).filter(Number.isFinite).map((x) => Math.round(x * 1000) / 1000) : [];
     else if (k === 'group') line.group = v ? String(v).slice(0, 40) : undefined;
+    else if (k === 'fleet') line.fleet = v && STOCKS[v.stockId] && Number(v.cars) > 0 ? { stockId: v.stockId, cars: Math.round(Number(v.cars)), age: Math.max(0, Number(v.age) || 0) } : undefined;
     else if (k === 'offsetMin') line.offsetMin = Number.isFinite(Number(v)) && Number(v) ? Math.max(0, Math.min(59, Math.round(Number(v)))) : undefined;
   }
 }
@@ -116,8 +118,9 @@ export class TransitLines {
   serialize() {
     return {
       nextNum: this.nextNum,
-      lines: this.lines.map(({ id, name, color, stops, tph, tphOff, fare, consist, first, last, express, stock, svcType, surcharge, mode, extraStops, removedStops, group, offsetMin }) => ({
+      lines: this.lines.map(({ id, name, color, stops, tph, tphOff, fare, consist, first, last, express, stock, svcType, surcharge, mode, extraStops, removedStops, group, offsetMin, fleet }) => ({
         id, name, color, stops: [...stops], tph, fare, consist,
+        fleet: fleet ? { ...fleet } : undefined,
         mode: mode || undefined,
         extraStops: extraStops?.length ? [...extraStops] : undefined,
         removedStops: removedStops?.length ? [...removedStops] : undefined,
@@ -400,6 +403,8 @@ export function applyTransitService(world, { fareScale = 1 } = {}) {
   for (const n of graph.nodes.values()) {
     if (n.serviceTph > 0) n.fareMult = n._fareW / n.serviceTph;
   }
+  // 4. 車両基地の割り当てと回送費
+  assignDepots(graph, transit.all());
 }
 
 // ---------- 自動系統生成・延伸 ----------

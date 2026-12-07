@@ -183,7 +183,7 @@ export class InfraGraph {
     return this.adj.get(nodeId)?.size || 0;
   }
 
-  addNode({ id = null, kind = 'junction', ll, name = '', level = 1, fixed = false, description = '', control = null, angle = 0, ang = null }) {
+  addNode({ id = null, kind = 'junction', ll, name = '', level = 1, fixed = false, description = '', control = null, angle = 0, ang = null, depot = 0 }) {
     const def = INFRA_NODES[kind];
     if (!def) throw new Error(`Unknown node kind: ${kind}`);
     const nid = id || this._allocNodeId();
@@ -204,6 +204,8 @@ export class InfraGraph {
       control: control || undefined,
       // 敷地の向き（度・東向き基準の反時計回り。空港の滑走路など）
       angle: normAngle(ang ?? angle),
+      // 車両基地（駅に併設。0＝なし、1・2＝規模）
+      depot: kind === 'station' && depot > 0 ? Math.min(2, Math.round(depot)) : 0,
       // 計算派生値（保存不要）
       ridership: 0,
       congestion: 0,
@@ -768,6 +770,16 @@ export class InfraGraph {
   }
 
   // 駅の規模（1〜3）を変更：処理容量・維持費が規模に比例
+  setDepot(nodeId, level) {
+    const n = this.nodes.get(nodeId);
+    if (!n || n.kind !== 'station') return null;
+    const lv = Math.max(0, Math.min(2, Math.round(level)));
+    if ((n.depot || 0) === lv) return null;
+    n.depot = lv;
+    this._version++;
+    return n;
+  }
+
   setNodeLevel(nodeId, level) {
     const n = this.nodes.get(nodeId);
     const def = n && INFRA_NODES[n.kind];
@@ -922,6 +934,7 @@ export class InfraGraph {
         description: n.description || undefined,
         control: n.control || undefined,
         ang: n.angle ? n.angle : undefined,
+        depot: n.depot || undefined,
       })),
       edges: [...this.edges.values()].map((e) => {
         const def = INFRA_EDGES[e.kind];

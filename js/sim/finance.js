@@ -132,7 +132,8 @@ export function lineTrainCost(line) {
   const trainKmPerYear = dailyTrains(line) * (line.turnFactor ?? 1) * 2 * line.route.lengthKm * DAYS_PER_YEAR;
   // 長編成ほど車両費は増えるが、運転士・保守の固定分があるため比例よりは緩やか
   const consistMult = 0.35 + 0.65 * (line.consist || 1);
-  return Math.round(trainKmPerYear * stock.costPerCarKm * stock.baseCars * consistMult);
+  // 車両基地との回送費（assignDepots が計算）
+  return Math.round(trainKmPerYear * stock.costPerCarKm * stock.baseCars * consistMult + (line.deadheadCost || 0));
 }
 
 function computeTransitLineFinance(graph, transit) {
@@ -186,6 +187,11 @@ function computeTransitLineFinance(graph, transit) {
       stockId: line.stockId || line.stock || null,
       group: line.group || null,
       offsetMin: line.offsetMin || 0,
+      fleetCars: line.fleet?.cars || 0,
+      fleetAgeY: line.fleet ? line.fleet.age / 12 : 0,
+      depotId: line.depotId || null,
+      deadheadKm: line.deadheadKm || 0,
+      deadheadCost: line.deadheadCost || 0,
       svcType: line.svcType || (line.express ? 'rapid' : 'local'),
       turnLimit: line.turnLimit || null,
       passDelayMin: line.passDelayMin || 0,

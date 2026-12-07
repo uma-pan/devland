@@ -4,6 +4,7 @@ import { elevation, sampleTerrain, ensureAround, ensurePath } from '../terrain.j
 import { corridorFrom, projectOnCorridor, planParallel, commitParallel, snapSToNode, PARALLEL_SPACING } from '../model/parallel.js';
 import { INFRA_EDGES, INFRA_NODES, INFRA_GRADES, MESH_ZONES } from '../config/constants.js';
 import { PASSAGE_KINDS, passageCost, passageLengthKm } from '../model/passages.js';
+import { DEPOT_LEVELS } from '../model/fleet.js';
 import { SPECIAL_BUILDINGS, SPECIAL_BUILDING_LIST } from '../config/buildings.js';
 import { suggestFacilityName } from '../config/places.js';
 import { evaluateInfraEdge, evaluateUpgradeCost, resolveEdgeGrade } from '../model/cost.js';
@@ -1618,6 +1619,26 @@ export function createToolController({
     return { ok: true, cost };
   }
 
+  // 車両基地（駅に併設）：0＝撤去、1・2＝規模
+  function setDepot(nodeId, level) {
+    const game = getGame();
+    const g = game?.world?.graph;
+    const n = g?.getNode(nodeId);
+    if (!n || n.kind !== 'station') return { ok: false };
+    const cur = n.depot || 0;
+    let cost = 0;
+    for (let lv = cur + 1; lv <= level; lv++) cost += DEPOT_LEVELS[lv].cost;
+    if (cost > game.money) {
+      log(`資金が足りません（車両基地 ${formatYen(cost)}）`);
+      return { ok: false };
+    }
+    const r = commitGraphAction((gr) => gr.setDepot(nodeId, level), cost);
+    if (!r) return { ok: false };
+    log(level > cur ? `🚉 ${n.name}に${DEPOT_LEVELS[level].name}を整備しました（${formatYen(cost)}）` : `${n.name}の車両基地を${level ? '縮小' : '廃止'}しました`);
+    onChanged({ graph: true, top: true, info: true });
+    return { ok: true, cost };
+  }
+
   // 乗換連絡通路の建設・撤去
   function buildPassage(a, b, kind) {
     const game = getGame();
@@ -2492,6 +2513,7 @@ export function createToolController({
     upgradeEdges,
     upgradeStation,
     buildPassage,
+    setDepot,
     removePassage,
     setJunctionControl,
     buildOverpassAt,
