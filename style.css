@@ -1172,3 +1172,8 @@ ol.od-list li:hover span { color: #2b2fb3; text-decoration: underline; }
 .dist-stats { margin: 4px 0; }
 .dist-pols { display: flex; flex-wrap: wrap; gap: 4px 12px; font-size: 12px; }
 .dist-pol input[type="number"] { width: 64px; }
+
+/* 産業チェーン（経営パネル） */
+.dash-box dl.kv { display: grid; grid-template-columns: auto 1fr; gap: 3px 12px; margin: 4px 0 8px; font-size: 13px; }
+.dash-box dl.kv dt { color: #64748b; }
+.dash-box dl.kv dd { margin: 0; text-align: right; font-weight: 600; }

@@ -20,6 +20,7 @@ import { planOverpass } from '../model/overpass.js';
 import { DEPOT_LEVELS, NO_DEPOT_KM } from '../model/fleet.js';
 import { FREIGHT_YARD_COST, FREIGHT_YARD_UPKEEP } from '../model/freight.js';
 import { FLYOVER_COST, FLYOVER_UPKEEP } from '../model/operations.js';
+import { RAW_ITEMS, GOODS, cellProcCapacity } from '../model/industryChain.js';
 import { MODULES, modulesFor, hasModule } from '../model/modules.js';
 import { PASSAGE_KINDS, passageCandidates, passageEndpointOk, passageLengthKm, passageTimeMin, walkTransferMin } from '../model/passages.js';
 
@@ -204,6 +205,24 @@ function renderModules(host, obj, formatYen) {
       <button type="button" class="mini-btn${on ? '' : ' on'}" data-module="${id}" data-module-host="${host}" data-module-id="${esc(obj.id)}" data-module-on="${on ? 0 : 1}">${on ? '撤去' : `増設 ${formatYen(m.cost)}`}</button></li>`;
   }).join('');
   return `<div class="depot-box"><div class="upgrade-title"><span>🏗️ 施設の拡張</span></div><ul class="psg-list module-list">${rows}</ul></div>`;
+}
+
+// 産業チェーン（D3）：農林水産のセルは原料の産出、工業のセルは加工能力と稼働率
+function renderChainRows(game, cell) {
+  const ch = game.world.industryChain;
+  if (!ch) return '';
+  if (cell.chainItem && cell.chainT > 0) {
+    const it = RAW_ITEMS[cell.chainItem];
+    const g = GOODS[it.goes];
+    return `<dt>産出</dt><dd>${it.icon} ${it.name} ${cell.chainT.toFixed(1)}t/日</dd>
+      <dt>└ 道内で加工</dt><dd class="${ch.procShare[it.id] < 0.5 ? 'minus' : ''}">${pct(ch.procShare[it.id])}（${g.icon} ${g.name}へ）</dd>`;
+  }
+  const pc = cellProcCapacity(cell);
+  if (pc && pc.food + pc.wood > 0) {
+    return `<dt>加工能力</dt><dd>${GOODS.food.icon} ${pc.food.toFixed(1)} ・ ${GOODS.wood.icon} ${pc.wood.toFixed(1)} t/日</dd>
+      <dt>└ 工場の稼働率</dt><dd class="${ch.utilAll < 0.5 ? 'minus' : ''}">${GOODS.food.icon} ${pct(ch.util.food)} ・ ${GOODS.wood.icon} ${pct(ch.util.wood)}</dd>`;
+  }
+  return '';
 }
 
 // 鉄道の分岐点の平面交差と立体交差化（D2）
@@ -647,6 +666,7 @@ export function renderInspector({ el, game, selected, formatYen, formatPeople, o
       <dt>昼夜間人口比</dt><dd>${dayRatio}</dd>
       ${cell.parkRatio > 0 ? `<dt>駐車場</dt><dd class="${cell.parkRatio > 1 ? 'minus' : ''}">${cell.parkRatio > 1 ? `不足（来訪車が容量の ${cell.parkRatio.toFixed(1)} 倍）` : `余裕あり（使用 ${Math.round(cell.parkRatio * 100)}%）`}</dd>` : ''}
       <dt>従業者</dt><dd>${formatPeople(totalJobs(cell))}</dd>
+      ${renderChainRows(game, cell)}
       <dt>地域GDP寄与</dt><dd>${formatYen(cell.gdp || 0)}/年</dd>
       <dt>到達性(職/商/物)</dt><dd>${pct(cell.access.job)} / ${pct(cell.access.market)} / ${pct(cell.access.freight)}</dd>
       <dt>周辺混雑度</dt><dd>${pct(cell.congestion)}</dd>

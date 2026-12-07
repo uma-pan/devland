@@ -1,4 +1,5 @@
 // 経営パネル：財政（収支内訳・地方債）・路線収支ランキング・目標（称号/実績）・住民満足度
+import { RAW_ITEMS, RAW_IDS, GOODS, GOODS_IDS } from '../model/industryChain.js';
 import { summarizeGroups } from '../model/groups.js';
 import { SERVICE_TYPES as PUBLIC_SERVICES, SERVICE_IDS } from '../model/services.js';
 import { FARE_TYPES, fareTable, fareCenter } from '../model/fares.js';
@@ -29,6 +30,7 @@ const TABS = [
   { id: 'goals', label: '🏅 目標・実績' },
   { id: 'happy', label: '😊 住民満足度' },
   { id: 'districts', label: '🗺️ 地区' },
+  { id: 'industry', label: '🌾 産業チェーン' },
 ];
 
 const HAPPY_PARTS = [
@@ -666,6 +668,51 @@ export function createGovPanelController({ containerEl, toggleBtnEl, getGame, fo
       <p class="muted small">送電線・配管は敷かず、地域全体の供給量で判定します。施設がなくても県・隣町から少しだけ融通されます（約 4 万人分）。</p></section>`;
   }
 
+  // 産業チェーン（D3）：原料 → 加工 → 移出
+  function renderIndustry(game) {
+    const ch = game.world.industryChain;
+    if (!ch) return '<p class="muted">まだ集計されていません（時間を進めてください）。</p>';
+    const t = (x) => `${Math.round(x).toLocaleString()}t`;
+    const rawRows = RAW_IDS.map((id) => {
+      const it = RAW_ITEMS[id];
+      const g = GOODS[it.goes];
+      const has = ch.raw[id] > 0.05;
+      return `<div class="hp-row" title="${it.name}：${t(ch.raw[id])}/日のうち ${pct(ch.procShare[id])} を道内の${g.name}工場で加工">
+        <span>${it.icon} ${it.name} ${t(ch.raw[id])}</span>
+        <div class="hp-bar"><i style="width:${has ? pct(ch.procShare[id]) : '0%'};background:#16a34a"></i></div>
+        <b>${has ? pct(ch.procShare[id]) : '—'}</b></div>`;
+    }).join('');
+    const goodsRows = GOODS_IDS.map((id) => {
+      const g = GOODS[id];
+      const u = ch.util[id];
+      return `<div class="hp-row" title="${g.name}：加工能力 ${t(ch.cap[id])}/日・原料 ${t(ch.input[id])}/日${ch.imports[id] > 0 ? `・不足分 ${t(ch.imports[id])}/日は道外から仕入れ` : ''}">
+        <span>${g.icon} ${g.name} ${t(ch.cap[id])}</span>
+        <div class="hp-bar"><i style="width:${pct(Math.min(1, u))};background:${u < 0.5 ? '#eab308' : '#2563eb'}"></i></div>
+        <b>${ch.cap[id] > 0 ? pct(u) : '—'}</b></div>`;
+    }).join('');
+    const hints = [];
+    if (ch.cap.food + ch.cap.wood <= 0) hints.push('工業地域がまだないため、原料はすべて加工されずに道外へ出ています。工業地域を指定すると道内で加工され、農林水産業の手取りが上がります。');
+    else {
+      if (ch.util.food < 0.6) hints.push(`食品工場の原料が足りません（稼働 ${pct(ch.util.food)}）。平坦な土地・水辺に「調整/農」を指定して畑作・酪農・漁業を育てるか、港を整備しましょう。`);
+      if (ch.share.food < 0.6 && ch.input.food > 0) hints.push(`農水産物の ${pct(1 - ch.share.food)} が加工されずに道外へ出ています。準工業地域（食品加工が得意）を増やしましょう。`);
+      if (ch.cap.wood > 0 && ch.util.wood < 0.6) hints.push(`製材・製紙工場の木材が足りません（稼働 ${pct(ch.util.wood)}）。斜面に「調整/農」を指定すると林業が育ちます。`);
+      if (ch.input.wood > 0 && ch.share.wood < 0.6) hints.push('木材の多くが加工されずに出ています。工業専用地域（製材・製紙が得意）を増やしましょう。');
+    }
+    return `<section class="dash-box"><h3>🌾 原料の産出（t/日）と道内で加工される割合</h3>${rawRows}
+      <p class="muted small">「調整/農」のセルの地形で原料が決まります：平坦＝畑作・米、なだらか＝酪農、急斜面＝林業、水辺＝漁業。港 ${ch.ports} か所の水揚げも水産に入ります。</p></section>
+      <section class="dash-box"><h3>🏭 工場の加工能力（t/日）と稼働率</h3>${goodsRows}
+      <p class="muted small">準工業地域は食品加工 75%・製材 25%、工業専用地域は食品 45%・製材・製紙 55% の割合で加工能力を持ちます。稼働率が高いほど工業の生産性（GDP）と成長が上がり（最大 +15%）、道内で加工される割合が高いほど農林水産業の生産性と成長が上がります（最大 +10%）。</p></section>
+      <section class="dash-box"><h3>🚢 消費と移出（1日）</h3>
+      <dl class="kv"><dt>道内の食品消費</dt><dd>${t(ch.localFood)}</dd>
+      <dt>加工品の移出</dt><dd>${GOODS.food.icon} ${t(ch.exports.food)} ・ ${GOODS.wood.icon} ${t(ch.exports.wood)}</dd>
+      <dt>未加工の原料の移出</dt><dd>${t(ch.exports.raw)}</dd>
+      <dt>原料の道外からの仕入れ</dt><dd>${t(ch.imports.food + ch.imports.wood)}</dd>
+      <dt>原料の価値（年）</dt><dd>${formatYen(ch.rawValueYear)}</dd>
+      <dt>道内加工による付加価値（年）</dt><dd>${formatYen(ch.addedValueYear)}</dd>
+      <dt>チェーンの貨物（1日）</dt><dd>${t(ch.freightT)}（トラック ${Math.round(ch.freightT / 10).toLocaleString()} 台分）</dd></dl>
+      ${hints.length ? `<p class="warn-box">${hints.join('<br>')}</p>` : '<p class="muted small">原料と加工能力のつり合いがとれています。</p>'}</section>`;
+  }
+
   // 描き直しの入れ子（innerHTML でフォーカス中の入力欄が消える → blur → change → render）を防ぐ
   let rendering = false;
   function render() {
@@ -682,6 +729,7 @@ export function createGovPanelController({ containerEl, toggleBtnEl, getGame, fo
     else if (tab === 'lines') body = renderLines(game);
     else if (tab === 'goals') body = renderGoals(game);
     else if (tab === 'districts') body = renderDistricts(game);
+    else if (tab === 'industry') body = renderIndustry(game);
     else body = renderHappy(game);
     containerEl.innerHTML = `<div class="dash-card">
       <div class="dash-head">

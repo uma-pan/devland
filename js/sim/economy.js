@@ -1,4 +1,5 @@
 import { levelTaxMult } from '../model/buildingLevel.js';
+import { chainIndustryMult, chainPrimaryMult } from '../model/industryChain.js';
 import { moduleJobs } from '../model/modules.js';
 import { POLICIES, policyCost } from '../config/policies.js';
 // Stage 5: 地域GDP・産業構造・昼夜間人口・財政収支・月次履歴の集計
@@ -89,8 +90,10 @@ export function stepEconomy(game, { demand, traffic = null, tazCtx = null } = {}
 
     const bFx = game.world.buildings ? game.world.buildings.evaluateForCell(cell) : null;
     const indUnit = cell.zone === 'I_HEAVY' ? GDP_PER_JOB.industryHeavy : GDP_PER_JOB.industryLight;
-    const cGdpPrimary = aJobs * GDP_PER_JOB.agriculture;
-    const cGdpSecondary = iJobs * indUnit * (1 + 0.15 * agg + (bFx ? bFx.industryGdpBoost : 0));
+    // 産業チェーン（D3）：工場の稼働率・道内で加工される割合で生産性が変わる
+    const chain = game.world.industryChain;
+    const cGdpPrimary = aJobs * GDP_PER_JOB.agriculture * chainPrimaryMult(chain, cell);
+    const cGdpSecondary = iJobs * indUnit * (1 + 0.15 * agg + (bFx ? bFx.industryGdpBoost : 0)) * chainIndustryMult(chain, cell);
     const cGdpCommercial = cJobs * GDP_PER_JOB.commercial * (1 + 0.25 * agg + (bFx ? bFx.commercialGdpBoost : 0));
     const cGdpOffice = oJobs * GDP_PER_JOB.office * (1 + 0.45 * agg + (bFx ? bFx.officeGdpBoost : 0));
     cell.gdp = Math.round(cGdpPrimary + cGdpSecondary + cGdpCommercial + cGdpOffice);

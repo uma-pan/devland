@@ -1,4 +1,5 @@
 // Stage 3: 地価・需要・250mセル連続成長・生活道路密度のシミュレーション（全セル O(N) 線形処理）
+import { chainIndustryMult, chainPrimaryMult } from '../model/industryChain.js';
 import { stepBuildingLevel, occupancyOf } from '../model/buildingLevel.js';
 import { moduleLvBoost } from '../model/modules.js';
 import { MESH_ZONES, TAZ_STRIDE } from '../config/constants.js';
@@ -247,7 +248,10 @@ export function stepLandUse(world, accessInfo, { freezeDev = false, satisfaction
       } else if (d >= -0.25) {
         if (targetDev > cell.dev && bst < 2) {
           // ライフラインが足りないと新規開発が止まる
-          const rate = (0.045 + 0.085 * Math.max(0, d)) * streetFactor * (1 + (bFx ? bFx.growthBoost * 0.5 : 0)) * utilGrowth;
+          // 産業チェーン（D3）：原料が集まる工場・加工先のある農林水産業ほど育ちやすい
+          const chainGrowth = zDef.group === 'I' ? chainIndustryMult(world.industryChain, cell)
+            : zDef.group === 'A' ? chainPrimaryMult(world.industryChain, cell) : 1;
+          const rate = (0.045 + 0.085 * Math.max(0, d)) * streetFactor * (1 + (bFx ? bFx.growthBoost * 0.5 : 0)) * utilGrowth * chainGrowth;
           cell.dev = clamp(cell.dev + (targetDev - cell.dev) * rate, 0, 1);
         } else {
           // 目標が現在開発度より低い場合は緩やかに調整
