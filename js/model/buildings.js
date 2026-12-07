@@ -654,37 +654,74 @@ export class BuildingRegistry {
     return false;
   }
 
-  // セル単位の累積ボーナス評価（建物追加・撤去・道路接続変化がない間は O(1) キャッシュ返却）
+  _ensureFxBuckets() {
+    if (this._fxBucketVer === this._version && this._fxBuckets) return this._fxBuckets;
+    const BK = 6;
+    const INV_BK = 1 / BK;
+    const bKey = (bx, by) => (bx + 65536) * 131072 + (by + 65536);
+    const buckets = new Map();
+    for (const b of this.items.values()) {
+      const def = SPECIAL_BUILDINGS[b.kind];
+      if (!def || !(def.radiusKm > 0)) continue;
+      const r = def.radiusKm;
+      const x = b.xy[0], y = b.xy[1];
+      const rec = {
+        x,
+        y,
+        r,
+        invR: 1 / r,
+        r2: r * r,
+        mult: b.connected === false ? UNCONNECTED_MULT : 1,
+        e: def.effects,
+      };
+      const bx0 = Math.floor((x - r) * INV_BK), bx1 = Math.floor((x + r) * INV_BK);
+      const by0 = Math.floor((y - r) * INV_BK), by1 = Math.floor((y + r) * INV_BK);
+      for (let bx = bx0; bx <= bx1; bx++) {
+        for (let by = by0; by <= by1; by++) {
+          const k = bKey(bx, by);
+          let arr = buckets.get(k);
+          if (!arr) { arr = []; buckets.set(k, arr); }
+          arr.push(rec);
+        }
+      }
+    }
+    this._fxBuckets = buckets;
+    this._fxBucketVer = this._version;
+    this._fxTag = (this._fxTag || 0) + 1;
+    return buckets;
+  }
+
+  // セル単位の累積ボーナス評価（6km空間バケット＋セル直接キャッシュで O(1)）
   evaluateForCell(cell) {
     if (this.items.size === 0) return ZERO_EFFECT;
-    const hit = this._cellFxCache.get(cell);
-    if (hit && hit.ver === this._version) return hit.fx;
-    const fx = this.evaluateAt(cell.xy);
-    this._cellFxCache.set(cell, { ver: this._version, fx });
+    const buckets = this._ensureFxBuckets();
+    const tag = this._fxTag;
+    if (cell._bFxReg === this && cell._bFxTag === tag) return cell._bFx;
+    const fx = this._evalBucketsAt(buckets, cell.xy[0], cell.xy[1]);
+    cell._bFxReg = this;
+    cell._bFxTag = tag;
+    cell._bFx = fx;
     return fx;
   }
 
-  // 任意の平面座標 xy (km) における全特別建物の累積ボーナスを評価
-  evaluateAt(xy) {
-    if (this.items.size === 0) return ZERO_EFFECT;
-    const x = xy[0], y = xy[1];
+  _evalBucketsAt(buckets, x, y) {
+    const bx = Math.floor(x / 6);
+    const by = Math.floor(y / 6);
+    const arr = buckets.get((bx + 65536) * 131072 + (by + 65536));
+    if (!arr) return ZERO_EFFECT;
     let lv = 0, gr = 0, og = 0, cg = 0, ig = 0, pd = 0;
     let hit = false;
-    for (const b of this.items.values()) {
-      const def = SPECIAL_BUILDINGS[b.kind];
-      if (!def) continue;
-      const r = def.radiusKm;
-      const dx = x - b.xy[0];
-      if (dx >= r || dx <= -r) continue;
-      const dy = y - b.xy[1];
-      if (dy >= r || dy <= -r) continue;
+    for (let i = 0; i < arr.length; i++) {
+      const rec = arr[i];
+      const dx = x - rec.x;
+      if (dx >= rec.r || dx <= -rec.r) continue;
+      const dy = y - rec.y;
+      if (dy >= rec.r || dy <= -rec.r) continue;
       const d2 = dx * dx + dy * dy;
-      if (d2 >= r * r) continue;
+      if (d2 >= rec.r2) continue;
       hit = true;
-      const d = Math.sqrt(d2);
-      // 滑らかな二次減衰 (中心 1.0 → 半径端 0.0)
-      const w = (1 - d / r) ** 1.35 * (b.connected === false ? UNCONNECTED_MULT : 1);
-      const e = def.effects;
+      const w = (1 - Math.sqrt(d2) * rec.invR) ** 1.35 * rec.mult;
+      const e = rec.e;
       lv += e.landValueBoost * w;
       gr += e.growthBoost * w;
       og += e.officeGdpBoost * w;
@@ -702,6 +739,12 @@ export class BuildingRegistry {
       industryGdpBoost: clamp(ig, 0, 0.75),
       pollutionDelta: clamp(pd, -0.7, 0.35),
     };
+  }
+
+  // 任意の平面座標 xy (km) における全特別建物の累積ボーナスを評価
+  evaluateAt(xy) {
+    if (this.items.size === 0) return ZERO_EFFECT;
+    return this._evalBucketsAt(this._ensureFxBuckets(), xy[0], xy[1]);
   }
 
   totalUpkeep() {

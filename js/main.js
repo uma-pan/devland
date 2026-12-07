@@ -15,6 +15,7 @@ import {
 } from './model/world.js';
 import { parseCellKey } from './model/grid.js';
 import { stepSimulation, recomputeDerivedState, createSimRunner } from './sim/step.js';
+import { populateModernJapan, modernTerrainTargets } from './model/modernPreset.js';
 import { settleFleet } from './model/fleet.js';
 import { UTILITY_TYPES } from './model/utilities.js';
 import { STOCKS } from './config/rollingStock.js';
@@ -201,9 +202,26 @@ async function restoreGame(data) {
   return g;
 }
 
-async function createNewGame(region = ACTIVE_REGION, difficulty = DEFAULT_DIFFICULTY) {
+async function createNewGame(region = ACTIVE_REGION, difficulty = DEFAULT_DIFFICULTY, { startMode = 'blank' } = {}) {
   applyRegion(region, { moveCamera: true });
   const g = createGameState(region, { difficulty });
+  if (startMode === 'modern') {
+    setLoading('現代の日本（2026年再現）の地形・インフラを構築しています…');
+    const targets = modernTerrainTargets(region).slice(0, region.nationwide ? 16 : 12);
+    await Promise.all([
+      ...region.gateways.map((gw) => ensureAround(gw.lon, gw.lat, 3)),
+      ...targets.map((t) => ensureAround(t.lon, t.lat, t.km)),
+    ]);
+    setLoading('全国の新幹線・高速道路・市街地・ライフラインを配置しています…');
+    populateModernJapan(g, region, { sampleTerrain: true });
+    g.world.mesh.refreshAllTerrain();
+    g.world.mesh.pruneUnbuildable();
+    recomputeDerivedState(g);
+    recordSnapshot(g, { force: true });
+    g.ready = true;
+    log(`🗾 現代の日本（2026年再現・${region.name}）で開始しました（人口 ${people(g.stats.pop)}・${g.world.transit.size}系統）`);
+    return g;
+  }
   setLoading('初期ゲートウェイを用意しています…');
   await Promise.all(region.gateways.map((gw) => ensureAround(gw.lon, gw.lat, 3)));
   recomputeDerivedState(g);
@@ -212,19 +230,32 @@ async function createNewGame(region = ACTIVE_REGION, difficulty = DEFAULT_DIFFIC
   return g;
 }
 
-// 新規ゲーム開始時の地域・難易度選択（Promise で選択結果を返す。D9：地域とサンドボックス）
+// 新規ゲーム開始時の開始スタイル・地域・難易度選択（Promise で選択結果を返す）
 let chosenRegionId = null;
+let chosenStartMode = 'blank';
 function chooseDifficulty() {
   const el = $('newGameModal');
   if (!el) return Promise.resolve(DEFAULT_DIFFICULTY);
   let regionId = ACTIVE_REGION.id;
+  let startMode = chosenStartMode || 'blank';
   const regionHTML = () => REGION_IDS.map((id) => {
     const r = REGIONS[id];
     return `<button type="button" class="region-card${id === regionId ? ' on' : ''}" data-region="${id}"><b>${r.name}</b><small>${r.desc || ''}</small></button>`;
   }).join('');
   el.innerHTML = `<div class="dash-card newgame-card">
     <h2>新しい国土をはじめる</h2>
-    <p class="muted small">白紙のリアル地形に、鉄道・道路・用途地域で街を育てます。地域と難易度を選んでください。</p>
+    <p class="muted small">白紙からの開拓、または今の日本（2026年再現）をベースにした再開発・延伸を選べます。</p>
+    <h3 class="newgame-h">開始スタイル</h3>
+    <div class="startmode-grid">
+      <button type="button" class="region-card${startMode === 'blank' ? ' on' : ''}" data-start="blank">
+        <b>🌱 白紙から開拓</b>
+        <small>人口0・ゲートウェイ港のみの白紙のリアル地形から、ゼロから鉄道・道路・街を築きます。</small>
+      </button>
+      <button type="button" class="region-card${startMode === 'modern' ? ' on' : ''}" data-start="modern">
+        <b>🗾 現代の日本（2026年再現）</b>
+        <small>新幹線・高速道路・都市圏の鉄道網・主要空港・約1億人の市街地が揃った状態から再開発・延伸します。</small>
+      </button>
+    </div>
     <h3 class="newgame-h">地域</h3>
     <div class="region-grid">${regionHTML()}</div>
     <h3 class="newgame-h">難易度</h3>
@@ -240,6 +271,12 @@ function chooseDifficulty() {
   el.hidden = false;
   return new Promise((resolve) => {
     const onClick = (e) => {
+      const sb = e.target.closest('[data-start]');
+      if (sb) {
+        startMode = sb.dataset.start;
+        el.querySelectorAll('[data-start]').forEach((x) => x.classList.toggle('on', x.dataset.start === startMode));
+        return;
+      }
       const rb = e.target.closest('[data-region]');
       if (rb) {
         regionId = rb.dataset.region;
@@ -251,6 +288,7 @@ function chooseDifficulty() {
       el.removeEventListener('click', onClick);
       el.hidden = true;
       chosenRegionId = regionId;
+      chosenStartMode = startMode;
       resolve(b.dataset.diff);
     };
     el.addEventListener('click', onClick);
@@ -1821,12 +1859,12 @@ map.on('load', async () => {
   if (!game) {
     setLoading(null);
     const diff = await chooseDifficulty();
-    game = await createNewGame(chosenRegion(), diff);
+    game = await createNewGame(chosenRegion(), diff, { startMode: chosenStartMode });
     setLoading(null);
     refreshAll();
     map.resize();
-    // 初回は一時停止でチュートリアルを開始（完了済みなら通常どおり再生）
-    if (tutorial.start()) setSpeed(0); else setSpeed(1);
+    // 現代日本モードでは初心者チュートリアルを省いて即プレイ開始
+    if (chosenStartMode !== 'modern' && tutorial.start()) setSpeed(0); else setSpeed(1);
     return;
   }
   setLoading(null);
@@ -2240,11 +2278,11 @@ $('newGameBtn').addEventListener('click', async () => {
   resetViewState();
   await idbDelete(SAVE_KEY);
   const diff = await chooseDifficulty();
-  game = await createNewGame(chosenRegion(), diff);
+  game = await createNewGame(chosenRegion(), diff, { startMode: chosenStartMode });
   renderedDockKey = null;
   setLoading(null);
   refreshAll();
-  if (tutorial.start()) setSpeed(0); else setSpeed(1);
+  if (chosenStartMode !== 'modern' && tutorial.start()) setSpeed(0); else setSpeed(1);
 });
 
 window.addEventListener('beforeunload', saveNow);

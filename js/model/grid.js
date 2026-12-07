@@ -219,6 +219,25 @@ export class MeshGrid {
     return updated;
   }
 
+  // 標高タイル読込後に水域・急峻地（buildable <= 0）と判明したセルを除外する
+  pruneUnbuildable() {
+    let removed = 0;
+    const toRemove = [];
+    for (const cell of this.cells.values()) {
+      const t = cell.terrain;
+      if (t && (t.isWater || t.buildable <= 0)) toRemove.push(cell);
+    }
+    for (let i = 0; i < toRemove.length; i++) {
+      const cell = toRemove[i];
+      this.cells.delete(cell.key);
+      this._byInt.delete(intKey(cell.gx, cell.gy));
+      this._removeFromChunk(cell);
+      removed++;
+    }
+    if (removed > 0) this._zoneVer = (this._zoneVer || 0) + 1;
+    return removed;
+  }
+
   // ゾーニング設定・解除。水域や開発不可（buildable <= 0）のセルは塗らない
   setZone(gx, gy, zone) {
     this._zoneVer = (this._zoneVer || 0) + 1; // 街路到達度の差分更新が「塗り替えあり」を知るため

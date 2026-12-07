@@ -147,6 +147,7 @@ export function createSimRunner(initialGame = null) {
         startSig = '';
         return { done: true, stage: SIM_STAGE_COUNT, result };
       }
+      startSig = worldMutationSig(target);
       return { done: false, stage, result: null };
     },
     // 指定ミリ秒のフレーム予算内で進めるだけ進める（最低1ステージは前進）
