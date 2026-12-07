@@ -1,6 +1,7 @@
 // Stage 3: 地価・需要・250mセル連続成長・生活道路密度のシミュレーション（全セル O(N) 線形処理）
 import { chainIndustryMult, chainPrimaryMult } from '../model/industryChain.js';
 import { LABOR_PARTICIPATION } from '../model/demographics.js';
+import { forestPollutionRelief, forestLvBoost } from '../model/landMods.js';
 import { stepBuildingLevel, occupancyOf } from '../model/buildingLevel.js';
 import { moduleLvBoost } from '../model/modules.js';
 import { MESH_ZONES, TAZ_STRIDE } from '../config/constants.js';
@@ -192,7 +193,7 @@ export function stepLandUse(world, accessInfo, { freezeDev = false, satisfaction
     const dp = world.districts ? world.districts.policyAt(cell.gx, cell.gy) : null;
     const dPoll = dp?.pollution ? 0.6 : 1;
     // 沿道の街路樹・防音壁などで公害が減る（D5）
-    const effPollution = clamp(((ctx.pollution || 0) * pollMult + (bFx ? bFx.pollutionDelta : 0)) * dPoll - (dp?.noTrucks ? 0.05 : 0) + (cell.roadPoll || 0), 0, 0.8);
+    const effPollution = clamp(((ctx.pollution || 0) * pollMult + (bFx ? bFx.pollutionDelta : 0)) * dPoll - (dp?.noTrucks ? 0.05 : 0) + (cell.roadPoll || 0) - forestPollutionRelief(cell.forestNear || 0), 0, 0.8);
     // 駅前高度利用：駅勢圏の住宅・商業・オフィスを高密度化
     const todMult = flags.tod && cell.access.nearestRailNode && (zDef.group === 'R' || zDef.group === 'C' || zDef.group === 'O') ? 1.12 : 1;
 
@@ -207,7 +208,7 @@ export function stepLandUse(world, accessInfo, { freezeDev = false, satisfaction
     const isPollSensitive = zDef.group === 'R' || zDef.group === 'C' || zDef.group === 'O';
     const pen = clamp(0.22 * (cell.congestion || 0) + (isPollSensitive ? effPollution : 0), 0, 0.5);
 
-    const rawLV = BASE_LAND_VALUE * accMult * aggMult * terrainMult * railPrem * bldLvMult * (1 - pen) * (todMult > 1 ? 1.08 : 1) * (dp?.height ? 1.06 : 1) * (1 + (cell.roadLv || 0));
+    const rawLV = BASE_LAND_VALUE * accMult * aggMult * terrainMult * railPrem * bldLvMult * (1 - pen) * (todMult > 1 ? 1.08 : 1) * (dp?.height ? 1.06 : 1) * (1 + (cell.roadLv || 0) + forestLvBoost(cell.forestNear || 0));
     cell.landValue = clamp(Math.round(Number.isFinite(rawLV) ? rawLV : BASE_LAND_VALUE), 5000, 15000000);
 
     // 1.5 住民満足度（通勤・渋滞・環境・公共サービス・鉄道利便）

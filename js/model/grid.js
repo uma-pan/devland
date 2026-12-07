@@ -171,6 +171,12 @@ export class MeshGrid {
     return cell;
   }
 
+  // 整地（D7）のあとに地形属性を取り直す
+  resample(cell) {
+    cell.terrain = sampleTerrain(cell.ll[0], cell.ll[1]);
+    return cell.terrain;
+  }
+
   // 未確定の地形属性を遅延サンプリングで埋める
   refreshTerrain(cell) {
     if (!cell.terrain) {

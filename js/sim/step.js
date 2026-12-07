@@ -14,6 +14,7 @@ import { computeUtilities } from '../model/utilities.js';
 import { computeIndustryChain } from '../model/industryChain.js';
 import { ageCells, computeDemographics } from '../model/demographics.js';
 import { applyRoadsideAmenity } from '../model/roadDetails.js';
+import { applyForest } from '../model/landMods.js';
 
 export function stepSimulation(game) {
   const { world } = game;
@@ -47,6 +48,8 @@ export function stepSimulation(game) {
 
   // Stage 2.6: 道路の付帯設備（街路樹・防音壁など）の沿道への効果
   applyRoadsideAmenity(world);
+  // 植林（D7）：周辺の森の量
+  applyForest(world);
 
   // Stage 3: 地価・需要・250mセル連続成長
   const { demand, tazCtx } = stepLandUse(world, accessInfo, { satisfaction: game.satisfaction?.overall, policy: game.policy });
@@ -95,6 +98,7 @@ export function recomputeDerivedState(game) {
   let accessInfo = computeAccessibility(game.world, network);
   const sat = game.satisfaction?.overall;
   applyRoadsideAmenity(game.world);
+  applyForest(game.world);
   stepLandUse(game.world, accessInfo, { freezeDev: true, satisfaction: sat, policy: game.policy });
   accessInfo = computeAccessibility(game.world, network);
   game.world.services = computeServiceCoverage(game.world, network);

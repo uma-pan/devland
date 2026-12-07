@@ -16,6 +16,7 @@ import { flyoverUpkeepPerYear } from './operations.js';
 import { extrasUpkeepPerYear } from './roadDetails.js';
 import { nodeModulesUpkeepPerYear } from './modules.js';
 import { Districts } from './districts.js';
+import { createLandMods, serializeLandMods, deserializeLandMods } from './landMods.js';
 
 export const SAVE_VERSION = 4;
 
@@ -85,7 +86,7 @@ export function createWorld(region = getRegion(DEFAULT_REGION_ID)) {
       description: gw.description || '',
     });
   }
-  return { mesh, graph, streets, buildings, transit, districts };
+  return createLandMods({ mesh, graph, streets, buildings, transit, districts });
 }
 
 // CS2 風の税率（%・標準10%）と行政サービス予算（%・標準100%）
@@ -158,6 +159,7 @@ export function serializeGame(game) {
     snapshots: game.snapshots || [],
     transit: game.world.transit ? game.world.transit.serialize() : null,
     districts: game.world.districts ? game.world.districts.serialize() : undefined,
+    landMods: serializeLandMods(game.world),
     policy: game.policy || createDefaultPolicy(),
     plans: (game.plans || []).map((p) => ({ ...p, path: p.path.map((q) => [Math.round(q[0] * 1e5) / 1e5, Math.round(q[1] * 1e5) / 1e5]) })),
   };
@@ -194,6 +196,8 @@ export function deserializeGame(raw, { sampleTerrain = true } = {}) {
   game.plans = Array.isArray(data.plans)
     ? data.plans.filter((p) => p && Array.isArray(p.path) && p.path.length >= 2 && typeof p.kind === 'string')
     : [];
+  // 整地・植林（D7）：路線の評価・セルの地形サンプリングより先に整地を有効にする
+  deserializeLandMods(game.world, data.landMods);
   game.world.graph.deserialize(data.graph);
   game.world.mesh.deserialize(data.cells || [], { sample: sampleTerrain });
   if (data.streets) game.world.streets.deserialize(data.streets);

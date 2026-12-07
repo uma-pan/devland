@@ -8,6 +8,7 @@ import { DEPOT_LEVELS } from '../model/fleet.js';
 import { FREIGHT_YARD_COST } from '../model/freight.js';
 import { FLYOVER_COST } from '../model/operations.js';
 import { ROAD_EXTRAS, JUNCTION_OPTIONS, extraCost } from '../model/roadDetails.js';
+import { PLANT_COST, flattenCost, flattenCell, unflattenCell, setForest } from '../model/landMods.js';
 import { MODULES } from '../model/modules.js';
 import { SPECIAL_BUILDINGS, SPECIAL_BUILDING_LIST } from '../config/buildings.js';
 import { suggestFacilityName } from '../config/places.js';
@@ -1398,6 +1399,36 @@ export function createToolController({
       }
       return;
     }
+    // 整地・植林（L:plant / L:cut / L:flat / L:unflat）
+    if (String(opt.zone).startsWith('L:')) {
+      const op = opt.zone.slice(2);
+      for (const [gx, gy] of brushCoords(mesh, ll)) {
+        const key = `L${gx},${gy}`;
+        if (painting.changes.has(key)) continue;
+        let cost = 0, ok = false;
+        if (op === 'plant') {
+          cost = PLANT_COST;
+          if (game.money < cost) { painting.short = true; break; }
+          ok = setForest(game.world, gx, gy, true);
+        } else if (op === 'cut') {
+          ok = setForest(game.world, gx, gy, false);
+        } else if (op === 'flat') {
+          if (game.world.terraform?.has(`${gx},${gy}`)) continue;
+          cost = flattenCost(gx, gy);
+          if (cost == null) continue;
+          if (game.money < cost) { painting.short = true; break; }
+          ok = flattenCell(game.world, gx, gy);
+        } else if (op === 'unflat') {
+          ok = unflattenCell(game.world, gx, gy);
+        }
+        if (!ok) continue;
+        game.money -= cost;
+        painting.cost = (painting.cost || 0) + cost;
+        painting.changes.set(key, { land: op, gx, gy, cost });
+        painting.dirty = true;
+      }
+      return;
+    }
     const targetZone = opt.zone === 'X' ? null : opt.zone;
     const coords = brushCoords(mesh, ll);
     for (const [gx, gy] of coords) {
@@ -1961,9 +1992,31 @@ export function createToolController({
     const p = painting;
     painting = null;
     if (clearBrush) setBrushData(null);
-    if (!p.changes.size) return;
+    if (!p.changes.size) { if (p.short) log('資金が足りません'); return; }
     const game = getGame();
     const entries = [...p.changes.values()];
+    if (entries[0]?.land) {
+      // 整地・植林：Undo で元に戻し、費用も返す
+      const w = game.world;
+      const total = entries.reduce((a, it) => a + (it.cost || 0), 0);
+      const apply = (it, fwd) => {
+        const on = fwd;
+        if (it.land === 'plant') setForest(w, it.gx, it.gy, on);
+        else if (it.land === 'cut') setForest(w, it.gx, it.gy, !on);
+        else if (it.land === 'flat') (on ? flattenCell : unflattenCell)(w, it.gx, it.gy);
+        else if (it.land === 'unflat') (on ? unflattenCell : flattenCell)(w, it.gx, it.gy);
+      };
+      doAction({
+        already: true,
+        cost: total,
+        do: () => { for (const it of entries) apply(it, true); game.money -= total; },
+        undo: () => { for (const it of entries) apply(it, false); game.money += total; },
+      });
+      const names = { plant: '🌲 植林', cut: '🪓 伐採', flat: '⛏️ 整地', unflat: '↩️ 整地を戻す' };
+      log(`${names[entries[0].land]}：${entries.length}セル${total ? `（${formatYen(total)}）` : ''}${p.short ? '・資金が尽きたため途中まで' : ''}`);
+      onChanged({ mesh: true, graph: true, top: true, info: true });
+      return;
+    }
     doAction({
       already: true,
       cost: 0,

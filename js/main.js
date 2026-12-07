@@ -1,4 +1,5 @@
 // devland エントリーポイント：地図・ツール・GISオーバーレイ・統計ダッシュボード・インスペクタの結線
+import { PLANT_COST, FLATTEN_BASE_COST } from './model/landMods.js';
 import { registerBasemap, BASE_SOURCES, BASE_LAYERS } from './basemap.js';
 import { setRefLat } from './geo.js';
 import { ensureAround, ensurePath, ensureTerrain } from './terrain.js';
@@ -32,6 +33,7 @@ import {
   updateBuildingAccessMarkers,
   updateGraphLayers,
   updateDistrictLayer,
+  updateLandModLayer,
   setDistrictEmphasis,
 } from './view/mapLayers.js';
 import { createToolController } from './view/tools.js';
@@ -208,6 +210,7 @@ const streetLodFor = (z) => (z >= 11.3 ? 3 : z >= 10.4 ? 2 : 0);
 
 function refreshMesh({ skipBuildings = false, forceStreets = true } = {}) {
   if (!game?.world?.mesh) return;
+  updateLandModLayer(map, game.world);
   const z = map.getZoom();
   lastMeshMacro = z < 9.5;
   lastBldLod = bldLodFor(z);
@@ -708,9 +711,11 @@ const tools = createToolController({
     if (meshCellsOnly) {
       if (game?.world?.mesh) updateMeshCellsOnly(map, game.world.mesh, { zoom: map.getZoom() });
       if (game?.world?.districts) updateDistrictLayer(map, game.world.districts);
+      if (game?.world) updateLandModLayer(map, game.world);
       return;
     }
     if (game?.world?.districts) updateDistrictLayer(map, game.world.districts);
+    if (game?.world) updateLandModLayer(map, game.world);
     if (game) recomputeDerivedState(game);
     if (mesh) refreshMesh();
     if (graph) refreshGraph();
@@ -915,7 +920,19 @@ function renderDockCardsHTML(tool, opt) {
         <div class="bc-cost" style="color:#64748b">地区ペイント</div>
         <div class="bc-tag">用途地域はそのまま</div>
       </button>`;
-    return zoneCards + clearCard + '<span class="dock-sep"></span>' + dCards + dNew;
+    // 整地・植林（D7）
+    const landCards = [
+      ['L:plant', '🌲', '植林', '#15803d', `${yen(PLANT_COST)}/セル`, '公害を吸収・地価↑', '用途地域のない土地・調整/農に森をつくります。周り約1kmの公害を吸収し、景観で地価が上がります。調整/農の森は林業の原料になります'],
+      ['L:cut', '🪓', '伐採', '#78716c', '無料', '森を消す', '植林した森を消します'],
+      ['L:flat', '⛏️', '整地', '#a16207', `${yen(FLATTEN_BASE_COST)}〜/セル`, '傾斜を平らに', '盛土・切土で地面を平らにします（傾斜が1割に）。開発適性が上がり、道路・鉄道の起伏の費用も下がります。元の傾斜が急なほど高価。海は埋め立てられません'],
+      ['L:unflat', '↩️', '整地を戻す', '#94a3b8', '無料', '元の地形へ', '整地したセルを元の地形に戻します（費用は戻りません）'],
+    ].map(([v, icon, name, color, cost, tag, title]) => `
+      <button type="button" class="bdock-card zone-card" data-dock-opt="zone" data-dock-val="${v}" style="--card-accent:${color}" title="${title}">
+        <div class="bc-top"><span class="bc-icon">${icon}</span><span class="bc-name">${name}</span></div>
+        <div class="bc-cost" style="color:${color}">${cost}</div>
+        <div class="bc-tag">${tag}</div>
+      </button>`).join('');
+    return zoneCards + clearCard + '<span class="dock-sep"></span>' + dCards + dNew + '<span class="dock-sep"></span>' + landCards;
   }
 
   if (tool === 'building') {

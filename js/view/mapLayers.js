@@ -343,7 +343,7 @@ export function initWorldLayers(map) {
 
   initMeshLayers(map);
 
-  for (const id of ['local-streets', 'buildings-3d', 'special-buildings-3d', 'hub-buildings-3d', 'infra-edges', 'infra-nodes', 'infra-crossings', 'passages', 'districts', 'district-lines', 'draft', 'brush', 'snap']) {
+  for (const id of ['local-streets', 'buildings-3d', 'special-buildings-3d', 'hub-buildings-3d', 'infra-edges', 'infra-nodes', 'infra-crossings', 'passages', 'districts', 'district-lines', 'landmods', 'draft', 'brush', 'snap']) {
     if (!map.getSource(id)) {
       const opts = (id === 'buildings-3d' || id === 'local-streets')
         ? { type: 'geojson', data: EMPTY, buffer: 48, tolerance: 0.5 }
@@ -736,6 +736,18 @@ export function initWorldLayers(map) {
       'line-color': '#ffffff',
       'line-width': ['interpolate', ['linear'], ['zoom'], 8, 0.6, 14, 1.8],
       'line-dasharray': [1, 2],
+    },
+  });
+
+  // 整地・植林（D7）：森は濃い緑の点描、整地は砂色
+  map.addLayer({
+    id: 'landmods-fill',
+    type: 'fill',
+    source: 'landmods',
+    paint: {
+      'fill-color': ['match', ['get', 't'], 'forest', '#166534', '#d6b56d'],
+      'fill-opacity': ['match', ['get', 't'], 'forest', 0.5, 0.45],
+      'fill-outline-color': ['match', ['get', 't'], 'forest', '#14532d', '#a16207'],
     },
   });
 
@@ -1436,6 +1448,26 @@ export function updateDistrictLayer(map, districts, { force = false } = {}) {
   }
   map.getSource('districts').setData({ type: 'FeatureCollection', features: fills });
   map.getSource('district-lines').setData({ type: 'FeatureCollection', features: lines });
+}
+
+// 整地・植林（D7）のセル
+let landModSig = '';
+export function updateLandModLayer(map, world, { force = false } = {}) {
+  const src = map.getSource('landmods');
+  if (!src || !world) return;
+  const sig = `${world._landVer || 0}:${world.terraform?.size || 0}:${world.forest?.size || 0}`;
+  if (!force && sig === landModSig) return;
+  landModSig = sig;
+  const feats = [];
+  for (const k of world.terraform?.keys() || []) {
+    const [gx, gy] = k.split(',').map(Number);
+    feats.push({ type: 'Feature', properties: { t: 'flat' }, geometry: { type: 'Polygon', coordinates: [gridBoundsPoly(gx, gy)] } });
+  }
+  for (const k of world.forest || []) {
+    const [gx, gy] = k.split(',').map(Number);
+    feats.push({ type: 'Feature', properties: { t: 'forest' }, geometry: { type: 'Polygon', coordinates: [gridBoundsPoly(gx, gy)] } });
+  }
+  src.setData({ type: 'FeatureCollection', features: feats });
 }
 
 // 地区の塗りを濃く見せる（地区ペイント中・地区オーバーレイ）

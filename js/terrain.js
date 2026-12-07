@@ -1,7 +1,20 @@
 // 国土地理院の標高タイル（dem_png, z10）を必要な所だけ読み込み、任意地点の標高を返す。
 // 海は NaN、まだ読み込んでいない所は undefined。
 
+import { toXY } from './geo.js';
+
 const Z = 10;
+// 整地（D7）：250m セルの key → 平らにした標高(m)。ワールドの terraform マップを参照する
+let terraform = null;
+const CELL = 0.25;
+export function setTerraformMap(m) { terraform = m && m.size !== undefined ? m : null; }
+function flatAt(lon, lat) {
+  if (!terraform || !terraform.size) return undefined;
+  const [x, y] = toXY([lon, lat]);
+  return terraform.get(`${Math.floor(x / CELL)},${Math.floor(y / CELL)}`);
+}
+// 平らにしたセルの傾斜は元の 1 割
+const FLAT_SLOPE_MULT = 0.1;
 const tiles = new Map(); // "x/y" -> Float32Array | 'sea' | null（失敗）
 const pending = new Map(); // "x/y" -> Promise
 
@@ -95,6 +108,15 @@ function toGlobalPixel(lon, lat) {
 
 export function elevation(lon, lat) {
   const [gx, gy] = toGlobalPixel(lon, lat);
+  const h = elevationAtPixel(gx, gy);
+  if (h === undefined || Number.isNaN(h)) return h;
+  const f = flatAt(lon, lat);
+  return f !== undefined ? f : h;
+}
+
+// 整地前の元の標高（整地の費用計算用）
+export function rawElevation(lon, lat) {
+  const [gx, gy] = toGlobalPixel(lon, lat);
   return elevationAtPixel(gx, gy);
 }
 
@@ -145,6 +167,16 @@ function slopeAtPixel(gx, gy, lat, h) {
 
 // 傾斜率（tanθ = 標高差 / 水平距離、非負）。海は NaN、未読込は undefined
 export function slope(lon, lat) {
+  const [gx, gy] = toGlobalPixel(lon, lat);
+  const h = elevationAtPixel(gx, gy);
+  if (h === undefined) return undefined;
+  if (Number.isNaN(h)) return NaN;
+  const s0 = slopeAtPixel(gx, gy, lat, h);
+  return flatAt(lon, lat) !== undefined ? s0 * FLAT_SLOPE_MULT : s0;
+}
+
+// 整地前の元の傾斜
+export function rawSlope(lon, lat) {
   const [gx, gy] = toGlobalPixel(lon, lat);
   const h = elevationAtPixel(gx, gy);
   if (h === undefined) return undefined;
@@ -223,6 +255,8 @@ export function buildable(lon, lat) {
   const h = elevationAtPixel(gx, gy);
   if (h === undefined) return undefined;
   if (Number.isNaN(h)) return 0;
+  const f = flatAt(lon, lat);
+  if (f !== undefined) return buildability(f, slopeAtPixel(gx, gy, lat, h) * FLAT_SLOPE_MULT);
   return buildability(h, slopeAtPixel(gx, gy, lat, h));
 }
 
@@ -234,8 +268,10 @@ export function sampleTerrainBasic(lon, lat) {
   if (Number.isNaN(elev)) {
     return { elev: NaN, slope: NaN, isWater: true, buildable: 0 };
   }
-  const s = slopeAtPixel(gx, gy, lat, elev);
-  return { elev, slope: s, isWater: false, buildable: buildability(elev, s) };
+  const f = flatAt(lon, lat);
+  const s = slopeAtPixel(gx, gy, lat, elev) * (f !== undefined ? FLAT_SLOPE_MULT : 1);
+  const e2 = f !== undefined ? f : elev;
+  return { elev: e2, slope: s, isWater: false, buildable: buildability(e2, s) };
 }
 
 // 250m セルの terrain 属性を一括サンプリングする。未読込なら null
@@ -246,10 +282,12 @@ export function sampleTerrain(lon, lat) {
   if (Number.isNaN(elev)) {
     return { elev: NaN, slope: NaN, isWater: true, waterfront: 0, buildable: 0 };
   }
-  const s = slopeAtPixel(gx, gy, lat, elev);
+  const f = flatAt(lon, lat);
+  const s = slopeAtPixel(gx, gy, lat, elev) * (f !== undefined ? FLAT_SLOPE_MULT : 1);
+  const e2 = f !== undefined ? f : elev;
   const wf = waterfrontAtPixel(gx, gy, lat);
-  const b = buildability(elev, s);
-  return { elev, slope: s, isWater: false, waterfront: wf, buildable: b };
+  const b = buildability(e2, s);
+  return { elev: e2, slope: s, isWater: false, waterfront: wf, buildable: b, flat: f !== undefined };
 }
 
 // テスト用（ヘッドレス検証時に合成標高タイルを注入・リセットする）

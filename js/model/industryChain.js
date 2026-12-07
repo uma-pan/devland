@@ -35,6 +35,8 @@ const GOODS_YIELD = 0.6;
 // セルが産む原料の種類（地形から）
 export function rawItemForCell(cell) {
   if (cell?.zone !== 'A') return null;
+  // 植林した「調整/農」は林業（D7）
+  if (cell.forest) return 'timber';
   const t = cell.terrain || {};
   if ((t.waterfront || 0) > 0.35) return 'fish';
   const s = Number.isFinite(t.slope) ? t.slope : 0;
