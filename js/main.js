@@ -36,6 +36,7 @@ import { createGovPanelController } from './view/govPanel.js';
 import { createCeremonyController } from './view/ceremony.js';
 import { createVehicleLayer } from './view/vehicles.js';
 import { createAudio } from './view/audio.js';
+import { rankSections } from './sim/finance.js';
 import { createTransitLayer } from './view/transitLayer.js';
 import { createLineEditor } from './view/lineEditor.js';
 import { createChirper } from './view/chirper.js';
@@ -355,6 +356,7 @@ function refreshBuildingAccess() {
 function refreshGraph({ force = true } = {}) {
   if (!game?.world?.graph) return;
   updateGraphLayers(map, game.world.graph, { force });
+  if (activeOverlay === 'profit' || activeOverlay === 'ridership') renderOverlayLegend();
   refreshBuildingAccess();
   transitLayer.update(game.world);
   demandLayer.update(game.world);
@@ -1167,8 +1169,50 @@ function renderOverlayLegend() {
   el.hidden = false;
   el.innerHTML = `<div class="lg-title">${def.legendTitle}</div>
     <div class="lg-bar" style="background:${def.gradient}"></div>
-    <div class="lg-scale"><span>${def.minLabel}</span><span>${def.maxLabel}</span></div>`;
+    <div class="lg-scale"><span>${def.minLabel}</span><span>${def.maxLabel}</span></div>${sectionRankingHTML(def.id)}`;
 }
+
+// 収益・乗車率オーバーレイ：駅間区間のランキング（クリックでその区間へ移動して詳細表示）
+let rankedSections = [];
+function sectionRankingHTML(mode) {
+  rankedSections = [];
+  if ((mode !== 'profit' && mode !== 'ridership') || !game?.world?.transit) return '';
+  const all = rankSections(game.world.graph, game.world.transit);
+  if (!all.length) return '<div class="lg-rank muted">運行系統がまだありません</div>';
+  const pct = (v) => `${Math.round(v * 100)}%`;
+  const groups = [];
+  if (mode === 'profit') {
+    const red = all.filter((x) => x.profit < 0).sort((a, b) => a.profit - b.profit).slice(0, 3);
+    const black = all.filter((x) => x.profit >= 0).sort((a, b) => b.profit - a.profit).slice(0, 3);
+    const nRed = all.filter((x) => x.profit < 0).length;
+    groups.push([`赤字区間 ${nRed}/${all.length}`, red, (x) => `<b class="neg">${yen(x.profit)}</b>`]);
+    groups.push(['黒字の稼ぎ頭', black, (x) => `<b class="pos">+${yen(x.profit)}</b>`]);
+  } else {
+    const hot = all.filter((x) => x.lf >= 0.9).sort((a, b) => b.lf - a.lf).slice(0, 3);
+    const idle = all.filter((x) => x.lf < 0.25).sort((a, b) => a.lf - b.lf).slice(0, 3);
+    groups.push(['混雑している区間', hot, (x) => `<b class="neg">${pct(x.lf)}</b> <small>${people(x.pax)}/日</small>`]);
+    groups.push(['空いている区間', idle, (x) => `<b>${pct(x.lf)}</b> <small>${people(x.pax)}/日</small>`]);
+  }
+  let html = '';
+  for (const [title, list, val] of groups) {
+    html += `<div class="lg-rank-t">${title}</div>`;
+    if (!list.length) { html += '<div class="lg-rank muted">なし</div>'; continue; }
+    for (const x of list) {
+      const i = rankedSections.push(x) - 1;
+      html += `<button type="button" class="lg-rank" data-sec="${i}" title="${esc(x.lines.join('・'))}・${x.km.toFixed(1)}km"><span>${esc(x.name)}</span><em>${val(x)}</em></button>`;
+    }
+  }
+  return html;
+}
+$('overlayLegend')?.addEventListener('click', (e) => {
+  const b = e.target.closest('[data-sec]');
+  if (!b) return;
+  const x = rankedSections[Number(b.dataset.sec)];
+  if (!x) return;
+  map.flyTo({ center: x.ll, zoom: Math.max(map.getZoom(), 13.5), duration: 700 });
+  selected = { kind: 'edge', id: x.edgeIds[Math.floor(x.edgeIds.length / 2)] };
+  refreshInfo();
+});
 
 function selectOverlay(modeId) {
   activeOverlay = modeId;

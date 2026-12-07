@@ -292,13 +292,20 @@ function renderEdgeFinance(e, line, formatYen) {
   return `<div class="fin-box">
     <div class="fin-title">${isRail ? '🚃 鉄道事業の収支（年額）' : '🛣️ 有料道路の収支（年額）'}</div>
     ${line && line.edgeIds.length > 1 ? `<div class="fin-line">${esc(line.name)}（${line.lengthKm.toFixed(1)}km・${line.edgeIds.length}区間）</div>` : ''}
-    <dl>
+    ${!line && isRail && e.serviceTph !== undefined && e.sectionProfit != null ? `<dl>
+      ${row('運賃収入', e.revenue, 'plus')}
+      ${row('駅業務費', -e.opCost)}
+      ${row('列車運行費（按分）', -Math.round(e.trainCostAlloc || 0))}
+      ${row('施設維持費', -(e.upkeep || 0))}
+      ${row('区間損益', e.sectionProfit, pl(e.sectionProfit))}
+    </dl>
+    <p class="muted small">列車運行費は、この区間を走る系統の運行費を系統の長さに対する区間の長さで按分しています（地図の「収益」表示と同じ値）。</p>` : `<dl>
       ${row(isRail ? '運賃収入' : '通行料収入', line ? line.revenue : e.revenue, 'plus')}
       ${row('運行費', -(line ? line.opCost : e.opCost))}
       ${row('施設維持費', -(line ? line.upkeep : e.upkeep || 0))}
       ${row('営業損益', line ? line.profit : e.profit, pl(line ? line.profit : e.profit))}
-    </dl>
-    ${(line ? line.profit : e.profit) < 0 ? `<p class="muted small">${isRail ? '利用者が少なく赤字です。沿線の住宅・オフィス開発や駅の追加で需要を育てましょう。' : '交通量が少なく赤字です。ICの追加や沿線の工業・物流開発で利用を増やしましょう。'}</p>` : ''}
+    </dl>`}
+    ${(line ? line.profit : (e.sectionProfit ?? e.profit)) < 0 ? `<p class="muted small">${isRail ? '利用者が少なく赤字です。沿線の住宅・オフィス開発や駅の追加で需要を育てましょう。' : '交通量が少なく赤字です。ICの追加や沿線の工業・物流開発で利用を増やしましょう。'}</p>` : ''}
   </div>`;
 }
 

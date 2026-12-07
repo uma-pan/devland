@@ -7,7 +7,7 @@ import { createGameState, serializeGame, deserializeGame } from '../js/model/wor
 import { stepSimulation, recomputeDerivedState } from '../js/sim/step.js';
 import { computeLineRoute, applyTransitService, autoGenerateLines, serveNewStation, serviceCapacityFor } from '../js/model/lines.js';
 import { computeNetworkState } from '../js/sim/network.js';
-import { lineTrainCost } from '../js/sim/finance.js';
+import { lineTrainCost, rankSections } from '../js/sim/finance.js';
 import { generateChirps } from '../js/sim/chirps.js';
 
 const region = getRegion('hokkaido');
@@ -315,4 +315,30 @@ test('airport ridership scales with the catchment population (realistic air dema
   const perCapitaYear = (ap.ridership * 365) / pop;
   assert.ok(pop > 50000, `pop ${pop}`);
   assert.ok(perCapitaYear > 2 && perCapitaYear < 6, `air trips/person/year ${perCapitaYear.toFixed(2)} (${ap.ridership}/day, pop ${pop})`);
+});
+
+test('区間損益：列車運行費を区間長で按分し、駅間ごとにランキングできる', () => {
+  const { game, g, s, n } = railTown();
+  for (const [gx, gy] of game.world.mesh.gridCoordsInRadius(off(0.5, 0.6), 1.2)) game.world.mesh.setZone(gx, gy, 'R_HIGH');
+  for (const [gx, gy] of game.world.mesh.gridCoordsInRadius(off(0.5, 12.4), 1.0)) game.world.mesh.setZone(gx, gy, 'O_HIGH');
+  const line = game.world.transit.add({ stops: [s.id, n.id], tph: 6 });
+  for (let m = 0; m < 24; m++) stepSimulation(game);
+  const rails = [...g.edges.values()].filter((e) => e.mode === 'rail');
+  const tc = lineTrainCost(game.world.transit.get(line.id));
+  const alloc = rails.reduce((a, e) => a + e.trainCostAlloc, 0);
+  assert.ok(tc > 0 && Math.abs(alloc - tc) / tc < 0.01, `alloc ${alloc} vs ${tc}`);
+  for (const e of rails) assert.equal(e.sectionProfit, Math.round(e.profit - e.trainCostAlloc));
+  const sec = rankSections(g, game.world.transit);
+  assert.equal(sec.length, 2);
+  assert.deepEqual(sec.map((x) => x.name).sort(), ['中駅〜北駅', '南駅〜中駅'].sort());
+  const sum = sec.reduce((a, x) => a + x.profit, 0);
+  assert.ok(Math.abs(sum - rails.reduce((a, e) => a + e.sectionProfit, 0)) <= 2);
+  // 走る系統がない線路は収入ゼロで赤字
+  g.addEdgePath([off(3, 0.4), off(3, 3.4)], 'rail');
+  recomputeDerivedState(game);
+  const idle = [...g.edges.values()].find((e) => e.mode === 'rail' && e.trainCostAlloc === 0 && e.lengthKm > 2);
+  assert.ok(idle && idle.sectionProfit < 0);
+  const f = g.toGeoJSON().edges.features.find((x) => x.properties.id === idle.id).properties;
+  assert.equal(f.rv, 1);
+  assert.ok(f.pk < 0);
 });

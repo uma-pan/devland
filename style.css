@@ -1088,3 +1088,13 @@ body.has-plans .tutorial { top: calc(var(--top) + 64px); }
 .audio-panel .aud-row input { width: 100%; accent-color: var(--ink, #111827); }
 .audio-panel output { text-align: right; font-variant-numeric: tabular-nums; color: var(--muted, #6b7280); }
 .audio-panel p { margin: 6px 0 0; line-height: 1.5; }
+
+#overlayLegend .lg-rank-t { margin: 8px 0 2px; font-weight: 700; font-size: 11px; color: var(--sub); }
+#overlayLegend .lg-rank { display: flex; width: 100%; justify-content: space-between; gap: 8px; padding: 3px 4px; border: 0; background: none; font: inherit; text-align: left; cursor: pointer; border-radius: 4px; }
+#overlayLegend button.lg-rank:hover { background: rgba(15, 23, 42, .06); }
+#overlayLegend .lg-rank span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#overlayLegend .lg-rank b { white-space: nowrap; font-variant-numeric: tabular-nums; }
+#overlayLegend .lg-rank .neg { color: #dc2626; }
+#overlayLegend .lg-rank .pos { color: #15803d; }
+#overlayLegend .lg-rank em { font-style: normal; white-space: nowrap; }
+#overlayLegend .lg-rank em small { color: var(--sub); margin-left: 4px; }

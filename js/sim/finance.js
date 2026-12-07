@@ -194,6 +194,28 @@ function computeTransitLineFinance(graph, transit) {
   return out;
 }
 
+// 区間ごとの損益（収益オーバーレイ用）：区間の収入−駅業務費−維持費から、
+// そこを走る系統の列車運行費を系統長に対する区間長の比で按分して差し引く
+export function allocateSectionProfit(graph, transit, transitLines = []) {
+  for (const e of graph.edges.values()) e.trainCostAlloc = 0;
+  if (transit) {
+    const costOf = new Map(transitLines.map((l) => [l.id, l.trainCost]));
+    for (const line of transit.all()) {
+      if (!line.valid) continue;
+      const tc = costOf.has(line.id) ? costOf.get(line.id) : lineTrainCost(line);
+      const L = line.route.lengthKm || 0;
+      if (!(tc > 0) || !(L > 0)) continue;
+      for (const id of line.route.edgeIds) {
+        const e = graph.getEdge(id);
+        if (e) e.trainCostAlloc += (tc * e.lengthKm) / L;
+      }
+    }
+  }
+  for (const e of graph.edges.values()) {
+    e.sectionProfit = isRevenueEdgeKind(e.kind) ? Math.round((e.profit || 0) - e.trainCostAlloc) : null;
+  }
+}
+
 export function computeTransportFinance(graph, transit = null) {
   let revenue = 0;
   let opCost = 0;
@@ -219,6 +241,7 @@ export function computeTransportFinance(graph, transit = null) {
   const useTransit = !!transit;
   const transitLines = useTransit ? computeTransitLineFinance(graph, transit) : [];
   for (const l of transitLines) opCost += l.trainCost;
+  allocateSectionProfit(graph, transit, transitLines);
 
   const lines = groupLines(graph).filter((edges) => !useTransit || INFRA_EDGES[edges[0].kind]?.mode !== 'rail').map((edges) => {
     let rev = 0, op = 0, up = 0, km = 0, maxFlow = 0, pkm = 0;
@@ -360,4 +383,55 @@ export function annualDebtService(game) {
   let p = 0;
   for (const b of game.bonds || []) p += b.payment * 12;
   return p;
+}
+
+// 駅間区間ごとの損益・乗車率（収益/乗車率オーバーレイの凡例ランキング用）
+// 複数の系統が同じ駅間を走る場合は 1 区間にまとめる
+export function rankSections(graph, transit) {
+  const out = new Map();
+  if (!transit) return [];
+  for (const line of transit.all()) {
+    if (!line.valid) continue;
+    const { nodeIds, edgeIds } = line.route;
+    const st = new Set(line.route.stations || []);
+    let cur = null;
+    const flush = (endNode) => {
+      if (!cur || !cur.edges.length) return;
+      const key = [...cur.edges].sort().join(',');
+      if (!out.has(key)) {
+        let profit = 0, km = 0, lf = 0, pax = 0;
+        for (const id of cur.edges) {
+          const e = graph.getEdge(id);
+          if (!e) continue;
+          profit += e.sectionProfit || 0;
+          km += e.lengthKm || 0;
+          lf = Math.max(lf, e.congestion || 0);
+          pax = Math.max(pax, e.flowPassenger || 0);
+        }
+        const a = graph.getNode(cur.start), b = graph.getNode(endNode);
+        const mid = graph.getEdge(cur.edges[Math.floor(cur.edges.length / 2)]);
+        out.set(key, {
+          name: `${a?.name || '分岐'}〜${b?.name || '分岐'}`,
+          edgeIds: [...cur.edges],
+          lines: [line.name],
+          profit: Math.round(profit),
+          km,
+          pk: km > 0 ? profit / km : 0,
+          lf,
+          pax,
+          ll: mid?.path?.[Math.floor(mid.path.length / 2)] || a?.ll || [0, 0],
+        });
+      } else if (!out.get(key).lines.includes(line.name)) out.get(key).lines.push(line.name);
+    };
+    for (let i = 0; i < edgeIds.length; i++) {
+      if (!cur) cur = { start: nodeIds[i], edges: [] };
+      cur.edges.push(edgeIds[i]);
+      const nx = nodeIds[i + 1];
+      if (st.has(nx) || i === edgeIds.length - 1) {
+        flush(nx);
+        cur = null;
+      }
+    }
+  }
+  return [...out.values()];
 }

@@ -56,6 +56,22 @@ export const OVERLAY_MODES = [
     maxLabel: '混雑(120%+)',
   },
   {
+    id: 'profit',
+    label: '収益',
+    legendTitle: '区間ごとの損益（列車運行費を按分・億円/km/年）',
+    gradient: 'linear-gradient(90deg, #7f1d1d, #dc2626, #fca5a5, #e5e7eb, #86efac, #16a34a, #14532d)',
+    minLabel: '赤字 −3',
+    maxLabel: '+6 黒字',
+  },
+  {
+    id: 'ridership',
+    label: '乗車率',
+    legendTitle: '鉄道の乗車率（色）と断面輸送量（太さ・人/日）',
+    gradient: 'linear-gradient(90deg, #93c5fd, #22c55e, #eab308, #f97316, #dc2626, #7e22ce)',
+    minLabel: '空き(0%)',
+    maxLabel: '超満員(200%)',
+  },
+  {
     id: 'happy',
     label: '満足度',
     legendTitle: '住民満足度（人口のある地区）',
@@ -814,6 +830,44 @@ function applyPaintState(map) {
       break;
     }
 
+    case 'profit':
+    case 'ridership': {
+      // 街は薄く、路線網だけを塗り分ける
+      map.setPaintProperty('mesh-fill', 'fill-color', '#f1f5f9');
+      map.setPaintProperty('mesh-fill', 'fill-opacity', 0.55);
+      if (hasBld) {
+        map.setPaintProperty('buildings-3d', 'fill-extrusion-color', '#e2e8f0');
+        map.setPaintProperty('buildings-3d', 'fill-extrusion-opacity', 0.35);
+      }
+      const isProfit = currentOverlay === 'profit';
+      const target = isProfit ? ['==', ['get', 'rv'], 1] : ['==', ['get', 'mode'], 'rail'];
+      const color = isProfit
+        ? ['case', target, ['interpolate', ['linear'], ['get', 'pk'],
+          -3, '#7f1d1d', -1, '#dc2626', -0.15, '#fca5a5', 0, '#e5e7eb', 0.3, '#86efac', 2, '#16a34a', 6, '#14532d'], '#cbd5e1']
+        : ['case', target, ['interpolate', ['linear'], ['get', 'congestion'],
+          0, '#93c5fd', 0.35, '#22c55e', 0.7, '#eab308', 1.0, '#f97316', 1.4, '#dc2626', 2.0, '#7e22ce'], '#cbd5e1'];
+      // 乗車率：太さ＝断面輸送量（人/日）。収益：有料区間を太く
+      const k = isProfit ? ['case', target, 1, 0] : ['case', target, ['^', ['min', 1, ['/', ['get', 'pax'], 150000]], 0.7], 0];
+      const width = ['interpolate', ['linear'], ['zoom'],
+        7, ['+', 1.2, ['*', k, isProfit ? 2.6 : 7]],
+        14, ['+', 2.5, ['*', k, isProfit ? 6 : 16]]];
+      const casing = ['interpolate', ['linear'], ['zoom'],
+        7, ['+', 2.4, ['*', k, isProfit ? 2.6 : 7]],
+        14, ['+', 4.5, ['*', k, isProfit ? 6 : 16]]];
+      map.setPaintProperty('infra-edges', 'line-color', color);
+      if (map.getLayer('infra-overpass')) map.setPaintProperty('infra-overpass', 'line-color', color);
+      map.setPaintProperty('infra-edges', 'line-width', width);
+      map.setPaintProperty('infra-casing', 'line-width', casing);
+      if (map.getLayer('infra-underground')) {
+        map.setPaintProperty('infra-underground', 'line-color', color);
+        map.setPaintProperty('infra-underground', 'line-width', width);
+      }
+      if (map.getLayer('infra-underground-casing')) map.setPaintProperty('infra-underground-casing', 'line-width', casing);
+      map.setLayoutProperty('infra-rail-ties', 'visibility', 'none');
+      if (map.getLayer('infra-road-divider')) map.setLayoutProperty('infra-road-divider', 'visibility', 'none');
+      break;
+    }
+
     case 'happy':
       map.setPaintProperty('mesh-fill', 'fill-color', HAPPY_EXPR);
       map.setPaintProperty('mesh-fill', 'fill-opacity', 0.8);
@@ -855,10 +909,13 @@ function applyPaintState(map) {
   }
 }
 
+// 月次の交通量・損益で線の塗りが変わるオーバーレイ
+const FLOW_OVERLAYS = new Set(['congestion', 'profit', 'ridership']);
+
 export function setOverlayMode(map, modeId) {
   currentOverlay = modeId;
   applyPaintState(map);
-  if (modeId === 'congestion' && layerState.graphFlowDirty && layerState.graphRef) {
+  if (FLOW_OVERLAYS.has(modeId) && layerState.graphFlowDirty && layerState.graphRef) {
     updateGraphLayers(map, layerState.graphRef, { force: true });
   }
 }
@@ -1174,7 +1231,7 @@ export function updateGraphLayers(map, graph, { force = false } = {}) {
 
   if (!topoChanged) {
     // トポロジー不変の月次更新：混雑率オーバーレイ時のみ infra-edges を再送信し、通常時は 5 ソース全部スキップ
-    if (currentOverlay === 'congestion') {
+    if (FLOW_OVERLAYS.has(currentOverlay)) {
       const { edges } = graph.toGeoJSON();
       map.getSource('infra-edges')?.setData(edges);
       layerState.graphFlowDirty = false;

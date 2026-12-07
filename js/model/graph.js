@@ -833,6 +833,10 @@ export class InfraGraph {
           crossingCount: e.crossingCount || 0,
           flow: e.flowPassenger + e.flowFreight,
           congestion: e.congestion,
+          // 収益・乗車率オーバーレイ：有料区間か、区間損益（億円/km/年）、旅客数（人/日）
+          rv: e.sectionProfit == null ? 0 : 1,
+          pk: e.sectionProfit == null || !(e.lengthKm > 0) ? 0 : Math.round((e.sectionProfit / e.lengthKm / 1e8) * 100) / 100,
+          pax: e.flowPassenger || 0,
         },
         geometry: { type: 'LineString', coordinates: e.path },
       });
