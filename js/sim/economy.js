@@ -77,7 +77,7 @@ export function stepEconomy(game, { demand, traffic = null, tazCtx = null } = {}
       agg = tazCtx.get(`${tx},${ty}`)?.agg || 0;
     }
 
-    const bFx = game.world.buildings ? game.world.buildings.evaluateAt(cell.xy) : null;
+    const bFx = game.world.buildings ? game.world.buildings.evaluateForCell(cell) : null;
     const indUnit = cell.zone === 'I_HEAVY' ? GDP_PER_JOB.industryHeavy : GDP_PER_JOB.industryLight;
     const cGdpPrimary = aJobs * GDP_PER_JOB.agriculture;
     const cGdpSecondary = iJobs * indUnit * (1 + 0.15 * agg + (bFx ? bFx.industryGdpBoost : 0));

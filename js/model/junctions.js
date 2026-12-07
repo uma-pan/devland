@@ -100,20 +100,43 @@ function roadEdges(graph, nodeId) {
   return graph.edgesOf(nodeId).filter((e) => INFRA_EDGES[e.kind]?.mode === 'road');
 }
 
+// ノードの道路上の役割・形式・ランプ構築済み判定を graph._version 単位でキャッシュ
+const jInfoCache = new WeakMap();
+function getJInfoMap(graph) {
+  let entry = jInfoCache.get(graph);
+  if (!entry || entry.ver !== graph._version) {
+    entry = { ver: graph._version, types: new Map(), builtIC: new Map(), forms: new Map() };
+    jInfoCache.set(graph, entry);
+  }
+  return entry;
+}
+
 // ノードの道路上の役割：'intersection'（一般道が3方向以上）/ 'jct'（高速・バイパス同士の分岐）/ 'merge'（ランプの分合流）/ 'ic' / 'none'
 export function junctionType(graph, node) {
   if (!node) return 'none';
   if (node.kind === 'ic') return T_IC;
   if (node.kind !== 'junction') return 'none';
-  const es = roadEdges(graph, node.id);
-  if (es.length < 3) return 'none';
-  // 一般道の高架の取り付け部（地上の側道と高架の本線の分かれ目）
-  if (node.control === 'merge') return T_MERGE;
-  const direct = es.some((e) => INFRA_EDGES[e.kind]?.directAccess);
-  if (direct) return T_INT;
-  // ランプが本線から分かれる・合流する点（プレイヤーが組んだ JCT・IC の部品）
-  if (es.some((e) => INFRA_EDGES[e.kind]?.ramp)) return T_MERGE;
-  return T_JCT;
+  const cache = getJInfoMap(graph);
+  const hit = cache.types.get(node.id);
+  if (hit && hit.ctl === node.control) return hit.t;
+  let count = 0;
+  let direct = false;
+  let hasRamp = false;
+  for (const e of graph.edgesOf(node.id)) {
+    const def = INFRA_EDGES[e.kind];
+    if (def?.mode !== 'road') continue;
+    count++;
+    if (def.directAccess) direct = true;
+    if (def.ramp) hasRamp = true;
+  }
+  let t;
+  if (count < 3) t = 'none';
+  else if (node.control === 'merge') t = T_MERGE;
+  else if (direct) t = T_INT;
+  else if (hasRamp) t = T_MERGE;
+  else t = T_JCT;
+  cache.types.set(node.id, { ctl: node.control, t });
+  return t;
 }
 
 // 交差点に集まる道路の方向（単位ベクトル）
@@ -191,7 +214,13 @@ function legsOk(form, legs) {
 // その地点で選べる形式
 // ランプを実際に組んだ IC（自動設計の IC など）。形式は実際のランプの形で決まるので選択しない
 export function isBuiltIC(graph, node) {
-  return node?.kind === 'ic' && graph.edgesOf(node.id).some((e) => INFRA_EDGES[e.kind]?.ramp);
+  if (node?.kind !== 'ic') return false;
+  const cache = getJInfoMap(graph);
+  const hit = cache.builtIC.get(node.id);
+  if (hit !== undefined) return hit;
+  const res = graph.edgesOf(node.id).some((e) => INFRA_EDGES[e.kind]?.ramp);
+  cache.builtIC.set(node.id, res);
+  return res;
 }
 
 export function formsFor(graph, node) {
@@ -217,9 +246,13 @@ export function defaultForm(graph, node) {
 // 現在の形式（無効な組み合わせ＝道路が増えて3方向→4方向になった等は既定の形式）
 export function formOf(graph, node) {
   if (!node) return 'signal';
+  const cache = getJInfoMap(graph);
+  const hit = cache.forms.get(node.id);
+  if (hit && hit.ctl === node.control) return hit.form;
   const id = ALIASES[node.control] || node.control;
-  if (id && JUNCTION_FORMS[id] && formsFor(graph, node).includes(id)) return id;
-  return defaultForm(graph, node);
+  const form = (id && JUNCTION_FORMS[id] && formsFor(graph, node).includes(id)) ? id : defaultForm(graph, node);
+  cache.forms.set(node.id, { ctl: node.control, form });
+  return form;
 }
 
 // 互換：グラフなしで呼ばれた場合は保存値のみで判定

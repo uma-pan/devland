@@ -363,11 +363,19 @@ const ZERO_EFFECT = Object.freeze({
 // 道路に面していない特別建物の効果倍率（来訪者や従業員がたどり着きにくい）
 export const UNCONNECTED_MULT = 0.5;
 
+const FOOT_CELL_KM = 1.0;
+const INV_FOOT_CELL_KM = 1 / FOOT_CELL_KM;
+const footKey = (bx, by) => (bx + 1048576) * 2097152 + (by + 1048576);
+
 export class BuildingRegistry {
   constructor() {
     this.items = new Map(); // id -> { id, kind, ll, xy, name, _halfFoot, _parts }
     this._seq = 1;
+    this._version = 0;
     this._geoCache = null;
+    this._footCache = null; // { ver, list, buckets }
+    this._cellFxCache = new WeakMap(); // cell -> { ver, fx }
+    this._roadAccessSig = '';
   }
 
   get size() {
@@ -377,7 +385,10 @@ export class BuildingRegistry {
   clear() {
     this.items.clear();
     this._seq = 1;
+    this._version++;
     this._geoCache = null;
+    this._footCache = null;
+    this._roadAccessSig = '';
   }
 
   get(id) {
@@ -394,26 +405,38 @@ export class BuildingRegistry {
     const bid = id || `b${this._seq++}`;
     const num = Number(String(bid).replace(/^b/, ''));
     if (Number.isFinite(num) && num >= this._seq) this._seq = num + 1;
+    const angDeg = Number(angle) || 0;
+    const rad = -(angDeg * Math.PI) / 180;
     const item = {
       id: bid,
       kind,
       ll: [ll[0], ll[1]],
       xy: toXY(ll),
       name: name || def.name,
-      angle: Number(angle) || 0,
+      angle: angDeg,
       connected: true,
       roadName: '',
       _halfFoot: (def.footprintKm || 0.15) * 0.56,
+      _cos: Math.cos(rad),
+      _sin: Math.sin(rad),
       _parts: null,
     };
     this.items.set(bid, item);
+    this._version++;
     this._geoCache = null;
+    this._footCache = null;
+    this._roadAccessSig = '';
     return item;
   }
 
   remove(id) {
     const ok = this.items.delete(id);
-    if (ok) this._geoCache = null;
+    if (ok) {
+      this._version++;
+      this._geoCache = null;
+      this._footCache = null;
+      this._roadAccessSig = '';
+    }
     return ok;
   }
 
@@ -438,19 +461,97 @@ export class BuildingRegistry {
     return false;
   }
 
-  // プロシージャル2.5D建物が特別建物の敷地に食い込まないかチェック（余裕を持たせて既存建物を確実に除去）
-  isInsideFootprint(x, y, padKm = 0.018) {
-    if (this.items.size === 0) return false;
+  _ensureFootIndex() {
+    if (this._footCache && this._footCache.ver === this._version) return this._footCache;
+    const buckets = new Map();
+    const list = [];
     for (const b of this.items.values()) {
-      const half = Math.max(b._halfFoot, 0.085) + padKm + 0.012;
-      let rx = x - b.xy[0], ry = y - b.xy[1];
-      if (b.angle) {
-        const a = -(b.angle * Math.PI) / 180, c = Math.cos(a), sn = Math.sin(a);
-        [rx, ry] = [rx * c - ry * sn, rx * sn + ry * c];
+      if (b._cos === undefined) {
+        const rad = -((b.angle || 0) * Math.PI) / 180;
+        b._cos = Math.cos(rad);
+        b._sin = Math.sin(rad);
       }
-      if (Math.abs(rx) <= half && Math.abs(ry) <= half) return true;
+      const baseHalf = Math.max(b._halfFoot, 0.085) + 0.012;
+      // 回転時の最大半径（余裕込みでセル登録）
+      const reach = (baseHalf + 0.05) * 1.45;
+      const entry = {
+        x: b.xy[0],
+        y: b.xy[1],
+        baseHalf,
+        hasAng: !!b.angle,
+        c: b._cos,
+        sn: b._sin,
+        reach,
+      };
+      list.push(entry);
+      const bx0 = Math.floor((entry.x - reach) * INV_FOOT_CELL_KM);
+      const bx1 = Math.floor((entry.x + reach) * INV_FOOT_CELL_KM);
+      const by0 = Math.floor((entry.y - reach) * INV_FOOT_CELL_KM);
+      const by1 = Math.floor((entry.y + reach) * INV_FOOT_CELL_KM);
+      for (let bx = bx0; bx <= bx1; bx++) {
+        for (let by = by0; by <= by1; by++) {
+          const k = footKey(bx, by);
+          let arr = buckets.get(k);
+          if (!arr) { arr = []; buckets.set(k, arr); }
+          arr.push(entry);
+        }
+      }
+    }
+    this._footCache = { ver: this._version, list, buckets };
+    return this._footCache;
+  }
+
+  // 指定矩形 [x0..x1, y0..y1] 付近に特別建物の敷地が存在し得るかを O(1) で粗判定
+  hasFootprintNearBox(x0, y0, x1, y1, padKm = 0.018) {
+    if (this.items.size === 0) return false;
+    const { buckets } = this._ensureFootIndex();
+    const bx0 = Math.floor((x0 - padKm) * INV_FOOT_CELL_KM);
+    const bx1 = Math.floor((x1 + padKm) * INV_FOOT_CELL_KM);
+    const by0 = Math.floor((y0 - padKm) * INV_FOOT_CELL_KM);
+    const by1 = Math.floor((y1 + padKm) * INV_FOOT_CELL_KM);
+    for (let bx = bx0; bx <= bx1; bx++) {
+      for (let by = by0; by <= by1; by++) {
+        const arr = buckets.get(footKey(bx, by));
+        if (!arr) continue;
+        for (let i = 0; i < arr.length; i++) {
+          const e = arr[i];
+          const r = e.reach + padKm;
+          if (e.x + r >= x0 && e.x - r <= x1 && e.y + r >= y0 && e.y - r <= y1) return true;
+        }
+      }
     }
     return false;
+  }
+
+  // プロシージャル2.5D建物が特別建物の敷地に食い込まないかチェック（空間バケットで O(1)）
+  isInsideFootprint(x, y, padKm = 0.018) {
+    if (this.items.size === 0) return false;
+    const { buckets } = this._ensureFootIndex();
+    const arr = buckets.get(footKey(Math.floor(x * INV_FOOT_CELL_KM), Math.floor(y * INV_FOOT_CELL_KM)));
+    if (!arr) return false;
+    for (let i = 0; i < arr.length; i++) {
+      const e = arr[i];
+      const half = e.baseHalf + padKm;
+      let rx = x - e.x;
+      let ry = y - e.y;
+      if (e.hasAng) {
+        const nx = rx * e.c - ry * e.sn;
+        ry = rx * e.sn + ry * e.c;
+        rx = nx;
+      }
+      if (rx >= -half && rx <= half && ry >= -half && ry <= half) return true;
+    }
+    return false;
+  }
+
+  // セル単位の累積ボーナス評価（建物追加・撤去・道路接続変化がない間は O(1) キャッシュ返却）
+  evaluateForCell(cell) {
+    if (this.items.size === 0) return ZERO_EFFECT;
+    const hit = this._cellFxCache.get(cell);
+    if (hit && hit.ver === this._version) return hit.fx;
+    const fx = this.evaluateAt(cell.xy);
+    this._cellFxCache.set(cell, { ver: this._version, fx });
+    return fx;
   }
 
   // 任意の平面座標 xy (km) における全特別建物の累積ボーナスを評価
@@ -554,6 +655,11 @@ export class BuildingRegistry {
 
   // 各建物が道路に面しているか判定（面していない建物は効果・雇用・来訪者が半減）
   updateRoadAccess(world) {
+    if (this.items.size === 0) return false;
+    const gVer = world?.graph?._version ?? -1;
+    const stCnt = world?.streets?.segmentCount ?? 0;
+    const sig = `${this._version}:${gVer}:${stCnt}`;
+    if (this._roadAccessSig === sig) return false;
     let changed = false;
     for (const b of this.items.values()) {
       const r = buildingRoadAccess(world, b);
@@ -561,6 +667,8 @@ export class BuildingRegistry {
       b.connected = r.connected;
       b.roadName = r.name || '';
     }
+    if (changed) this._version++;
+    this._roadAccessSig = `${this._version}:${gVer}:${stCnt}`;
     return changed;
   }
 
@@ -591,18 +699,76 @@ export function hubFootprintPreview(kind, ll, angleDeg = 0) {
   return out;
 }
 
-// 港湾・空港の敷地内に既存プロシージャル建物が重ならないよう判定する
-export function isInsideHubFootprint(graph, x, y, padKm = 0.015) {
-  if (!graph?.nodes || graph.nodes.size === 0) return false;
+// ハブ（港湾・空港）の事前抽出＋回転三角関数キャッシュ（全ノード反復・毎回の cos/sin を排除）
+const hubCacheByGraph = new WeakMap();
+function getHubFootprints(graph) {
+  if (!graph?.nodes || graph.nodes.size === 0) return null;
+  const ver = graph._version ?? -1;
+  let cached = hubCacheByGraph.get(graph);
+  if (cached && cached.ver === ver) {
+    // 角度が直接変更された場合も検知
+    let angOk = true;
+    for (let i = 0; i < cached.items.length; i++) {
+      if ((cached.items[i].node.angle || 0) !== cached.items[i].angDeg) { angOk = false; break; }
+    }
+    if (angOk) return cached;
+  }
+  const items = [];
   for (const node of graph.nodes.values()) {
     const fp = HUB_FOOTPRINTS[node.kind];
     if (!fp) continue;
     const xy = node.xy || toXY(node.ll);
-    // 敷地の向きに合わせてローカル座標へ
-    const a = -((node.angle || 0) * Math.PI) / 180;
-    const rx = x - xy[0], ry = y - xy[1];
-    const lx = rx * Math.cos(a) - ry * Math.sin(a), ly = rx * Math.sin(a) + ry * Math.cos(a);
-    if (Math.abs(lx) <= fp.hw + padKm && Math.abs(ly) <= fp.hd + padKm) {
+    const angDeg = node.angle || 0;
+    const a = -(angDeg * Math.PI) / 180;
+    const maxR = Math.hypot(fp.hw, fp.hd) + 0.05;
+    items.push({
+      node,
+      x: xy[0],
+      y: xy[1],
+      hw: fp.hw,
+      hd: fp.hd,
+      angDeg,
+      hasAng: !!angDeg,
+      c: Math.cos(a),
+      sn: Math.sin(a),
+      maxR,
+    });
+  }
+  cached = { ver, items, geo: null };
+  hubCacheByGraph.set(graph, cached);
+  return cached;
+}
+
+// 矩形 [x0..x1, y0..y1] 付近に港湾・空港の敷地が存在し得るかを O(ハブ数) で粗判定
+export function hasHubNearBox(graph, x0, y0, x1, y1, padKm = 0.015) {
+  const hc = getHubFootprints(graph);
+  if (!hc || hc.items.length === 0) return false;
+  const items = hc.items;
+  for (let i = 0; i < items.length; i++) {
+    const h = items[i];
+    const r = h.maxR + padKm;
+    if (h.x + r >= x0 && h.x - r <= x1 && h.y + r >= y0 && h.y - r <= y1) return true;
+  }
+  return false;
+}
+
+// 港湾・空港の敷地内に既存プロシージャル建物が重ならないよう判定する
+export function isInsideHubFootprint(graph, x, y, padKm = 0.015) {
+  const hc = getHubFootprints(graph);
+  if (!hc || hc.items.length === 0) return false;
+  const items = hc.items;
+  for (let i = 0; i < items.length; i++) {
+    const h = items[i];
+    const rx = x - h.x;
+    const ry = y - h.y;
+    const r = h.maxR + padKm;
+    if (rx < -r || rx > r || ry < -r || ry > r) continue;
+    let lx = rx, ly = ry;
+    if (h.hasAng) {
+      lx = rx * h.c - ry * h.sn;
+      ly = rx * h.sn + ry * h.c;
+    }
+    if (Math.abs(lx) <= h.hw + padKm && Math.abs(ly) <= h.hd + padKm) {
       return true;
     }
   }
@@ -611,11 +777,13 @@ export function isInsideHubFootprint(graph, x, y, padKm = 0.015) {
 
 // 港湾・空港ノード（初期ゲートウェイ含む）の 2.5D 複合施設モデル（埠頭・ガントリークレーン・滑走路・管制塔等）
 export function buildHubBuildingsGeoJSON(graph) {
+  const hc = getHubFootprints(graph);
+  if (!hc) return { type: 'FeatureCollection', features: [] };
+  if (hc.geo) return hc.geo;
   const features = [];
-  if (!graph?.nodes) return { type: 'FeatureCollection', features };
 
-  for (const node of graph.nodes.values()) {
-    if (node.kind !== 'port' && node.kind !== 'airport') continue;
+  for (let idx = 0; idx < hc.items.length; idx++) {
+    const node = hc.items[idx].node;
     const [cx, cy] = node.xy || toXY(node.ll);
     const ang = ((node.angle || 0) * Math.PI) / 180;
     const pushBox = (dx, dy, w, d, h, base, color) => {
@@ -689,6 +857,7 @@ export function buildHubBuildingsGeoJSON(graph) {
     }
   }
 
-  return { type: 'FeatureCollection', features };
+  hc.geo = { type: 'FeatureCollection', features };
+  return hc.geo;
 }
 

@@ -159,9 +159,11 @@ export function computeAccessibility(world, network) {
     }
   }
 
-  // 3. 上位層：拠点 Node 単位で Hansen 型重力ポテンシャルを算出（O(M^2)）
+  // 3. 上位層：拠点 Node 単位で Hansen 型重力ポテンシャルを算出（O(M^2)・型付き配列直接参照）
   const M = accessNodes.length;
+  const { nodeToIdx, byMode } = network.indexed;
   const nodeIds = new Array(M);
+  const nodeIdxs = new Int32Array(M);
   const vJobsArr = new Float64Array(M);
   const vPopArr = new Float64Array(M);
   const vFreightArr = new Float64Array(M);
@@ -169,6 +171,7 @@ export function computeAccessibility(world, network) {
   for (let j = 0; j < M; j++) {
     const v = accessNodes[j];
     nodeIds[j] = v.id;
+    nodeIdxs[j] = nodeToIdx.get(v.id) ?? -1;
     const st = nodeStats.get(v.id);
     const ext = externalHubWeights(v);
     vJobsArr[j] = (st ? st.jobs : 0) + ext.jobs;
@@ -179,24 +182,26 @@ export function computeAccessibility(world, network) {
 
   /** @type {Map<string, { jobRaw: number, marketRaw: number, freightRaw: number }>} */
   const nodePotentials = new Map();
-  const matMulti = network.matrices.multimodal;
-  const matRoad = network.matrices.road;
+  const matMulti = byMode.multimodal;
+  const matRoad = byMode.road;
 
   for (let i = 0; i < M; i++) {
     const uId = nodeIds[i];
-    const rowMulti = matMulti.get(uId);
-    const rowRoad = matRoad.get(uId);
+    const uIdx = nodeIdxs[i];
+    const distMulti = matMulti.get(uIdx)?.dist;
+    const distRoad = matRoad.get(uIdx)?.dist;
     let jobRaw = 0;
     let marketRaw = 0;
     let freightRaw = 0;
 
-    if (rowMulti) {
+    if (distMulti) {
       for (let j = 0; j < M; j++) {
         const vj = vJobsArr[j];
         const vp = vPopArr[j];
         if (vj <= 0 && vp <= 0) continue;
-        const tMulti = i === j ? 0 : rowMulti.get(nodeIds[j]);
-        if (tMulti === undefined) continue;
+        const vIdx = nodeIdxs[j];
+        const tMulti = i === j ? 0 : distMulti[vIdx];
+        if (!Number.isFinite(tMulti)) continue;
         if (vj > 0) jobRaw += vj * Math.exp(-LAMBDA_JOB * tMulti);
         if (vp > 0) marketRaw += vp * Math.exp(-LAMBDA_MARKET * tMulti);
       }
@@ -204,9 +209,9 @@ export function computeAccessibility(world, network) {
 
     for (let k = 0; k < freightIdx.length; k++) {
       const j = freightIdx[k];
-      const vId = nodeIds[j];
-      const tMulti = i === j ? 0 : (rowMulti?.get(vId) ?? Infinity);
-      const tRoad = i === j ? 0 : (rowRoad?.get(vId) ?? Infinity);
+      const vIdx = nodeIdxs[j];
+      const tMulti = i === j ? 0 : (distMulti ? distMulti[vIdx] : Infinity);
+      const tRoad = i === j ? 0 : (distRoad ? distRoad[vIdx] : Infinity);
       const tBest = tRoad < tMulti ? tRoad : tMulti;
       if (Number.isFinite(tBest)) {
         freightRaw += vFreightArr[j] * Math.exp(-LAMBDA_FREIGHT * tBest);

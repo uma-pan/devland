@@ -3,7 +3,7 @@ import { toXY, toLL, kmPerDegLon } from '../geo.js';
 import { sampleTerrain } from '../terrain.js';
 import { CELL_KM, TAZ_STRIDE, MESH_ZONES } from '../config/constants.js';
 import { BLD_PAL, emitProceduralBuilding } from './proceduralBuildings.js';
-import { isInsideHubFootprint } from './buildings.js';
+import { isInsideHubFootprint, hasHubNearBox } from './buildings.js';
 
 const KM_PER_DEG_LAT = 110.574;
 
@@ -540,13 +540,18 @@ export class MeshGrid {
       const cong = cell.congestion || 0;
       const buildable = cell.terrain ? cell.terrain.buildable : 1;
       const cellKeyStr = cell.key;
+      const happyVal = cell.pop > 0 && Number.isFinite(cell.happy) ? Math.round(cell.happy * 100) / 100 : -1;
+      const checkSpecial = hasSpecial && buildings.hasFootprintNearBox(x0, y0, x0 + CELL_KM, y0 + CELL_KM, 0.015);
+      const checkHubs = hasHubs && hasHubNearBox(graph, x0, y0, x0 + CELL_KM, y0 + CELL_KM, 0.015);
 
       const pushBox = (bx0, by0, bx1, by1, heightM, baseM, color) => {
         if (heightM <= baseM + 0.5 || features.length >= maxFeatures) return;
-        const cx = (bx0 + bx1) * 0.5;
-        const cy = (by0 + by1) * 0.5;
-        if (hasSpecial && buildings.isInsideFootprint(cx, cy, 0.015)) return;
-        if (hasHubs && isInsideHubFootprint(graph, cx, cy, 0.015)) return;
+        if (checkSpecial || checkHubs) {
+          const cx = (bx0 + bx1) * 0.5;
+          const cy = (by0 + by1) * 0.5;
+          if (checkSpecial && buildings.isInsideFootprint(cx, cy, 0.015)) return;
+          if (checkHubs && isInsideHubFootprint(graph, cx, cy, 0.015)) return;
+        }
         const lon0 = bx0 * invLon, lat0 = by0 * invLat;
         const lon1 = bx1 * invLon, lat1 = by1 * invLat;
         const sw = [lon0, lat0];
@@ -562,7 +567,7 @@ export class MeshGrid {
             access: accessScore,
             cong,
             buildable,
-            happy: cell.pop > 0 && Number.isFinite(cell.happy) ? Math.round(cell.happy * 100) / 100 : -1,
+            happy: happyVal,
             h: Math.round(heightM * 10) / 10,
             base: Math.round(baseM * 10) / 10,
             color,

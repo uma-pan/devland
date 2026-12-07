@@ -177,7 +177,7 @@ export function stepLandUse(world, accessInfo, { freezeDev = false, satisfaction
     const waterfront = t ? t.waterfront : 0;
 
     // 特別建物・ランドマークの周辺効果（公園の公害緩和・病院の住宅成長・庁舎/タワーの地価向上）
-    const bFx = world.buildings ? world.buildings.evaluateAt(cell.xy) : null;
+    const bFx = world.buildings ? world.buildings.evaluateForCell(cell) : null;
     const effPollution = clamp((ctx.pollution || 0) * pollMult + (bFx ? bFx.pollutionDelta : 0), 0, 0.8);
     // 駅前高度利用：駅勢圏の住宅・商業・オフィスを高密度化
     const todMult = flags.tod && cell.access.nearestRailNode && (zDef.group === 'R' || zDef.group === 'C' || zDef.group === 'O') ? 1.12 : 1;
