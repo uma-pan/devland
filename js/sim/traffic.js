@@ -2,6 +2,7 @@
 import { INFRA_NODES } from '../config/constants.js';
 import { MAX_WAIT_MIN } from '../config/transit.js';
 import { updateJunctionLoads } from '../model/junctions.js';
+import { buildFreightNetwork, railFreightOption, roadAccess, freightVolume, TRUCK_TONS, FREIGHT_YEN_PER_TKM } from '../model/freight.js';
 import { normalizeFareSystem, DEFAULT_FARE_SYSTEM, tripFare, stationZones, zonesCrossed, UTIL_PER_YEN, RAIL_DETOUR } from '../model/fares.js';
 import { TRANSIT_FARES } from '../config/progression.js';
 import { llToGrid } from '../model/grid.js';
@@ -452,24 +453,34 @@ export function stepTraffic(world, network, accessInfo, { policy = null } = {}) 
     }
   }
 
-  // 2. 貨物トリップ配分（工業ノード → 最寄り港湾・空港）
+  // 2. 貨物トリップ配分（工業・農業 → 最寄りの港湾・空港・物流拠点）
+  //    貨物系統（貨物列車）が使えれば、横持ちトラック＋鉄道に一部が移る
   const freightHubs = [];
   for (let i = 0; i < accessNodes.length; i++) {
     const n = accessNodes[i];
     if (n.kind === 'port' || n.kind === 'airport') {
       const idx = nodeToIdx.get(n.id);
-      if (idx !== undefined) freightHubs.push({ node: n, idx });
+      if (idx !== undefined) freightHubs.push({ node: n, idx, x: n.xy[0], y: n.xy[1] });
     }
   }
+  // 物流拠点（特別建物）：最寄りの道路ノードで受ける
+  for (const b of world.buildings ? world.buildings.all() : []) {
+    if (b.kind !== 'logistics') continue;
+    const ra = roadAccess(graph, b.ll, nodeToIdx, 2);
+    if (ra) freightHubs.push({ node: b, idx: ra.idx, x: b.xy[0], y: b.xy[1], logistics: b });
+  }
+  for (const h of freightHubs) if (h.logistics) h.logistics.freightIn = 0;
   const airFreight = new Map();
+  const freightNet = buildFreightNetwork(world, nodeToIdx);
+  let freightTotal = 0, freightRail = 0;
   if (freightHubs.length) {
     for (let i = 0; i < activeCount; i++) {
       const O = activeNodes[i];
-      if (O.st.industry <= 10) continue;
+      const freightVol = freightVolume(O.st);
+      if (freightVol <= 6) continue;
       const roadTree = matRoad.get(O.idx);
       if (!roadTree) continue;
       const distRoad = roadTree.dist;
-      const freightVol = O.st.industry * 0.65;
       let bestHub = null;
       let bestTime = Infinity;
       for (let k = 0; k < freightHubs.length; k++) {
@@ -477,14 +488,36 @@ export function stepTraffic(world, network, accessInfo, { policy = null } = {}) 
         const t = distRoad[h.idx];
         if (t < bestTime) { bestTime = t; bestHub = h; }
       }
-      if (bestHub && Number.isFinite(bestTime)) {
-        if (bestHub.idx !== O.idx) {
-          getBuf(freightDemandBySrc, O.idx)[bestHub.idx] += freightVol;
-        }
-        if (bestHub.node.kind === 'airport') airFreight.set(bestHub.node.id, (airFreight.get(bestHub.node.id) || 0) + freightVol);
-        else nodeRideArr[bestHub.idx] += freightVol;
+      if (!bestHub || !Number.isFinite(bestTime)) continue;
+      freightTotal += freightVol;
+      let railVol = 0;
+      const opt = freightNet.length ? railFreightOption(freightNet, distRoad, bestHub, bestTime) : null;
+      if (opt) {
+        railVol = Math.min(freightVol * opt.share, opt.fl.line.freightCapDay - opt.fl.used);
+        if (railVol > 0.5) {
+          opt.fl.used += railVol;
+          opt.fl.line.freightVolDay += railVol;
+          opt.fl.line.freightTkmDay += railVol * TRUCK_TONS * opt.railKm;
+          freightRail += railVol;
+          // 発地 → 貨物ホームの横持ちトラック
+          if (opt.tO.roadIdx !== O.idx) getBuf(freightDemandBySrc, O.idx)[opt.tO.roadIdx] += railVol;
+        } else railVol = 0;
       }
+      const roadVol = freightVol - railVol;
+      if (bestHub.idx !== O.idx && roadVol > 0) {
+        getBuf(freightDemandBySrc, O.idx)[bestHub.idx] += roadVol;
+      }
+      if (bestHub.node.kind === 'airport') airFreight.set(bestHub.node.id, (airFreight.get(bestHub.node.id) || 0) + freightVol);
+      else if (bestHub.node.kind === 'port') nodeRideArr[bestHub.idx] += freightVol;
+      if (bestHub.logistics) bestHub.logistics.freightIn = (bestHub.logistics.freightIn || 0) + freightVol;
     }
+  }
+  for (const fl of freightNet) {
+    fl.line.freightRevenue = Math.round(fl.line.freightTkmDay * FREIGHT_YEN_PER_TKM * 365);
+    fl.line.freightLoad = fl.line.freightCapDay > 0 ? fl.line.freightVolDay / fl.line.freightCapDay : 0;
+  }
+  for (const line of world.transit?.all() || []) {
+    if (!freightNet.some((fl) => fl.line === line)) { line.freightVolDay = 0; line.freightTkmDay = 0; line.freightRevenue = 0; line.freightLoad = 0; }
   }
 
   // 2.3 路線バスの 1 日の利用者（片道 1 乗車）を EMA で平滑
@@ -585,6 +618,7 @@ export function stepTraffic(world, network, accessInfo, { policy = null } = {}) 
     nodeOutflow,
     originMode,
     fares,
+    freight: { total: Math.round(freightTotal), rail: Math.round(freightRail), share: freightTotal > 0 ? freightRail / freightTotal : 0, lines: freightNet.length },
   };
 }
 

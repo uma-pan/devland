@@ -96,7 +96,7 @@ export function computeAccessibility(world, network) {
   /** @type {Map<string, { pop: number, jobs: number, commercial: number, office: number, industry: number, cellCount: number }>} */
   const nodeStats = new Map();
   for (let i = 0; i < accessNodes.length; i++) {
-    nodeStats.set(accessNodes[i].id, { pop: 0, jobs: 0, commercial: 0, office: 0, industry: 0, cellCount: 0 });
+    nodeStats.set(accessNodes[i].id, { pop: 0, jobs: 0, commercial: 0, office: 0, industry: 0, agriculture: 0, cellCount: 0 });
   }
 
   for (const cell of mesh.cells.values()) {
@@ -154,6 +154,7 @@ export function computeAccessibility(world, network) {
         st.commercial += cell.jobs.commercial || 0;
         st.office += cell.jobs.office || 0;
         st.industry += cell.jobs.industry || 0;
+        st.agriculture += cell.jobs.agriculture || 0;
         st.cellCount++;
       }
     }

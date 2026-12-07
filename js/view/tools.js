@@ -5,6 +5,7 @@ import { corridorFrom, projectOnCorridor, planParallel, commitParallel, snapSToN
 import { INFRA_EDGES, INFRA_NODES, INFRA_GRADES, MESH_ZONES } from '../config/constants.js';
 import { PASSAGE_KINDS, passageCost, passageLengthKm } from '../model/passages.js';
 import { DEPOT_LEVELS } from '../model/fleet.js';
+import { FREIGHT_YARD_COST } from '../model/freight.js';
 import { SPECIAL_BUILDINGS, SPECIAL_BUILDING_LIST } from '../config/buildings.js';
 import { suggestFacilityName } from '../config/places.js';
 import { evaluateInfraEdge, evaluateUpgradeCost, resolveEdgeGrade } from '../model/cost.js';
@@ -1654,6 +1655,24 @@ export function createToolController({
     return { ok: true, cost };
   }
 
+  // 貨物ホームの併設・撤去
+  function setFreightYard(nodeId, on) {
+    const game = getGame();
+    const g = game?.world?.graph;
+    const n = g?.getNode(nodeId);
+    if (!n || n.kind !== 'station') return { ok: false };
+    const cost = on ? FREIGHT_YARD_COST : 0;
+    if (cost > game.money) {
+      log(`資金が足りません（貨物ホーム ${formatYen(cost)}）`);
+      return { ok: false };
+    }
+    const r = commitGraphAction((gr) => gr.setFreightYard(nodeId, on), cost);
+    if (!r) return { ok: false };
+    log(on ? `🚛 ${n.name}に貨物ホームを併設しました（${formatYen(cost)}）` : `${n.name}の貨物ホームを撤去しました`);
+    onChanged({ graph: true, top: true, info: true });
+    return { ok: true, cost };
+  }
+
   // 乗換連絡通路の建設・撤去
   function buildPassage(a, b, kind) {
     const game = getGame();
@@ -2533,6 +2552,7 @@ export function createToolController({
     upgradeStation,
     buildPassage,
     setDepot,
+    setFreightYard,
     removePassage,
     setJunctionControl,
     buildOverpassAt,

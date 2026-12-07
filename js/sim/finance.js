@@ -159,12 +159,15 @@ function computeTransitLineFinance(graph, transit) {
     const isFerry = line.mode === 'ferry';
     // フェリー：乗船客 × 航路長に応じた運賃（平均で航路の半分を乗ると見なす）
     if (isFerry && line.valid) rev += (line.ferryRiders || 0) * ferryFareYen(line.route.lengthKm / Math.max(1, line.route.ports.length - 1)) * (line.fare || 1) * DAYS_PER_YEAR;
+    // 貨物系統：貨物の運賃収入（トンキロ比例）。旅客は乗せない
+    const isFreight = !!STOCKS[line.stockId]?.freight;
+    if (isFreight && line.valid) rev += line.freightRevenue || 0;
     const trainCost = lineTrainCost(line);
     op += trainCost;
     const km = line.valid ? line.route.lengthKm : 0;
     const midNode = line.valid ? graph.getNode(line.route.nodeIds[Math.floor(line.route.nodeIds.length / 2)]) : graph.getNode(line.stops[0]);
     let riders = isBus ? (line.busRiders || 0) * 2 : isFerry ? (line.ferryRiders || 0) * 2 : 0;
-    if (line.valid && !isBus && !isFerry) {
+    if (line.valid && !isBus && !isFerry && !isFreight) {
       for (const sid of line.route.stations) {
         const n = graph.getNode(sid);
         if (n && n.serviceTph > 0) riders += (n.ridership || 0) * ((line.effTph ?? effectiveTph(line)) / n.serviceTph);
@@ -174,7 +177,10 @@ function computeTransitLineFinance(graph, transit) {
       id: line.id,
       lineId: line.id,
       kind: line.trainKind || 'rail',
-      mode: isBus ? 'bus' : isFerry ? 'ferry' : 'rail',
+      mode: isBus ? 'bus' : isFerry ? 'ferry' : isFreight ? 'freight' : 'rail',
+      freightVol: Math.round(line.freightVolDay || 0),
+      freightCap: line.freightCapDay || 0,
+      freightTkm: Math.round(line.freightTkmDay || 0),
       name: line.name,
       color: line.color,
       tph: line.tph,
@@ -267,7 +273,8 @@ export function computeTransportFinance(graph, transit = null) {
   let busRevenue = 0;
   for (const l of transitLines) {
     opCost += l.trainCost;
-    if (l.mode === 'bus' || l.mode === 'ferry') busRevenue += l.revenue;
+    if (l.mode === 'bus' || l.mode === 'ferry' || l.mode === 'freight') busRevenue += l.revenue;
+    if (l.mode === 'freight') railRevenue += l.revenue;
   }
   revenue += busRevenue;
   allocateSectionProfit(graph, transit, transitLines);

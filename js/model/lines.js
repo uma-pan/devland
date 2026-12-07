@@ -8,6 +8,10 @@ import { STOCKS, SERVICE_TYPES, stocksForKind, lineStockId, trainCapacity, svcTy
 import { lineRunTimes, applyTurnback, applyOvertaking, isLoopLine, edgeRunMin } from './operations.js';
 import { lineStock } from '../config/rollingStock.js';
 import { assignDepots } from './fleet.js';
+
+// 貨物系統（車種が貨物列車）：旅客は乗せず、線路の本数だけ使う
+export const FREIGHT_HOURS_PER_DAY = 16;
+export const isFreightLine = (line) => !!STOCKS[line?.stockId || line?.stock]?.freight;
 import { isBusLine, computeBusRoute, busFeederLinks } from './bus.js';
 import { isFerryLine, computeFerryRoute, ferryLinks } from './ferry.js';
 
@@ -289,6 +293,8 @@ export function applyTransitService(world, { fareScale = 1 } = {}) {
     e._dlW = 0;
     e.lineTimeMult = 1;
     e.lineDelayMin = 0;
+    e.freightTph = 0;
+    e.freightLineIds = [];
   }
   for (const n of graph.nodes.values()) {
     if (n.mode !== 'rail') continue;
@@ -297,6 +303,7 @@ export function applyTransitService(world, { fareScale = 1 } = {}) {
     n.lineIds = [];
     n.fareMult = 1;
     n._fareW = 0;
+    n.freightTph = 0;
   }
   graph.serviceLinks = [];
   if (!transit) return;
@@ -359,6 +366,26 @@ export function applyTransitService(world, { fareScale = 1 } = {}) {
     const eff = Math.round(effectiveTph(line) * (line.turnFactor ?? 1) * 100) / 100;
     line.effTph = eff;
     const stock = lineStock({ ...line, stock: line.stockId });
+    if (stock.freight) {
+      // 貨物列車：線路の本数（容量）は使うが、旅客の輸送力・待ち時間・運賃には入れない
+      const cars = Math.max(1, Math.round(stock.baseCars * (line.consist || 1)));
+      line.freightCapDay = Math.round(eff * FREIGHT_HOURS_PER_DAY * cars * stock.freightPerCar);
+      line.freightTerminals = route.stations.filter((nid) => graph.getNode(nid)?.freightYard);
+      for (const id of route.edgeIds) {
+        const e = graph.getEdge(id);
+        if (!e) continue;
+        e.peakTph += line.tph * (line.turnFactor ?? 1);
+        e.freightTph += eff;
+        if (!e.freightLineIds.includes(line.id)) e.freightLineIds.push(line.id);
+      }
+      for (const nid of line.freightTerminals) {
+        const n = graph.getNode(nid);
+        if (n) n.freightTph += eff;
+      }
+      continue;
+    }
+    line.freightCapDay = 0;
+    line.freightTerminals = [];
     const fareW = line.fare * (1 + surchargeOf(line)) * fareScale;
     const delayPerKm = route.lengthKm > 0 ? (line.passDelayMin || 0) / route.lengthKm : 0;
     for (const id of route.edgeIds) {

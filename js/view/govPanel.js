@@ -427,7 +427,9 @@ export function createGovPanelController({ containerEl, toggleBtnEl, getGame, fo
           <td class="${g.headway.evenness < 0.5 ? 'minus' : 'plus'}" title="${g.headway.stationId ? `${esc(game.world.graph.getNode(g.headway.stationId)?.name || '')}で最大${Math.round(g.headway.maxGap)}分あく` : ''}">${Math.round(g.headway.evenness * 100)}%</td>
           <td class="${g.profit < 0 ? 'minus' : 'plus'}">${g.profit >= 0 ? '+' : ''}${formatYen(g.profit)}</td></tr>`).join('')}</tbody></table></div>
         <p class="muted small" style="margin:4px 0 10px">グループは系統の編集で設定します。「🕒 等間隔に揃える」で発車時刻のずらしを自動で調整できます。</p>` : '';
-    return `${head}${renderFareSystem(game)}${groupBox}
+    const fr = game.stats?.freight;
+    const freightBox = fr && fr.total > 0 ? `<p class="muted small" style="margin:6px 0">🚛 貨物 ${Math.round(fr.total).toLocaleString()} 台/日（トラック換算）のうち <b>${pct(fr.share)}</b> を貨物列車で輸送${fr.lines ? '' : '。貨物ホームのある駅どうしを「コンテナ貨物列車」の系統で結ぶと、トラックを鉄道に移せます'}</p>` : '';
+    return `${head}${renderFareSystem(game)}${freightBox}${groupBox}
       <p class="muted small" style="margin:0 0 8px">系統の営業損益 合計 <b class="${total < 0 ? 'minus' : 'plus'}">${total >= 0 ? '+' : ''}${formatYen(total)}</b>／年（運賃 − 駅・車両運行費 − 線路維持費の按分）</p>
       <div class="admin-table-wrap"><table class="admin-table line-table">
         <thead><tr><th>系統</th><th>延長・駅</th><th title="ラッシュ時（7〜9時・17〜19時）の本数">ラッシュ</th><th title="日中・夜間の本数">日中</th><th title="運賃体系に対する割増・割引（標準＝100%）">割増%</th><th>両数</th><th>利用者</th><th>混雑</th><th>営業損益</th><th></th></tr></thead>
@@ -443,8 +445,8 @@ export function createGovPanelController({ containerEl, toggleBtnEl, getGame, fo
             <td>${num(l, 'tphOff', l.tphOff ?? l.tph, TPH_MIN, TPH_MAX, 1, '日中・夜間の本数（本/時・片道）')}</td>
             <td>${num(l, 'fare', Math.round(l.fare * 100), FARE_MIN * 100, FARE_MAX * 100, 5, '割増・割引（運賃体系の運賃に掛ける。標準＝100%）')}</td>
             <td>${num(l, 'cars', Math.max(1, Math.round(stockOfRow(l).baseCars * l.consist)), 1, stockOfRow(l).maxCars, 1, `編成両数（${stockOfRow(l).name}・最大${stockOfRow(l).maxCars}）`)}</td>
-            <td>${formatPeople(l.riders)}/日</td>
-            <td>${pct(l.maxCong)}</td>
+            ${l.mode === 'freight' ? `<td title="貨物（トラック換算 1台＝10t）／輸送力">🚛 ${l.freightVol.toLocaleString()}台/日</td><td>${pct(l.freightCap ? l.freightVol / l.freightCap : 0)}</td>` : `<td>${formatPeople(l.riders)}/日</td>
+            <td>${pct(l.maxCong)}</td>`}
             <td class="pl-cell"><i class="${l.profit < 0 ? 'neg' : 'pos'}" style="width:${w}%"></i><span class="${l.profit < 0 ? 'minus' : 'plus'}">${l.profit >= 0 ? '+' : ''}${formatYen(l.profit)}</span></td>
             <td><button type="button" class="mini-btn" data-edit-line="${esc(l.lineId)}">編集</button> <button type="button" class="mini-btn" data-del-line="${esc(l.lineId)}" title="廃止">✕</button></td>
           </tr>`;

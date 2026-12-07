@@ -13,6 +13,8 @@ export const STOCKS = {
   brt:        { name: '連節バス（BRT）',    groups: ['bus'],           vmax: 60,  accel: 2.6, decel: 4.0, capPerCar: 115, baseCars: 1,  maxCars: 1,  unit: '台',   costPerCarKm: 700, pricePerCar: 9.0e7, lifeYears: 15, carLenM: 18 },
   ferry:      { name: 'カーフェリー',       groups: ['ferry'],         vmax: 35,  accel: 0.3, decel: 0.4, capPerCar: 600, baseCars: 1,  maxCars: 1,  unit: '隻',   costPerCarKm: 2600, pricePerCar: 4.0e9, lifeYears: 25, carLenM: 120 },
   hydrofoil:  { name: '高速船',             groups: ['ferry'],         vmax: 70,  accel: 0.6, decel: 0.8, capPerCar: 260, baseCars: 1,  maxCars: 1,  unit: '隻',   costPerCarKm: 3400, pricePerCar: 2.2e9, lifeYears: 20, carLenM: 30 },
+  // 貨物列車：旅客は乗せない。freightPerCar はコンテナ車 1 両の積載（トラック換算の台数・1 台 10t）
+  freight:    { name: 'コンテナ貨物列車',   groups: ['conventional'],  vmax: 110, accel: 1.0, decel: 3.0, capPerCar: 0,   baseCars: 20, maxCars: 26, unit: '両',   costPerCarKm: 110, pricePerCar: 6.0e7, lifeYears: 30, carLenM: 20, freight: true, freightPerCar: 2.5 },
   shinkansen: { name: '新幹線電車',         groups: ['shinkansen'],    vmax: 300, accel: 2.6, decel: 4.0, capPerCar: 82,  baseCars: 16, maxCars: 16, unit: '両',   costPerCarKm: 262, pricePerCar: 3.0e8, lifeYears: 20, carLenM: 25 },
 };
 export const STOCK_IDS = Object.keys(STOCKS);
@@ -56,6 +58,7 @@ export function lineStock(line) {
 export function lineStockId(line) {
   return STOCKS[line?.stock] ? line.stock : (DEFAULT_STOCK_FOR_KIND[line?.trainKind] || 'suburban');
 }
+export const isFreightStock = (id) => !!STOCKS[id]?.freight;
 export const lineCars = (line) => Math.max(1, Math.round(lineStock(line).baseCars * (line?.consist || 1)));
 export const trainCapacity = (line) => lineStock(line).capPerCar * lineCars(line);
 export const costPerTrainKm = (line) => lineStock(line).costPerCarKm * lineCars(line);
