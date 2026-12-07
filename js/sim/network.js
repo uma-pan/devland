@@ -50,9 +50,11 @@ class MinHeap {
 // t = t0 * (1 + alpha * (flow / cap)^beta)
 export function updateEdgeEffectiveTimes(graph, { alpha = 0.15, beta = 4, maxRatio = 3.0 } = {}) {
   for (const edge of graph.edges.values()) {
-    const t0 = Number.isFinite(edge.freeFlowTimeMin) && edge.freeFlowTimeMin > 0
+    let t0 = Number.isFinite(edge.freeFlowTimeMin) && edge.freeFlowTimeMin > 0
       ? edge.freeFlowTimeMin
       : (edge.lengthKm / Math.max(10, edge.designSpeedKmh || 40)) * 60;
+    // 鉄道：走る車種の最高速度と追い越し待ち（applyTransitService が書き込む）
+    if (edge.mode === 'rail') t0 = t0 * (edge.lineTimeMult || 1) + (edge.lineDelayMin || 0);
     const ratio = Math.max(0, Math.min(maxRatio, Number.isFinite(edge.congestion) ? edge.congestion : 0));
     edge.effectiveTimeMin = t0 * (1 + alpha * Math.pow(ratio, beta));
   }

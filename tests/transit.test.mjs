@@ -209,7 +209,7 @@ test('consist scales capacity and cost; policies have effects and costs', async 
   const cap1 = [...g.edges.values()].find((e) => e.mode === 'rail').serviceCapacity;
   game.world.transit.update(line.id, { consist: 2 });
   applyTransitService(game.world);
-  assert.equal([...g.edges.values()].find((e) => e.mode === 'rail').serviceCapacity, cap1 * 2);
+  assert.ok(Math.abs([...g.edges.values()].find((e) => e.mode === 'rail').serviceCapacity - cap1 * 2) <= 1, '両数を倍にすると輸送力も倍（丸め誤差 1 人まで）');
   const cost2 = lineTrainCost(line);
   assert.ok(cost2 > cost1 && cost2 < cost1 * 2, `${cost1} → ${cost2}`);
   // 通勤定期割引で実質運賃が下がる

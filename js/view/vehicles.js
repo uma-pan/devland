@@ -3,6 +3,7 @@
 import { toXY, toLL } from '../geo.js';
 import { INFRA_EDGES } from '../config/constants.js';
 import { carsFor } from '../config/transit.js';
+import { lineStock, lineCars } from '../config/rollingStock.js';
 
 const EMPTY = { type: 'FeatureCollection', features: [] };
 const MAX_VEHICLES = 420;
@@ -16,7 +17,8 @@ const PX_PER_SEC_AT_120 = 70;
 
 // 1 往復の運行パターン（駅で停車し、加速→惰行→減速する）。τ（秒）→ 位置 s（km）・速度・力行/制動
 // stopS：駅のキロ程（昇順）。両端は必ず停車点にする
-export function buildRunProfile(stopS, len, vmaxKmh, { accel = 0.83, decel = 0.97, dwell = 20, turn = 45 } = {}) {
+// loop: 環状運転（端で折り返さず、終点＝始点へ戻って一方向に回り続ける）
+export function buildRunProfile(stopS, len, vmaxKmh, { accel = 0.83, decel = 0.97, dwell = 20, turn = 45, loop = false } = {}) {
   const pts = [0];
   for (const s of [...stopS].sort((a, b) => a - b)) if (s > pts[pts.length - 1] + 0.05 && s < len - 0.05) pts.push(s);
   pts.push(Math.max(len, 0.06));
@@ -38,10 +40,10 @@ export function buildRunProfile(stopS, len, vmaxKmh, { accel = 0.83, decel = 0.9
   };
   const addDwell = (s0, dir, d) => { legs.push({ run: false, t0: T, T: d, s0, dir }); T += d; };
   for (let i = 0; i < pts.length - 1; i++) {
-    addDwell(pts[i], 1, i === 0 ? turn : dwell);
+    addDwell(pts[i], 1, i === 0 && !loop ? turn : dwell);
     addRun(pts[i], 1, pts[i + 1] - pts[i]);
   }
-  for (let i = pts.length - 1; i > 0; i--) {
+  for (let i = loop ? 0 : pts.length - 1; i > 0; i--) {
     addDwell(pts[i], -1, i === pts.length - 1 ? turn : dwell);
     addRun(pts[i], -1, pts[i] - pts[i - 1]);
   }
@@ -244,13 +246,19 @@ export function createVehicleLayer(map) {
     const len = cum[xy.length - 1] || 0.001;
     const speedKmh = Math.max(20, (r.lengthKm / Math.max(1, r.timeMin)) * 60);
     const kind = line.trainKind || 'rail';
+    // 車種の最高速度・加減速度で走らせる（線路の設計速度が低ければそちらに合わせる）
+    const stock = lineStock({ ...line, stock: line.stockId || line.stock });
+    let maxDesign = 0;
+    for (const id of r.edgeIds) maxDesign = Math.max(maxDesign, graph.getEdge(id)?.designSpeedKmh || 0);
+    const vmax = Math.min(stock.vmax, maxDesign || stock.vmax, kind === 'tram' ? 40 : Infinity);
+    const opts = { accel: stock.accel / 3.6, decel: stock.decel / 3.6, dwell: kind === 'shinkansen' ? 60 : kind === 'tram' ? 12 : 20, loop: !!line.loop };
+    const stopS = stops.map((x) => x.s);
     const g = {
       sig, path: null, xy, cum, stops, len, speedKmh,
       minLon, maxLon, minLat, maxLat,
-      // 表定速度から最高速度を推定（停車・加減速の分だけ速く走る）
-      profile: buildRunProfile(stops.map((x) => x.s), len, Math.min(kind === 'shinkansen' ? 300 : kind === 'tram' ? 40 : 130, speedKmh * 1.35), {
-        dwell: kind === 'shinkansen' ? 60 : kind === 'tram' ? 12 : 20,
-      }),
+      profile: buildRunProfile(stopS, len, vmax, opts),
+      // 環状の逆回り（外回り）：キロ程を裏返した停車位置で同じ走り方をする
+      profileRev: line.loop ? buildRunProfile(stopS.map((x) => len - x), len, vmax, opts) : null,
     };
     lineGeom.set(line.id, g);
     return g;
@@ -274,13 +282,15 @@ export function createVehicleLayer(map) {
       const n = Math.max(1, Math.min(28, Math.round((cycle * (line.tph || 1)) / 3600)));
       const have = prev.get(line.id) || [];
       const kind = line.trainKind || 'rail';
-      const cars = carsFor(kind, line.consist || 1);
-      if (have.length === n && have[0].cycle === cycle) {
+      const cars = lineCars({ ...line, stock: line.stockId || line.stock });
+      if (have.length === (g.profileRev ? 2 * n : n) && have[0].cycle === cycle) {
         for (const t of have) { t.c = line.color; t.kind = kind; t.cars = cars; next.push(t); }
         continue;
       }
       const base = have.length ? (have[0].p / have[0].cycle) * cycle : Math.random() * cycle;
       for (let i = 0; i < n; i++) next.push({ id: nextTid++, lid: line.id, p: (base + (i * cycle) / n) % cycle, cycle, c: line.color, m: kind === 'shinkansen' ? 's' : 'r', kind, cars, cur: null });
+      // 環状は内回り・外回りの両方向に同じ本数を走らせる
+      if (g.profileRev) for (let i = 0; i < n; i++) next.push({ id: nextTid++, lid: line.id, rev: true, p: (base + ((i + 0.5) * cycle) / n) % cycle, cycle, c: line.color, m: kind === 'shinkansen' ? 's' : 'r', kind, cars, cur: null });
     }
     trains = next;
   }
@@ -405,7 +415,8 @@ export function createVehicleLayer(map) {
       if (!g) continue;
       // 運行パターン上の時刻を進める（画面上の見かけの速さに合わせて時間を圧縮）
       t.p = (t.p + timeScale * dt) % t.cycle;
-      const cur = g.profile.sample(t.p);
+      let cur = t.rev && g.profileRev ? g.profileRev.sample(t.p) : g.profile.sample(t.p);
+      if (t.rev && g.profileRev) cur = { ...cur, s: g.len - cur.s, fwd: !cur.fwd };
       t.cur = cur;
       const isF = follow && t.id === follow.tid;
       if (!isF && (g.maxLon < w || g.minLon > ea || g.maxLat < so || g.minLat > no)) continue;

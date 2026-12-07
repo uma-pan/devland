@@ -3,6 +3,9 @@
 import { INFRA_EDGES } from '../config/constants.js';
 import { TRAIN_SPECS, SERVICE_HOURS_PER_DAY, LINE_COLORS, maxTphForTracks, sanitizeLineService, effectiveTph, DEFAULT_FIRST_HOUR, DEFAULT_LAST_HOUR } from '../config/transit.js';
 import { runDijkstra } from '../sim/network.js';
+import { STOCKS, SERVICE_TYPES, stocksForKind, lineStockId, trainCapacity, svcTypeOf, surchargeOf, SURCHARGE_MAX } from '../config/rollingStock.js';
+import { lineRunTimes, applyTurnback, applyOvertaking, isLoopLine, edgeRunMin } from './operations.js';
+import { lineStock } from '../config/rollingStock.js';
 
 const isStationKind = (k) => k === 'station' || k === 'shinkansen_station';
 // 日あたり実効輸送力 = 本数 × 定員 × 運転時間 × 2方向 × ピーク集中係数
@@ -22,6 +25,16 @@ function applyService(line, svc) {
   line.last = v.last;
 }
 
+// 車種・列車種別・料金券（旧セーブは未指定＝線路種別の既定車種、express で各停/快速）
+function applyKind(line, { stock = null, svcType = null, surcharge = null } = {}) {
+  line.stock = STOCKS[stock] ? stock : undefined;
+  const st = SERVICE_TYPES[svcType] ? svcType : (line.express ? 'rapid' : 'local');
+  line.svcType = st;
+  line.express = !SERVICE_TYPES[st].stopsAll;
+  line.surcharge = SERVICE_TYPES[st].surcharge && Number.isFinite(Number(surcharge)) && surcharge !== null
+    ? Math.max(0, Math.min(SURCHARGE_MAX, Number(surcharge))) : undefined;
+}
+
 export class TransitLines {
   constructor() {
     this.lines = [];
@@ -38,9 +51,10 @@ export class TransitLines {
     return LINE_COLORS.find((c) => !used.has(c)) || LINE_COLORS[this.lines.length % LINE_COLORS.length];
   }
 
-  add({ name = '', color = null, stops = [], express = false, ...svc } = {}) {
+  add({ name = '', color = null, stops = [], express = false, stock = null, svcType = null, surcharge = null, ...svc } = {}) {
     const id = `L${this.nextNum++}`;
     const line = { id, name: name || `${id.slice(1)}号線`, color: color || this.nextColor(), stops: [...stops], express: !!express };
+    applyKind(line, { stock, svcType, surcharge });
     applyService(line, svc);
     this.lines.push(line);
     this.version++;
@@ -53,6 +67,8 @@ export class TransitLines {
     for (const k of ['name', 'color', 'stops', 'express']) {
       if (patch[k] !== undefined) l[k] = k === 'stops' ? [...patch[k]] : patch[k];
     }
+    if (patch.express !== undefined && patch.svcType === undefined) l.svcType = patch.express ? (SERVICE_TYPES[l.svcType]?.stopsAll === false ? l.svcType : 'rapid') : 'local';
+    applyKind(l, { stock: patch.stock !== undefined ? patch.stock : l.stock, svcType: patch.svcType !== undefined ? patch.svcType : l.svcType, surcharge: patch.surcharge !== undefined ? patch.surcharge : l.surcharge });
     applyService(l, { ...l, ...Object.fromEntries(SERVICE_KEYS.filter((k) => patch[k] !== undefined).map((k) => [k, patch[k]])) });
     this.version++;
     return l;
@@ -69,8 +85,11 @@ export class TransitLines {
   serialize() {
     return {
       nextNum: this.nextNum,
-      lines: this.lines.map(({ id, name, color, stops, tph, tphOff, fare, consist, first, last, express }) => ({
+      lines: this.lines.map(({ id, name, color, stops, tph, tphOff, fare, consist, first, last, express, stock, svcType, surcharge }) => ({
         id, name, color, stops: [...stops], tph, fare, consist,
+        stock: stock || undefined,
+        svcType: svcType && svcType !== (express ? 'rapid' : 'local') ? svcType : undefined,
+        surcharge: surcharge != null ? surcharge : undefined,
         tphOff: tphOff !== undefined && tphOff !== tph ? tphOff : undefined,
         first: first !== DEFAULT_FIRST_HOUR ? first : undefined,
         last: last !== DEFAULT_LAST_HOUR ? last : undefined,
@@ -91,6 +110,7 @@ export class TransitLines {
         stops: l.stops.filter((s) => typeof s === 'string'),
         express: !!l.express,
       };
+      applyKind(line, l);
       applyService(line, l);
       this.lines.push(line);
     }
@@ -155,11 +175,12 @@ export function computeLineRoute(graph, line) {
     timeMin += seg.timeMin;
   }
   // 各駅停車は経路上の駅すべてに停車。快速は選んだ停車駅のみ停車し、ほかは通過する
-  const onRoute = nodeIds.filter((id) => isStationKind(graph.getNode(id)?.kind));
+  const loop = stops.length >= 4 && stops[0] === stops[stops.length - 1];
+  const onRoute = nodeIds.filter((id, i) => isStationKind(graph.getNode(id)?.kind) && !(loop && i === nodeIds.length - 1));
   const stopSet = new Set(stops);
   const stations = line.express ? onRoute.filter((id) => stopSet.has(id)) : onRoute;
   const passed = line.express ? onRoute.filter((id) => !stopSet.has(id)) : [];
-  return { valid: true, stops, edgeIds, nodeIds, stations, passed, lengthKm, timeMin: timeMin + stations.length * STOP_MIN };
+  return { valid: true, loop, stops, edgeIds, nodeIds, stations, passed, lengthKm, timeMin: timeMin + stations.length * STOP_MIN };
 }
 
 // 系統の主たる車両種別（経路上で最も長い鉄道種別）
@@ -195,6 +216,11 @@ export function singleTrackSegments(graph, route) {
   return out;
 }
 
+// 系統の 1 日あたり輸送力（車種の定員×両数×本数）
+export function lineServiceCapacity(line, tph) {
+  return Math.round(tph * trainCapacity(line) * SERVICE_HOURS_PER_DAY * 2 * PEAK_FACTOR);
+}
+
 export function serviceCapacityFor(kind, tph, consist = 1) {
   const spec = TRAIN_SPECS[kind] || TRAIN_SPECS.rail;
   return Math.round(tph * spec.capacity * consist * SERVICE_HOURS_PER_DAY * 2 * PEAK_FACTOR);
@@ -215,6 +241,10 @@ export function applyTransitService(world, { fareScale = 1 } = {}) {
     e._fareW = 0;
     e.maxTph = maxTphForTracks(e.tracks || 2);
     e.passMin = 0;
+    e._tmW = 0;
+    e._dlW = 0;
+    e.lineTimeMult = 1;
+    e.lineDelayMin = 0;
   }
   for (const n of graph.nodes.values()) {
     if (n.mode !== 'rail') continue;
@@ -225,12 +255,33 @@ export function applyTransitService(world, { fareScale = 1 } = {}) {
     n._fareW = 0;
   }
   if (!transit) return;
+  // 1. 経路・車種・所要時間
   for (const line of transit.all()) {
     const route = computeLineRoute(graph, line);
     line.route = route;
     line.valid = route.valid;
     line.trainKind = route.valid ? lineTrainKind(graph, route) : null;
+    line.loop = route.valid && !!route.loop;
+    line._ops = null;
     if (!route.valid) continue;
+    // 線路に合わない車種（新幹線の線路に在来線電車など）は既定の車種で走らせる
+    line.stockOk = !line.stock || stocksForKind(line.trainKind, INFRA_EDGES).includes(line.stock);
+    line.stockId = line.stockOk ? lineStockId(line) : lineStockId({ trainKind: line.trainKind });
+    line._ops = lineRunTimes(graph, { ...line, stock: line.stockId });
+    route.baseTimeMin = line._ops.timeMin;
+    route.timeMin = line._ops.timeMin;
+  }
+  const valid = transit.all().filter((l) => l.valid);
+  // 2. 終点の折り返し能力・追い越し（待避線）
+  applyTurnback(graph, valid);
+  applyOvertaking(graph, valid);
+  for (const line of valid) {
+    line.route.timeMin = line._ops.timeMin + (line.passDelayMin || 0);
+    line.schedKmh = line.route.timeMin > 0 ? Math.round(line.route.lengthKm / (line.route.timeMin / 60)) : 0;
+  }
+  // 3. 線路・駅へ本数・輸送力・運賃・所要時間の倍率を書き込む
+  for (const line of valid) {
+    const route = line.route;
     // 単線区間：列車の行き違いは駅（交換設備）でしかできない。
     // 駅間の単線区間が長いほど 1 時間に走らせられる本数が減る（往復の走行時間＋交換の余裕）
     for (const seg of singleTrackSegments(graph, route)) {
@@ -240,15 +291,21 @@ export function applyTransitService(world, { fareScale = 1 } = {}) {
       }
     }
     // 待ち時間・輸送力は需要で重み付けした実効本数、線路容量の判定はラッシュ時の本数で行う
-    const eff = effectiveTph(line);
+    // 終点で折り返しきれない列車は運転できない
+    const eff = Math.round(effectiveTph(line) * (line.turnFactor ?? 1) * 100) / 100;
     line.effTph = eff;
+    const stock = lineStock({ ...line, stock: line.stockId });
+    const fareW = line.fare * (1 + surchargeOf(line)) * fareScale;
+    const delayPerKm = route.lengthKm > 0 ? (line.passDelayMin || 0) / route.lengthKm : 0;
     for (const id of route.edgeIds) {
       const e = graph.getEdge(id);
       if (!e) continue;
       e.serviceTph += eff;
-      e.peakTph += line.tph;
-      e.serviceCapacity += serviceCapacityFor(e.kind, eff, line.consist || 1);
-      e._fareW += line.fare * fareScale * eff;
+      e.peakTph += line.tph * (line.turnFactor ?? 1);
+      e.serviceCapacity += lineServiceCapacity({ ...line, stock: line.stockId }, eff);
+      e._fareW += fareW * eff;
+      e._tmW = (e._tmW || 0) + eff * (edgeRunMin(e, stock) / Math.max(0.05, e.freeFlowTimeMin || 0.05));
+      e._dlW = (e._dlW || 0) + eff * delayPerKm * e.lengthKm;
       if (!e.lineIds.includes(line.id)) e.lineIds.push(line.id);
     }
     for (const nid of route.stations.concat(route.passed || [])) {
@@ -259,12 +316,17 @@ export function applyTransitService(world, { fareScale = 1 } = {}) {
       const n = graph.getNode(nid);
       if (!n) continue;
       n.serviceTph += eff;
-      n._fareW += line.fare * fareScale * eff;
+      n._fareW += fareW * eff;
       if (!n.lineIds.includes(line.id)) n.lineIds.push(line.id);
     }
   }
   for (const e of graph.edges.values()) {
-    if (e.serviceTph > 0) e.fareMult = e._fareW / e.serviceTph;
+    if (e.serviceTph > 0) {
+      e.fareMult = e._fareW / e.serviceTph;
+      // 車種の最高速度・追い越し待ちによる所要時間の補正（本数で重み付け）
+      e.lineTimeMult = (e._tmW || 0) / e.serviceTph || 1;
+      e.lineDelayMin = (e._dlW || 0) / e.serviceTph;
+    }
     // 線路容量を超える分の列車は運転できない（輸送力を頭打ちにする）
     if (e.peakTph > e.maxTph) e.serviceCapacity = Math.round(e.serviceCapacity * (e.maxTph / e.peakTph));
   }

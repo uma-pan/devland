@@ -7,6 +7,9 @@ import {
   effectiveTph, headwayLabel, hourLabel, tphLabel,
 } from '../config/transit.js';
 import { diagramSVG } from './diagram.js';
+import { INFRA_EDGES } from '../config/constants.js';
+import { STOCKS, SERVICE_TYPES, SERVICE_TYPE_IDS, DEFAULT_STOCK_FOR_KIND, DEFAULT_SURCHARGE, SURCHARGE_MAX, stocksForKind, trainCapacity, lineCars } from '../config/rollingStock.js';
+import { lineRunTimes, trainsNeeded, isLoopLine, TURN_MIN } from '../model/operations.js';
 
 // 運行パターンのプリセット（細かい調整の出発点）
 const PRESETS = {
@@ -28,7 +31,7 @@ export function createLineEditor({ getGame, transitLayer, log, formatYen, format
   const graph = () => getGame()?.world?.graph;
 
   function fresh() {
-    return { editId: null, name: '', color: transit()?.nextColor() || LINE_COLORS[0], stops: [], tph: DEFAULT_TPH, tphOff: null, fare: 1.0, consist: 1, first: DEFAULT_FIRST_HOUR, last: DEFAULT_LAST_HOUR, express: false };
+    return { editId: null, name: '', color: transit()?.nextColor() || LINE_COLORS[0], stops: [], tph: DEFAULT_TPH, tphOff: null, fare: 1.0, consist: 1, first: DEFAULT_FIRST_HOUR, last: DEFAULT_LAST_HOUR, express: false, stock: null, svcType: 'local', surcharge: null };
   }
   // 草案の運行設定を系統と同じ形にする（tphOff null＝終日同じ）
   const svcOf = (d) => ({ tph: d.tph, tphOff: d.tphOff ?? undefined, fare: d.fare, consist: d.consist || 1, first: d.first ?? DEFAULT_FIRST_HOUR, last: d.last ?? DEFAULT_LAST_HOUR });
@@ -81,6 +84,13 @@ export function createLineEditor({ getGame, transitLayer, log, formatYen, format
     redraw();
   }
 
+  // 編集中の系統が今受けている追い越し待ち（確定済みの系統のみ・ダイヤに赤帯で描く）
+  function diagOvertakes(d) {
+    const l = d?.editId ? transit()?.get(d.editId) : null;
+    if (!l?.overtakes?.length) return [];
+    return l.overtakes.map((o) => ({ ...o, slowName: transit()?.get(o.slowId)?.name }));
+  }
+
   function preview() {
     const g = graph();
     if (!g || !draft || draft.stops.length < 2) return null;
@@ -88,14 +98,20 @@ export function createLineEditor({ getGame, transitLayer, log, formatYen, format
     if (!route.valid) return { route };
     const trainKind = lineTrainKind(g, route);
     const svc = svcOf(draft);
-    const cost = lineTrainCost({ valid: true, trainKind, route, ...svc });
-    // 必要編成数：ラッシュ時の本数で往復するのに要る列車＋予備
-    const roundTrip = route.timeMin * 2 + 10;
-    const trains = Math.max(1, Math.ceil((roundTrip * draft.tph) / 60));
+    const allowed = stocksForKind(trainKind, INFRA_EDGES);
+    const stockId = draft.stock && allowed.includes(draft.stock) ? draft.stock : DEFAULT_STOCK_FOR_KIND[trainKind] || 'suburban';
+    const pl = { valid: true, trainKind, route, ...svc, stock: stockId, stockId, svcType: draft.svcType, loop: !!route.loop };
+    const ops = lineRunTimes(g, pl);
+    route.timeMin = ops.timeMin;
+    const cost = lineTrainCost(pl);
+    // 必要編成数：ラッシュ時の本数で 1 周（往復または環状）するのに要る列車
+    const trains = trainsNeeded(pl);
     const singles = singleTrackSegments(g, route);
     const worst = singles.reduce((a, s) => (!a || s.limit < a.limit ? s : a), null);
     const eff = effectiveTph(svc);
-    return { route, trainKind, cost, trains, eff, daily: dailyTrains(svc), capacity: serviceCapacityFor(trainKind, eff, draft.consist || 1), worst };
+    const cap = trainCapacity(pl);
+    const committed = draft.editId ? transit()?.get(draft.editId) : null;
+    return { route, trainKind, cost, trains, eff, daily: dailyTrains(svc), capacity: Math.round(eff * cap * 18 * 2 * 0.35), worst, stockId, allowed, cap, cars: lineCars(pl), committed };
   }
 
   function commit() {
@@ -104,7 +120,7 @@ export function createLineEditor({ getGame, transitLayer, log, formatYen, format
     if (draft.stops.length < 2) { log('停車駅を2つ以上選んでください'); return; }
     const p = preview();
     if (!p?.route?.valid) { log('停車駅の間で線路がつながっていません'); return; }
-    const spec = { name: draft.name.trim(), color: draft.color, stops: draft.stops, ...svcOf(draft), tphOff: draft.tphOff ?? null, express: !!draft.express };
+    const spec = { name: draft.name.trim(), color: draft.color, stops: draft.stops, ...svcOf(draft), tphOff: draft.tphOff ?? null, express: !!draft.express, stock: p.stockId, svcType: draft.svcType || (draft.express ? 'rapid' : 'local'), surcharge: draft.surcharge };
     let line;
     if (draft.editId && t.get(draft.editId)) {
       if (!spec.name) delete spec.name;
@@ -116,7 +132,8 @@ export function createLineEditor({ getGame, transitLayer, log, formatYen, format
         const trim = (s) => String(s || '').replace(/駅$/, '');
         spec.name = `${trim(g.getNode(draft.stops[0])?.name)}〜${trim(g.getNode(draft.stops[draft.stops.length - 1])?.name)}線`;
       }
-      if (spec.express && !/快速/.test(spec.name)) spec.name = `快速 ${spec.name}`;
+      const short = SERVICE_TYPES[spec.svcType]?.short;
+      if (spec.svcType !== 'local' && short && !spec.name.includes(short)) spec.name = `${short} ${spec.name}`;
       line = t.add(spec);
       log(`🚃 新系統「${line.name}」が運行を開始しました（${tphLabel(line)}）`);
     }
@@ -128,7 +145,7 @@ export function createLineEditor({ getGame, transitLayer, log, formatYen, format
   function edit(id) {
     const l = transit()?.get(id);
     if (!l) return;
-    draft = { editId: l.id, name: l.name, color: l.color, stops: [...l.stops], tph: l.tph, tphOff: l.tphOff ?? null, fare: l.fare, consist: l.consist || 1, first: l.first ?? DEFAULT_FIRST_HOUR, last: l.last ?? DEFAULT_LAST_HOUR, express: !!l.express };
+    draft = { editId: l.id, name: l.name, color: l.color, stops: [...l.stops], tph: l.tph, tphOff: l.tphOff ?? null, fare: l.fare, consist: l.consist || 1, first: l.first ?? DEFAULT_FIRST_HOUR, last: l.last ?? DEFAULT_LAST_HOUR, express: !!l.express, stock: l.stock || null, svcType: l.svcType || (l.express ? 'rapid' : 'local'), surcharge: l.surcharge ?? null };
     redraw();
   }
 
@@ -159,7 +176,15 @@ export function createLineEditor({ getGame, transitLayer, log, formatYen, format
     else if (act === 'split') d.tphOff = d.tphOff == null ? Math.max(TPH_MIN, Math.round(d.tph / 2)) : null;
     else if (act === 'step') applyParam(d, b.dataset.k, Number(b.dataset.cur) + Number(b.dataset.v), b.dataset.kind);
     else if (act === 'preset') Object.assign(d, PRESETS[b.dataset.v] || {});
-    else if (act === 'express') d.express = b.dataset.v === '1';
+    else if (act === 'express') { d.express = b.dataset.v === '1'; d.svcType = d.express ? 'rapid' : 'local'; }
+    else if (act === 'svc') {
+      d.svcType = b.dataset.v;
+      d.express = !SERVICE_TYPES[d.svcType].stopsAll;
+      // 種別に合う車種を自動で選ぶ（在来線のみ）
+      const kind = preview()?.trainKind;
+      if (kind && stocksForKind(kind, INFRA_EDGES).includes(d.svcType === 'ltd' ? 'ltd' : d.svcType === 'liner' ? 'liner' : '')) d.stock = d.svcType;
+    }
+    else if (act === 'stock') d.stock = b.dataset.v;
     else if (act === 'diagram') diagOpen = !diagOpen;
     else if (act === 'undo') d.stops.pop();
     else if (act === 'reverse') d.stops.reverse();
@@ -178,15 +203,24 @@ export function createLineEditor({ getGame, transitLayer, log, formatYen, format
     if (key === 'tph') d.tph = clamp(Math.round(v), TPH_MIN, TPH_MAX);
     else if (key === 'tphOff') d.tphOff = clamp(Math.round(v), TPH_MIN, TPH_MAX);
     else if (key === 'fare') d.fare = clamp(Math.round(v) / 100, FARE_MIN, FARE_MAX);
-    else if (key === 'cars') d.consist = consistForCars(kind, clamp(Math.round(v), 1, carSpec(kind).max));
+    else if (key === 'cars') {
+      const st = STOCKS[d.stock] && stocksForKind(kind, INFRA_EDGES).includes(d.stock) ? STOCKS[d.stock] : STOCKS[DEFAULT_STOCK_FOR_KIND[kind] || 'suburban'];
+      d.consist = clamp(Math.round(v), 1, st.maxCars) / st.baseCars;
+    }
     else if (key === 'first') d.first = clamp(Math.round(v), FIRST_HOUR_RANGE[0], FIRST_HOUR_RANGE[1]);
     else if (key === 'last') d.last = clamp(Math.round(v), LAST_HOUR_RANGE[0], LAST_HOUR_RANGE[1]);
+    else if (key === 'surcharge') d.surcharge = clamp(Math.round(v) / 100, 0, SURCHARGE_MAX);
+    else if (key === 'stock') d.stock = STOCKS[v] ? v : null;
   }
   // ドラッグ中は再描画せずラベルだけ更新する（再描画するとスライダーがつかめなくなる）
   function rangeText(key, v, kind) {
     if (key === 'tph' || key === 'tphOff') return `${v}本/時（${headwayLabel(v)}）`;
     if (key === 'fare') return `${v}%`;
-    if (key === 'cars') return `${v}${carSpec(kind).unit}・定員${Math.round((TRAIN_SPECS[kind] || TRAIN_SPECS.rail).capacity * consistForCars(kind, v))}人`;
+    if (key === 'cars') {
+      const st = STOCKS[draft?.stock] && stocksForKind(kind, INFRA_EDGES).includes(draft.stock) ? STOCKS[draft.stock] : STOCKS[DEFAULT_STOCK_FOR_KIND[kind] || 'suburban'];
+      return `${v}${st.unit}・定員${Math.round(st.capPerCar * v)}人`;
+    }
+    if (key === 'surcharge') return `+${v}%`;
     return String(v);
   }
 
@@ -206,6 +240,11 @@ export function createLineEditor({ getGame, transitLayer, log, formatYen, format
   // 系統一覧の名前欄で直接改名（確定時）
   function handleChange(e) {
     const r = e.target.closest('[data-line-range]');
+    if (r && r.dataset.lineRange === 'stock') {
+      ensure().stock = STOCKS[r.value] ? r.value : null;
+      redraw();
+      return true;
+    }
     if (r) {
       applyParam(ensure(), r.dataset.lineRange, Number(r.value), r.dataset.kind);
       redraw();
@@ -272,20 +311,31 @@ export function createLineEditor({ getGame, transitLayer, log, formatYen, format
       : '<span class="muted small">地図上の駅をクリックして停車駅を追加</span>';
     let info = '';
     if (p?.route?.valid) {
-      const spec = TRAIN_SPECS[p.trainKind] || TRAIN_SPECS.rail;
+      const stk = STOCKS[p.stockId];
       const sched = p.route.timeMin > 0 ? Math.round(p.route.lengthKm / (p.route.timeMin / 60)) : 0;
+      const cl = p.committed;
+      const opsWarn = [];
+      if (p.route.loop) opsWarn.push('<span class="pos">🔁 環状運転（終点で折り返さず、内回り・外回りで運転）</span>');
+      if (cl?.turnLimit) opsWarn.push(`<span class="neg">⚠ 終点 ${esc(graph().getNode(cl.turnLimit.nodeId)?.name || '')} の折り返しは最大${cl.turnLimit.cap}本/時（この駅で折り返す系統の合計 ${Math.round(cl.turnLimit.tph)}本）。超えた分は運転できません → 駅を島式2面4線・ターミナルに拡張するか、途中駅で折り返す系統に分けましょう</span>`);
+      if (cl?.passDelayMin > 0.4) {
+        const worst = [...cl.overtakes].sort((a, b) => b.delayMin - a.delayMin)[0];
+        const sl = transit()?.get(worst?.slowId);
+        opsWarn.push(`<span class="neg">⚠ 待避できず遅い列車に詰まって +${cl.passDelayMin}分（最大：${esc(sl?.name || '')}の後ろ、${esc(graph().getNode(worst?.fromId)?.name || '')}→${esc(graph().getNode(worst?.toId)?.name || '')}）→ 途中駅を島式2面4線（待避線）にするか、並走線（N）で線路を分けましょう</span>`);
+      }
+      if (cl && cl.stock && cl.stockOk === false) opsWarn.push('<span class="neg">⚠ この線路には選んだ車種は走れないため、既定の車種で運転しています</span>');
       const passN = p.route.passed?.length || 0;
       const singleWarn = p.worst && d.tph > p.worst.limit
         ? `<br><span class="neg">⚠ 単線区間（駅間${p.worst.timeMin.toFixed(1)}分）は行き違いのため最大${p.worst.limit}本/時。途中に駅を置くか複線化を</span>` : '';
       info = `<div class="ln-info">${p.route.lengthKm.toFixed(1)}km・所要${Math.round(p.route.timeMin)}分（表定${sched}km/h）・${p.route.stations.length}駅停車${passN ? `・<b>${passN}駅通過</b>` : ''}・待ち平均${(30 / Math.max(0.1, p.eff)).toFixed(1)}分（実効${p.eff}本/時）<br>
-        車両 ${p.trains}編成×${carsFor(p.trainKind, d.consist || 1)}${carSpec(p.trainKind).unit}（1編成 定員${Math.round(spec.capacity * (d.consist || 1))}人）・輸送力 ${formatPeople(p.capacity)}/日・車両運行費 <b>${formatYen(p.cost)}/年</b>${singleWarn}</div>`;
+        ${esc(stk.name)}（最高${stk.vmax}km/h・加速${stk.accel}km/h/s） ${p.trains}編成×${p.cars}${stk.unit}（1編成 定員${Math.round(p.cap)}人）・輸送力 ${formatPeople(p.capacity)}/日・車両運行費 <b>${formatYen(p.cost)}/年</b>${singleWarn}${opsWarn.length ? `<br>${opsWarn.join('<br>')}` : ''}</div>`;
     } else if (p?.route) {
       info = '<div class="ln-info neg">停車駅の間で線路がつながっていません</div>';
     }
     const colors = LINE_COLORS.map((c) => `<button type="button" class="ln-color${c === d.color ? ' on' : ''}" data-line-act="color" data-v="${c}" style="background:${c}" title="${c}"></button>`).join('');
     const kind = p?.trainKind || 'rail';
-    const cars = carsFor(kind, d.consist || 1);
-    const cs = carSpec(kind);
+    const stkSel = STOCKS[p?.stockId] || STOCKS[DEFAULT_STOCK_FOR_KIND[kind] || 'suburban'];
+    const cars = Math.max(1, Math.round(stkSel.baseCars * (d.consist || 1)));
+    const cs = { base: stkSel.baseCars, max: stkSel.maxCars, unit: stkSel.unit };
     const slider = (key, val, min, max, step, curForStep, stepV) => `<span class="ln-slider">
         <button type="button" class="mini-btn" data-line-act="step" data-k="${key}" data-cur="${curForStep}" data-v="${-stepV}" data-kind="${kind}"${curForStep <= min ? ' disabled' : ''}>−</button>
         <input type="range" data-line-range="${key}" data-kind="${kind}" min="${min}" max="${max}" step="${step}" value="${val}">
@@ -319,8 +369,10 @@ export function createLineEditor({ getGame, transitLayer, log, formatYen, format
       <div class="ln-row"><input data-line-input="1" class="ln-name" maxlength="24" placeholder="系統名（空欄で自動）" value="${esc(d.name)}"><div class="ln-colors">${colors}</div></div>
       <div class="ln-stops">${stopChips}</div>
       ${svcBox}
-      <div class="ln-row"><span class="dd-lbl">停車</span><div class="seg"><button type="button" data-line-act="express" data-v="0" class="${d.express ? '' : 'on'}" title="経路上の駅すべてに停車">各駅停車</button><button type="button" data-line-act="express" data-v="1" class="${d.express ? 'on' : ''}" title="クリックした駅だけに停車して所要時間を短縮">快速（選んだ駅のみ）</button></div></div>
-      ${info}${diagOpen && p?.route?.valid ? `<div class="dg-box"><div class="dd-lbl">📈 ダイヤグラム（ラッシュ時の1時間・実線＝下り／破線＝上り・${d.tph}本/時${d.express ? '・快速' : ''}）</div>${diagramSVG(g, p.route, { tph: d.tph, color: d.color })}</div>` : ''}${sectionLoadHTML(d)}
+      <div class="ln-row"><span class="dd-lbl">種別</span><div class="seg">${SERVICE_TYPE_IDS.map((k) => `<button type="button" data-line-act="svc" data-v="${k}" class="${(d.svcType || (d.express ? 'rapid' : 'local')) === k ? 'on' : ''}" title="${SERVICE_TYPES[k].stopsAll ? '経路上の駅すべてに停車' : 'クリックした駅だけに停車して所要時間を短縮'}${SERVICE_TYPES[k].surcharge ? '・料金券（運賃に上乗せ）を取れる' : ''}">${SERVICE_TYPES[k].name}</button>`).join('')}</div></div>
+      ${p?.allowed ? `<div class="ln-row"><span class="dd-lbl">車種</span><select data-line-range="stock">${p.allowed.map((k) => `<option value="${k}"${k === p.stockId ? ' selected' : ''}>${STOCKS[k].name}（${STOCKS[k].vmax}km/h・${STOCKS[k].capPerCar}人/${STOCKS[k].unit === '編成' ? '編成' : '両'}）</option>`).join('')}</select></div>` : ''}
+      ${SERVICE_TYPES[d.svcType]?.surcharge ? `<div class="ln-row"><span class="dd-lbl" title="特急料金・ライナー券。収入は増えるが、乗客は運賃が高いほど避ける">料金券</span>${slider('surcharge', Math.round((d.surcharge ?? DEFAULT_SURCHARGE[d.svcType] ?? 0) * 100), 0, SURCHARGE_MAX * 100, 10, Math.round((d.surcharge ?? DEFAULT_SURCHARGE[d.svcType] ?? 0) * 100), 10)}<small class="muted">（運賃への上乗せ）</small></div>` : ''}
+      ${info}${diagOpen && p?.route?.valid ? `<div class="dg-box"><div class="dd-lbl">📈 ダイヤグラム（ラッシュ時の1時間・実線＝下り／破線＝上り・${d.tph}本/時・${SERVICE_TYPES[d.svcType || (d.express ? 'rapid' : 'local')].short}）</div>${diagramSVG(g, p.route, { tph: d.tph, color: d.color, overtakes: diagOvertakes(d) })}${diagOvertakes(d).length ? '<p class="muted small"><span style="color:#ef4444">■</span> 追い越せず遅い列車の後ろを走る区間。途中駅を 2 面 4 線（待避線）にすると解消します</p>' : ''}</div>` : ''}${sectionLoadHTML(d)}
       <div class="ln-row ln-actions">
         <button type="button" class="mini-btn" data-line-act="undo"${d.stops.length ? '' : ' disabled'}>↶ 1駅戻す</button>
         <button type="button" class="mini-btn" data-line-act="reverse"${d.stops.length > 1 ? '' : ' disabled'}>⇄ 反転</button>

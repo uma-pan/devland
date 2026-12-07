@@ -17,6 +17,7 @@ import {
   CREDIT_REVENUE_MULT,
 } from '../config/progression.js';
 import { TRAIN_SPECS, STATION_OP_SHARE, dailyTrains, effectiveTph } from '../config/transit.js';
+import { STOCKS, DEFAULT_STOCK_FOR_KIND } from '../config/rollingStock.js';
 
 // 有料区間か（鉄道全般・高規格道路）
 export function isRevenueEdgeKind(kind) {
@@ -123,11 +124,11 @@ function lineName(graph, edges) {
 // 運行系統ごとの損益：区間収入を本数比で按分し、列車の運行費（本数×列車km×単価）を計上
 export function lineTrainCost(line) {
   if (!line.valid) return 0;
-  const spec = TRAIN_SPECS[line.trainKind] || TRAIN_SPECS.rail;
-  const trainKmPerYear = dailyTrains(line) * 2 * line.route.lengthKm * DAYS_PER_YEAR;
+  const stock = STOCKS[line.stockId || line.stock] || STOCKS[DEFAULT_STOCK_FOR_KIND[line.trainKind] || 'suburban'];
+  const trainKmPerYear = dailyTrains(line) * (line.turnFactor ?? 1) * 2 * line.route.lengthKm * DAYS_PER_YEAR;
   // 長編成ほど車両費は増えるが、運転士・保守の固定分があるため比例よりは緩やか
   const consistMult = 0.35 + 0.65 * (line.consist || 1);
-  return Math.round(trainKmPerYear * spec.costPerTrainKm * consistMult);
+  return Math.round(trainKmPerYear * stock.costPerCarKm * stock.baseCars * consistMult);
 }
 
 function computeTransitLineFinance(graph, transit) {
@@ -138,7 +139,7 @@ function computeTransitLineFinance(graph, transit) {
       for (const id of line.route.edgeIds) {
         const e = graph.getEdge(id);
         if (!e || !(e.serviceTph > 0)) continue;
-        const share = effectiveTph(line) / e.serviceTph;
+        const share = (line.effTph ?? effectiveTph(line)) / e.serviceTph;
         rev += e.revenue * share;
         op += e.opCost * share;
         up += (e.upkeep || 0) * share;
@@ -155,7 +156,7 @@ function computeTransitLineFinance(graph, transit) {
     if (line.valid) {
       for (const sid of line.route.stations) {
         const n = graph.getNode(sid);
-        if (n && n.serviceTph > 0) riders += (n.ridership || 0) * (effectiveTph(line) / n.serviceTph);
+        if (n && n.serviceTph > 0) riders += (n.ridership || 0) * ((line.effTph ?? effectiveTph(line)) / n.serviceTph);
       }
     }
     out.push({
@@ -172,6 +173,10 @@ function computeTransitLineFinance(graph, transit) {
       fare: line.fare,
       consist: line.consist || 1,
       express: !!line.express,
+      stockId: line.stockId || line.stock || null,
+      svcType: line.svcType || (line.express ? 'rapid' : 'local'),
+      turnLimit: line.turnLimit || null,
+      passDelayMin: line.passDelayMin || 0,
       passed: line.valid ? (line.route.passed?.length || 0) : 0,
       valid: line.valid,
       edgeIds: line.valid ? [...line.route.edgeIds] : [],

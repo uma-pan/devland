@@ -11,6 +11,7 @@ import { isRevenueEdgeKind, findLineOfEdge } from '../sim/finance.js';
 import { maxTphForTracks, tphLabel } from '../config/transit.js';
 import { analyzeProfile, profileSVG } from '../model/profile.js';
 import { STATION_LEVELS } from '../sim/stationInfo.js';
+import { TURNBACK_TPH } from '../model/operations.js';
 import { JUNCTION_FORMS, junctionType, formOf, formsFor, formCost, formUpkeep, formCapMult, junctionDelayMin, junctionDelayBreakdown, junctionEdgeDelayMin, isBuiltIC, rampLinks } from '../model/junctions.js';
 import { planOverpass } from '../model/overpass.js';
 
@@ -157,9 +158,9 @@ function renderStationLevels(n, formatYen) {
     const on = s.level === cur.level;
     const cost = Math.max(0, Math.round(def.cost * (s.costMult - cur.costMult)));
     const sub = on ? '現在' : (s.level > cur.level ? formatYen(cost) : '縮小');
-    return `<button type="button" class="st-lv${on ? ' on' : ''}" data-station-level="${s.level}" data-node-id="${esc(n.id)}"${on ? ' disabled' : ''}><b>${s.name}</b><small>容量${(def.capacity * s.level / 10000).toFixed(0)}万/日・${sub}</small></button>`;
+    return `<button type="button" class="st-lv${on ? ' on' : ''}" data-station-level="${s.level}" data-node-id="${esc(n.id)}"${on ? ' disabled' : ''}><b>${s.name}</b><small>容量${(def.capacity * s.level / 10000).toFixed(0)}万/日・折返${TURNBACK_TPH[s.level]}本/時${s.level >= 2 ? '・待避可' : ''}・${sub}</small></button>`;
   }).join('');
-  return `<div class="st-levels"><div class="upgrade-title"><span>🏗️ 駅の拡張（ホーム増設）</span></div>${btns}<p class="muted small">駅が混むと周辺の混雑・満足度が悪化し、乗客も鉄道を避けます。</p></div>`;
+  return `<div class="st-levels"><div class="upgrade-title"><span>🏗️ 駅の拡張（ホーム増設）</span></div>${btns}${n.turnCap ? `<p class="muted small">終点として折り返す列車：<b class="${(n.turnTph || 0) > n.turnCap ? 'bad' : ''}">${Math.round(n.turnTph || 0)}</b> / ${n.turnCap} 本/時</p>` : ''}<p class="muted small">2 面 4 線以上は待避線があり、速い列車が遅い列車を追い越せます。駅が混むと周辺の混雑・満足度が悪化し、乗客も鉄道を避けます。</p></div>`;
 }
 
 const pct = (x) => `${Math.round((x || 0) * 100)}%`;

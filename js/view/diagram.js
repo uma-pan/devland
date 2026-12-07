@@ -17,12 +17,24 @@ export function routeTimetable(graph, route) {
       min += Math.max(0.05, e?.freeFlowTimeMin || 0);
     }
     const n = graph.getNode(route.nodeIds[i]);
-    if (isStationKind(n?.kind)) pts.push({ id: n.id, name: n.name || '駅', km, run: min, stop: stopSet.has(n.id) });
+    if (isStationKind(n?.kind)) pts.push({ id: n.id, name: n.name || '駅', km, run: min, stop: stopSet.has(n.id), pass: (n.level || 1) >= 2 });
   }
   return pts;
 }
 
-export function diagramSVG(graph, route, { tph = 6, color = '#2563eb', width = 380, height = 180 } = {}) {
+// 経路上の各ノードの距離（追い越し区間の位置決め用）
+function nodeKm(graph, route) {
+  const m = new Map();
+  let km = 0;
+  route.nodeIds.forEach((id, i) => {
+    if (i > 0) km += graph.getEdge(route.edgeIds[i - 1])?.lengthKm || 0;
+    if (!m.has(id)) m.set(id, km);
+  });
+  return m;
+}
+
+// overtakes: [{ fromId, toId, delayMin, slowName }] … 遅い列車の後ろにつかされる区間（赤帯）
+export function diagramSVG(graph, route, { tph = 6, color = '#2563eb', width = 380, height = 180, overtakes = [] } = {}) {
   if (!route?.valid) return '';
   const st = routeTimetable(graph, route);
   if (st.length < 2) return '';
@@ -80,6 +92,21 @@ export function diagramSVG(graph, route, { tph = 6, color = '#2563eb', width = 3
       grid += `<text x="${L - 4}" y="${(Number(y) + 3).toFixed(1)}" font-size="9" text-anchor="end" fill="${s.stop ? '#334155' : '#94a3b8'}">${escAttr(nm.length > 6 ? `${nm.slice(0, 6)}…` : nm)}</text>`;
     }
   });
+  // 待避線のある駅（2 面 4 線以上）に印、追い越せず詰まる区間に赤帯
+  st.forEach((s) => {
+    if (!s.pass) return;
+    const y = Y(s.km);
+    grid += `<rect x="${L + W - 22}" y="${(y - 5).toFixed(1)}" width="20" height="10" rx="2" fill="#dcfce7" stroke="#16a34a" stroke-width=".6"/><text x="${L + W - 12}" y="${(y + 3).toFixed(1)}" font-size="7" text-anchor="middle" fill="#15803d">待避</text>`;
+  });
+  if (overtakes.length) {
+    const km = nodeKm(graph, route);
+    for (const o of overtakes) {
+      const a = km.get(o.fromId), b = km.get(o.toId);
+      if (a == null || b == null) continue;
+      const y0 = Y(Math.min(a, b)), y1 = Y(Math.max(a, b));
+      grid += `<rect x="${L + 1}" y="${y0.toFixed(1)}" width="5" height="${Math.max(2, y1 - y0).toFixed(1)}" fill="#ef4444" opacity=".75"><title>${escAttr(`${o.slowName || '遅い列車'}の後ろを走らされる（+${o.delayMin}分）`)}</title></rect>`;
+    }
+  }
   const clipId = `dgc${Math.random().toString(36).slice(2, 7)}`;
   return `<svg class="diagram-svg" viewBox="0 0 ${width} ${height}" width="${width}" height="${height}" aria-label="ダイヤグラム">
     <defs><clipPath id="${clipId}"><rect x="${L}" y="${T - 2}" width="${W}" height="${H + 4}"/></clipPath></defs>

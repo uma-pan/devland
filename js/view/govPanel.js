@@ -5,6 +5,8 @@ import { creditInfo, quoteBondRate, issueBond, repayBond, difficultyOf, annualDe
 import { currentMilestone, nextMilestone } from '../sim/progress.js';
 import { resolveAdminAt } from '../config/places.js';
 import { TPH_MIN, TPH_MAX, FARE_MIN, FARE_MAX, TRAIN_SPECS, carSpec, carsFor, consistForCars } from '../config/transit.js';
+import { STOCKS, DEFAULT_STOCK_FOR_KIND, SERVICE_TYPES } from '../config/rollingStock.js';
+const stockOfRow = (l) => STOCKS[l.stockId] || STOCKS[DEFAULT_STOCK_FOR_KIND[l.kind] || 'suburban'];
 import { POLICIES, policyCost } from '../config/policies.js';
 import { autoGenerateLines } from '../model/lines.js';
 import { sanitizePolicy } from '../model/world.js';
@@ -181,7 +183,7 @@ export function createGovPanelController({ containerEl, toggleBtnEl, getGame, fo
         const v = Number(sel.value);
         const l = game.world.transit.get(id);
         if (!Number.isFinite(v)) { render(); return; }
-        if (key === 'cars') game.world.transit.update(id, { consist: consistForCars(l.trainKind || 'rail', v) });
+        if (key === 'cars') { const st = STOCKS[l.stockId] || STOCKS[DEFAULT_STOCK_FOR_KIND[l.trainKind] || 'suburban']; game.world.transit.update(id, { consist: Math.max(1, Math.min(st.maxCars, v)) / st.baseCars }); }
         else if (key === 'fare') game.world.transit.update(id, { fare: v / 100 });
         else game.world.transit.update(id, { [key]: v });
         onTransitChanged();
@@ -339,12 +341,12 @@ export function createGovPanelController({ containerEl, toggleBtnEl, getGame, fo
             : l.overTph ? '<span class="warn-badge" title="線路容量を超える本数です（超えた分は運転できません）。単線なら途中に駅を置くか複線化を">⚠過密ダイヤ</span>'
             : l.maxCong > 1.2 ? '<span class="warn-badge" title="列車が満員です。本数を増やしましょう">⚠満員</span>' : '';
           return `<tr class="gov-line-row" data-jump-lon="${l.ll[0]}" data-jump-lat="${l.ll[1]}" data-jump-kind="edge" data-jump-id="${esc(l.edgeIds[0] || '')}">
-            <td><span class="line-swatch" style="background:${l.color}"></span><input type="text" class="line-name-in" data-line-name="${esc(l.lineId)}" value="${esc(l.name)}" maxlength="24" title="系統名（クリックして変更・Enterで確定）"> ${l.express ? '<span class="exp-badge">快速</span>' : ''}${warn}</td>
+            <td><span class="line-swatch" style="background:${l.color}"></span><input type="text" class="line-name-in" data-line-name="${esc(l.lineId)}" value="${esc(l.name)}" maxlength="24" title="系統名（クリックして変更・Enterで確定）"> ${l.svcType && l.svcType !== 'local' ? `<span class="exp-badge">${SERVICE_TYPES[l.svcType]?.short || '快速'}</span>` : ''}${warn}</td>
             <td>${l.lengthKm.toFixed(1)}km・${l.stations}駅${l.passed ? `<small class="muted">（${l.passed}駅通過）</small>` : ''}</td>
             <td>${num(l, 'tph', l.tph, TPH_MIN, TPH_MAX, 1, 'ラッシュ時の本数（本/時・片道）')}</td>
             <td>${num(l, 'tphOff', l.tphOff ?? l.tph, TPH_MIN, TPH_MAX, 1, '日中・夜間の本数（本/時・片道）')}</td>
             <td>${num(l, 'fare', Math.round(l.fare * 100), FARE_MIN * 100, FARE_MAX * 100, 5, '運賃（標準＝100%）')}</td>
-            <td>${num(l, 'cars', carsFor(l.kind, l.consist), 1, carSpec(l.kind).max, 1, `編成両数（${TRAIN_SPECS[l.kind]?.name || ''}・最大${carSpec(l.kind).max}）`)}</td>
+            <td>${num(l, 'cars', Math.max(1, Math.round(stockOfRow(l).baseCars * l.consist)), 1, stockOfRow(l).maxCars, 1, `編成両数（${stockOfRow(l).name}・最大${stockOfRow(l).maxCars}）`)}</td>
             <td>${formatPeople(l.riders)}/日</td>
             <td>${pct(l.maxCong)}</td>
             <td class="pl-cell"><i class="${l.profit < 0 ? 'neg' : 'pos'}" style="width:${w}%"></i><span class="${l.profit < 0 ? 'minus' : 'plus'}">${l.profit >= 0 ? '+' : ''}${formatYen(l.profit)}</span></td>
