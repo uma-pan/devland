@@ -1,5 +1,6 @@
 // 運行系統の路線図レイヤー（系統カラーの並走帯）と、系統編集中の下書き表示
 import { computeLineRoute } from '../model/lines.js';
+import { toLL } from '../geo.js';
 
 const EMPTY = { type: 'FeatureCollection', features: [] };
 const fc = (features) => ({ type: 'FeatureCollection', features });
@@ -13,12 +14,14 @@ export function createTransitLayer(map) {
     map.addSource('transit-lines', { type: 'geojson', data: EMPTY });
     map.addSource('line-draft', { type: 'geojson', data: EMPTY });
     map.addSource('line-draft-stops', { type: 'geojson', data: EMPTY });
+    map.addSource('bus-stops', { type: 'geojson', data: EMPTY });
     const before = map.getLayer('draft') ? 'draft' : undefined;
     map.addLayer({
       id: 'transit-lines',
       type: 'line',
       source: 'transit-lines',
       layout: { 'line-cap': 'butt', 'line-join': 'round' },
+      filter: ['!=', ['get', 'bus'], 1],
       paint: {
         'line-color': ['get', 'color'],
         'line-width': ['interpolate', ['linear'], ['zoom'], 7, 1.2, 11, 2.4, 14, 4.5],
@@ -29,6 +32,33 @@ export function createTransitLayer(map) {
         'line-opacity': 0.85,
       },
     }, before);
+    // 路線バス：細い帯（道路の上）とバス停
+    map.addLayer({
+      id: 'transit-bus',
+      type: 'line',
+      source: 'transit-lines',
+      minzoom: 10,
+      filter: ['==', ['get', 'bus'], 1],
+      layout: { 'line-cap': 'round', 'line-join': 'round' },
+      paint: {
+        'line-color': ['get', 'color'],
+        'line-width': ['interpolate', ['linear'], ['zoom'], 10, 1, 14, 3],
+        'line-offset': ['interpolate', ['linear'], ['zoom'], 10, ['*', ['get', 'o'], 1.2], 14, ['*', ['get', 'o'], 3.2]],
+        'line-opacity': ['interpolate', ['linear'], ['zoom'], 10, 0, 10.6, 0.8],
+      },
+    }, before);
+    map.addLayer({
+      id: 'bus-stops',
+      type: 'circle',
+      source: 'bus-stops',
+      minzoom: 12.5,
+      paint: {
+        'circle-radius': ['interpolate', ['linear'], ['zoom'], 12.5, 1.6, 16, 4],
+        'circle-color': '#ffffff',
+        'circle-stroke-color': ['get', 'color'],
+        'circle-stroke-width': ['interpolate', ['linear'], ['zoom'], 12.5, 1, 16, 2],
+      },
+    });
     map.addLayer({
       id: 'line-draft',
       type: 'line',
@@ -85,7 +115,22 @@ export function createTransitLayer(map) {
         });
       });
     }
+    // 路線バス（道路エッジは lineIds を持たないので系統の経路から描く）
+    const busOn = new Map();
+    const stopF = [];
+    for (const l of transit.all()) {
+      if (l.mode !== 'bus' || !l.valid || !l.route?.edgeIds) continue;
+      for (const id of l.route.edgeIds) {
+        const e = graph.getEdge(id);
+        if (!e?.path) continue;
+        const k = busOn.get(id) || 0;
+        busOn.set(id, k + 1);
+        features.push({ type: 'Feature', properties: { color: l.color, o: k + 0.8, lineId: l.id, bus: 1 }, geometry: { type: 'LineString', coordinates: e.path } });
+      }
+      for (const st of l.route.busStops || []) stopF.push({ type: 'Feature', properties: { color: l.color }, geometry: { type: 'Point', coordinates: toLL(st.xy) } });
+    }
     map.getSource('transit-lines')?.setData(fc(features));
+    map.getSource('bus-stops')?.setData(fc(stopF));
   }
 
   // 編集中の系統：停車駅をつないだ経路を破線で、停車駅をリングで表示
@@ -98,7 +143,7 @@ export function createTransitLayer(map) {
     }
     const { graph } = world;
     const color = draft.color || '#2563eb';
-    const route = draft.stops.length >= 2 ? computeLineRoute(graph, { stops: draft.stops, express: !!draft.express }) : null;
+    const route = draft.stops.length >= 2 ? computeLineRoute(graph, { stops: draft.stops, express: !!draft.express, mode: draft.mode || undefined, extraStops: draft.extraStops || [], removedStops: draft.removedStops || [] }) : null;
     const lines = [];
     if (route?.valid) {
       for (const id of route.edgeIds) {
@@ -111,6 +156,10 @@ export function createTransitLayer(map) {
       if (!n) return null;
       return { type: 'Feature', properties: { color, end: i === 0 || i === draft.stops.length - 1 }, geometry: { type: 'Point', coordinates: n.ll } };
     }).filter(Boolean);
+    // バスの停留所（自動＝白、手動で足した停留所＝系統色）
+    for (const st of route?.busStops || []) {
+      stops.push({ type: 'Feature', properties: { color: st.auto ? color : '#0f172a', end: false, pass: true }, geometry: { type: 'Point', coordinates: toLL(st.xy) } });
+    }
     // 快速の通過駅は小さな灰色の点
     for (const id of route?.passed || []) {
       const n = graph.getNode(id);

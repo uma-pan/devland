@@ -672,6 +672,8 @@ const tools = createToolController({
     return `🔒 ${name}は称号「${m.title}」（人口${people(m.pop)}）で解放されます`;
   },
   onLinePick: (id) => { lineEditor.pick(id); refreshToolUI(); },
+  getLineMode: () => lineEditor.mode(),
+  onLineRouteClick: (ll) => { const ok = lineEditor.routeClick(ll); if (ok) refreshToolUI(); return ok; },
   onBuilt: ({ node }) => {
     if (!node) return;
     // 系統は自動では作らない（プレイヤーが系統ツールで引く）。通る系統がなければ案内だけ出す

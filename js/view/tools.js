@@ -69,6 +69,8 @@ export function createToolController({
   checkLocked = () => null,
   onBuilt = () => {},
   onLinePick = () => {},
+  getLineMode = () => 'rail',
+  onLineRouteClick = () => false,
   onPickVehicle = () => false,
   sfx = () => {},
 }) {
@@ -167,6 +169,14 @@ export function createToolController({
   }
 
   // 画面ピクセル基準のスナップ半径(km)：拡大時は細かく、広域でも吸い寄せすぎないよう上限・下限を設定
+  // 系統ツールでクリックできるノード：鉄道は駅、バスは一般道の交差点と駅
+  function linePickFilter() {
+    if (getLineMode() !== 'bus') return (n) => n.kind === 'station' || n.kind === 'shinkansen_station';
+    const g = getGame()?.world?.graph;
+    if (!g) return () => false;
+    return (n) => n.kind === 'station' || n.kind === 'shinkansen_station' || (n.mode === 'road' && n.kind === 'junction' && g.edgesOf(n.id).some((ed) => INFRA_EDGES[ed.kind]?.directAccess));
+  }
+
   function snapKmAt(lngLat, px, { minKm = 0.004, maxKm = Infinity } = {}) {
     const raw = localKmPerPx(lngLat) * pickPx(px);
     return Math.max(minKm, Math.min(maxKm, raw));
@@ -1862,7 +1872,7 @@ export function createToolController({
       if (hit && (opt.facility === 'station' || opt.facility === 'shinkansen_station')) showStationTip(e.point, hit);
       else { setBrushData(null); hideTip(); }
     } else if (tool === 'line') {
-      const hit = game.world.graph.findNearestNode(ll, snapKmAt(e.lngLat, 16, { minKm: 0.02, maxKm: 2 }), (n) => n.kind === 'station' || n.kind === 'shinkansen_station');
+      const hit = game.world.graph.findNearestNode(ll, snapKmAt(e.lngLat, getLineMode() === 'bus' ? 10 : 16, { minKm: 0.02, maxKm: 2 }), linePickFilter());
       if (hit) snap = hit.node.ll;
       setBrushData(null);
     } else if (tool === 'building') {
@@ -1936,9 +1946,12 @@ export function createToolController({
     } else if (tool === 'remove') {
       removeAt(e.lngLat);
     } else if (tool === 'line') {
-      const hit = game.world.graph.findNearestNode(ll, snapKmAt(e.lngLat, 16, { minKm: 0.02, maxKm: 2 }), (n) => n.kind === 'station' || n.kind === 'shinkansen_station');
+      const bus = getLineMode() === 'bus';
+      const hit = game.world.graph.findNearestNode(ll, snapKmAt(e.lngLat, bus ? 10 : 16, { minKm: 0.02, maxKm: 2 }), linePickFilter());
+      // バス：経路上のクリックはバス停の追加・削除（交差点・駅より優先しない）
+      if (bus && !hit && onLineRouteClick(ll)) return;
       if (hit) onLinePick(hit.node.id);
-      else log('系統の停車駅にする駅をクリックしてください');
+      else log(bus ? 'バスが通る交差点・駅をクリックしてください（できた経路をクリックするとバス停の追加・削除）' : '系統の停車駅にする駅をクリックしてください');
     } else if (tool === 'view') {
       const nodeFeat = map.queryRenderedFeatures(e.point, { layers: ['infra-nodes'] })[0];
       if (nodeFeat) { onInspect({ kind: 'node', id: nodeFeat.properties.id }); return; }

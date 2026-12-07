@@ -19,8 +19,8 @@ function buildModeAccessors(graph, accessNodes, nodeToIdx) {
   for (let i = 0; i < accessNodes.length; i++) nearByNode.set(accessNodes[i].id, []);
   for (let i = 0; i < transfers.length; i++) {
     const tr = transfers[i];
-    nearByNode.get(tr.from)?.push({ id: tr.to, timeMin: tr.timeMin });
-    nearByNode.get(tr.to)?.push({ id: tr.from, timeMin: tr.timeMin });
+    nearByNode.get(tr.from)?.push({ id: tr.to, timeMin: tr.timeMin, bus: tr.bus });
+    nearByNode.get(tr.to)?.push({ id: tr.from, timeMin: tr.timeMin, bus: tr.bus });
   }
 
   const railGateway = new Map(); // nodeId -> { nodeId, idx, node, extraMin }
@@ -43,7 +43,7 @@ function buildModeAccessors(graph, accessNodes, nodeToIdx) {
           const target = graph.getNode(nb.id);
           if (target?.mode === 'rail' && served(target) && (!best || nb.timeMin < best.extraMin)) {
             const idx = nodeToIdx.get(nb.id);
-            if (idx !== undefined) best = { nodeId: nb.id, idx, node: target, extraMin: nb.timeMin };
+            if (idx !== undefined) best = { nodeId: nb.id, idx, node: target, extraMin: nb.timeMin, bus: nb.bus || null };
           }
         }
       }
@@ -173,10 +173,13 @@ export function stepTraffic(world, network, accessInfo, { policy = null } = {}) 
   const stAccess = new Map(); // stationIdx → { walk, road, hub, transfer }
   const addAccess = (idx, k, v) => {
     let a = stAccess.get(idx);
-    if (!a) { a = { walk: 0, road: 0, hub: 0, transfer: 0 }; stAccess.set(idx, a); }
+    if (!a) { a = { walk: 0, road: 0, hub: 0, transfer: 0, bus: 0 }; stAccess.set(idx, a); }
     a[k] += v;
   };
-  const accessKind = (N0, gw) => (N0.node.id === gw.nodeId ? 'walk' : (N0.node.kind === 'port' || N0.node.kind === 'airport') ? 'hub' : 'road');
+  // 路線バスの利用者（フィーダーとして駅へ来る・駅から帰る）
+  const busRide = new Map();
+  const addBus = (gw, v) => { if (gw.bus) busRide.set(gw.bus, (busRide.get(gw.bus) || 0) + v); };
+  const accessKind = (N0, gw) => (gw.bus ? 'bus' : N0.node.id === gw.nodeId ? 'walk' : (N0.node.kind === 'port' || N0.node.kind === 'airport') ? 'hub' : 'road');
   const pkmByMode = { rail: 0, shinkansen: 0, road: 0, walk: 0 };
 
   const matMulti = byMode.multimodal;
@@ -286,6 +289,8 @@ export function stepTraffic(world, network, accessInfo, { policy = null } = {}) 
       addOrigin(O.node.id, 'rail', tr);
       addAccess(rgO.idx, accessKind(O, rgO), tr);
       addAccess(rgD.idx, accessKind(D, rgD), tr);
+      addBus(rgO, tr);
+      addBus(rgD, tr);
       if (railTree.transfers[rgD.idx] > 0) { addAccess(rgO.idx, 'transfer', tr); addAccess(rgD.idx, 'transfer', tr); }
       nodeRideArr[rgO.idx] += tr;
       nodeRideArr[rgD.idx] += tr;
@@ -447,6 +452,12 @@ export function stepTraffic(world, network, accessInfo, { policy = null } = {}) 
         else nodeRideArr[bestHub.idx] += freightVol;
       }
     }
+  }
+
+  // 2.3 路線バスの 1 日の利用者（片道 1 乗車）を EMA で平滑
+  for (const line of world.transit?.all() || []) {
+    if (line.mode !== 'bus') continue;
+    line.busRiders = Math.round((line.busRiders || 0) * 0.55 + (busRide.get(line.id) || 0) * 0.45);
   }
 
   // 2.4 駅ペア別の流量（乗車駅 × 降車駅）を駅ごとに集計（flush で上書きされる前に読む）

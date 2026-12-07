@@ -1,5 +1,6 @@
 // 運輸事業の損益（運賃・通行料・施設使用料）と地方債（起債・償還・信用力）
 // DOM 非依存。stepEconomy から路線収支を、stepSimulation から月次の元利償還を呼ぶ
+import { BUS_FARE_YEN } from '../model/bus.js';
 import { INFRA_EDGES, INFRA_NODES } from '../config/constants.js';
 import {
   TRANSIT_FARES,
@@ -148,12 +149,15 @@ function computeTransitLineFinance(graph, transit) {
         maxCong = Math.max(maxCong, e.congestion || 0);
       }
     }
+    const isBus = line.mode === 'bus';
+    // 路線バス：運賃収入＝1 日の乗車 × 基本運賃 × 運賃倍率（道路は一般財源で維持するので区間費用はなし）
+    if (isBus && line.valid) rev += (line.busRiders || 0) * BUS_FARE_YEN * (line.fare || 1) * DAYS_PER_YEAR;
     const trainCost = lineTrainCost(line);
     op += trainCost;
     const km = line.valid ? line.route.lengthKm : 0;
     const midNode = line.valid ? graph.getNode(line.route.nodeIds[Math.floor(line.route.nodeIds.length / 2)]) : graph.getNode(line.stops[0]);
-    let riders = 0;
-    if (line.valid) {
+    let riders = isBus ? (line.busRiders || 0) * 2 : 0;
+    if (line.valid && !isBus) {
       for (const sid of line.route.stations) {
         const n = graph.getNode(sid);
         if (n && n.serviceTph > 0) riders += (n.ridership || 0) * ((line.effTph ?? effectiveTph(line)) / n.serviceTph);
@@ -163,7 +167,7 @@ function computeTransitLineFinance(graph, transit) {
       id: line.id,
       lineId: line.id,
       kind: line.trainKind || 'rail',
-      mode: 'rail',
+      mode: isBus ? 'bus' : 'rail',
       name: line.name,
       color: line.color,
       tph: line.tph,
@@ -206,7 +210,7 @@ export function allocateSectionProfit(graph, transit, transitLines = []) {
   if (transit) {
     const costOf = new Map(transitLines.map((l) => [l.id, l.trainCost]));
     for (const line of transit.all()) {
-      if (!line.valid) continue;
+      if (!line.valid || line.mode === 'bus') continue;
       const tc = costOf.has(line.id) ? costOf.get(line.id) : lineTrainCost(line);
       const L = line.route.lengthKm || 0;
       if (!(tc > 0) || !(L > 0)) continue;
@@ -245,7 +249,12 @@ export function computeTransportFinance(graph, transit = null) {
 
   const useTransit = !!transit;
   const transitLines = useTransit ? computeTransitLineFinance(graph, transit) : [];
-  for (const l of transitLines) opCost += l.trainCost;
+  let busRevenue = 0;
+  for (const l of transitLines) {
+    opCost += l.trainCost;
+    if (l.mode === 'bus') busRevenue += l.revenue;
+  }
+  revenue += busRevenue;
   allocateSectionProfit(graph, transit, transitLines);
 
   const lines = groupLines(graph).filter((edges) => !useTransit || INFRA_EDGES[edges[0].kind]?.mode !== 'rail').map((edges) => {
@@ -283,6 +292,7 @@ export function computeTransportFinance(graph, transit = null) {
     railRevenue: Math.round(railRevenue),
     tollRevenue: Math.round(tollRevenue),
     hubRevenue,
+    busRevenue: Math.round(busRevenue),
     lines: [...transitLines, ...lines],
   };
 }

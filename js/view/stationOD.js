@@ -38,7 +38,7 @@ export function renderStationODHTML(game, node, formatPeople) {
     return `<li data-node="${x.id}"><span>${(n.name || '駅').replace(/[<>&"]/g, '')}</span><i style="width:${Math.max(4, Math.round((x.trips / max) * 100))}%"></i><b>${formatPeople(x.trips)}</b><small>${Math.round((x.trips / tot) * 100)}%</small></li>`;
   }).join('');
   const a = od.access;
-  const acc = [['walk', '駅勢圏から徒歩', '#16a34a'], ['road', '周辺の道路から（徒歩・車）', '#64748b'], ['hub', '港・空港から', '#0ea5e9']];
+  const acc = [['walk', '駅勢圏から徒歩', '#16a34a'], ['road', '周辺の道路から（徒歩・車）', '#64748b'], ['hub', '港・空港から', '#0ea5e9'], ['bus', '路線バスで', '#f59e0b']];
   const accSum = acc.reduce((s, [k]) => s + (a[k] || 0), 0) || 1;
   const bar = acc.filter(([k]) => a[k] > 0).map(([k, l, c]) => `<span style="flex:${a[k]};background:${c}" title="${l} ${Math.round((a[k] / accSum) * 100)}%"></span>`).join('');
   const legend = acc.filter(([k]) => a[k] > 0).map(([k, l, c]) => `<em><i style="background:${c}"></i>${l} ${Math.round((a[k] / accSum) * 100)}%</em>`).join('');

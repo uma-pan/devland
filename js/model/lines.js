@@ -6,6 +6,7 @@ import { runDijkstra } from '../sim/network.js';
 import { STOCKS, SERVICE_TYPES, stocksForKind, lineStockId, trainCapacity, svcTypeOf, surchargeOf, SURCHARGE_MAX } from '../config/rollingStock.js';
 import { lineRunTimes, applyTurnback, applyOvertaking, isLoopLine, edgeRunMin } from './operations.js';
 import { lineStock } from '../config/rollingStock.js';
+import { isBusLine, computeBusRoute, busFeederLinks } from './bus.js';
 
 const isStationKind = (k) => k === 'station' || k === 'shinkansen_station';
 // 日あたり実効輸送力 = 本数 × 定員 × 運転時間 × 2方向 × ピーク集中係数
@@ -14,6 +15,18 @@ const PEAK_FACTOR = 0.35;
 export const STOP_MIN = 0.6;
 
 const SERVICE_KEYS = ['tph', 'tphOff', 'fare', 'consist', 'first', 'last'];
+// 系統の付加情報：mode（'bus' で路線バス）、バス停の手動追加・削除（キロ程）、系統グループ、発車時刻のずらし（分）
+const EXTRA_KEYS = ['mode', 'extraStops', 'removedStops', 'group', 'offsetMin'];
+function applyExtras(line, src) {
+  for (const k of EXTRA_KEYS) {
+    if (src[k] === undefined) continue;
+    const v = src[k];
+    if (k === 'mode') line.mode = v === 'bus' ? 'bus' : undefined;
+    else if (k === 'extraStops' || k === 'removedStops') line[k] = Array.isArray(v) ? v.map(Number).filter(Number.isFinite).map((x) => Math.round(x * 1000) / 1000) : [];
+    else if (k === 'group') line.group = v ? String(v).slice(0, 40) : undefined;
+    else if (k === 'offsetMin') line.offsetMin = Number.isFinite(Number(v)) && Number(v) ? Math.max(0, Math.min(59, Math.round(Number(v)))) : undefined;
+  }
+}
 // 運行設定を正規化して書き込む（tphOff 未指定＝終日ラッシュ時と同じ本数）
 function applyService(line, svc) {
   const v = sanitizeLineService(svc);
@@ -28,6 +41,13 @@ function applyService(line, svc) {
 // 車種・列車種別・料金券（旧セーブは未指定＝線路種別の既定車種、express で各停/快速）
 function applyKind(line, { stock = null, svcType = null, surcharge = null } = {}) {
   line.stock = STOCKS[stock] ? stock : undefined;
+  if (line.mode === 'bus') {
+    if (line.stock && !STOCKS[line.stock].groups.includes('bus')) line.stock = undefined;
+    line.svcType = 'local';
+    line.express = false;
+    line.surcharge = undefined;
+    return;
+  }
   const st = SERVICE_TYPES[svcType] ? svcType : (line.express ? 'rapid' : 'local');
   line.svcType = st;
   line.express = !SERVICE_TYPES[st].stopsAll;
@@ -54,6 +74,7 @@ export class TransitLines {
   add({ name = '', color = null, stops = [], express = false, stock = null, svcType = null, surcharge = null, ...svc } = {}) {
     const id = `L${this.nextNum++}`;
     const line = { id, name: name || `${id.slice(1)}号線`, color: color || this.nextColor(), stops: [...stops], express: !!express };
+    applyExtras(line, svc);
     applyKind(line, { stock, svcType, surcharge });
     applyService(line, svc);
     this.lines.push(line);
@@ -67,6 +88,7 @@ export class TransitLines {
     for (const k of ['name', 'color', 'stops', 'express']) {
       if (patch[k] !== undefined) l[k] = k === 'stops' ? [...patch[k]] : patch[k];
     }
+    applyExtras(l, patch);
     if (patch.express !== undefined && patch.svcType === undefined) l.svcType = patch.express ? (SERVICE_TYPES[l.svcType]?.stopsAll === false ? l.svcType : 'rapid') : 'local';
     applyKind(l, { stock: patch.stock !== undefined ? patch.stock : l.stock, svcType: patch.svcType !== undefined ? patch.svcType : l.svcType, surcharge: patch.surcharge !== undefined ? patch.surcharge : l.surcharge });
     applyService(l, { ...l, ...Object.fromEntries(SERVICE_KEYS.filter((k) => patch[k] !== undefined).map((k) => [k, patch[k]])) });
@@ -85,8 +107,13 @@ export class TransitLines {
   serialize() {
     return {
       nextNum: this.nextNum,
-      lines: this.lines.map(({ id, name, color, stops, tph, tphOff, fare, consist, first, last, express, stock, svcType, surcharge }) => ({
+      lines: this.lines.map(({ id, name, color, stops, tph, tphOff, fare, consist, first, last, express, stock, svcType, surcharge, mode, extraStops, removedStops, group, offsetMin }) => ({
         id, name, color, stops: [...stops], tph, fare, consist,
+        mode: mode || undefined,
+        extraStops: extraStops?.length ? [...extraStops] : undefined,
+        removedStops: removedStops?.length ? [...removedStops] : undefined,
+        group: group || undefined,
+        offsetMin: offsetMin || undefined,
         stock: stock || undefined,
         svcType: svcType && svcType !== (express ? 'rapid' : 'local') ? svcType : undefined,
         surcharge: surcharge != null ? surcharge : undefined,
@@ -110,6 +137,7 @@ export class TransitLines {
         stops: l.stops.filter((s) => typeof s === 'string'),
         express: !!l.express,
       };
+      applyExtras(line, l);
       applyKind(line, l);
       applyService(line, l);
       this.lines.push(line);
@@ -160,6 +188,7 @@ export function railRoute(graph, fromId, toId) {
 
 // 系統の全経路（停車駅を順に結ぶ）。停車駅が消えていれば除外し、2駅未満・不通なら無効
 export function computeLineRoute(graph, line) {
+  if (isBusLine(line)) return computeBusRoute(graph, line);
   const stops = line.stops.filter((id) => graph.getNode(id));
   if (stops.length < 2) return { valid: false, reason: 'stops', stops, edgeIds: [], nodeIds: [], lengthKm: 0, timeMin: 0 };
   const edgeIds = [];
@@ -254,12 +283,29 @@ export function applyTransitService(world, { fareScale = 1 } = {}) {
     n.fareMult = 1;
     n._fareW = 0;
   }
+  graph.busLinks = [];
   if (!transit) return;
   // 1. 経路・車種・所要時間
+  const busLines = [];
   for (const line of transit.all()) {
     const route = computeLineRoute(graph, line);
     line.route = route;
     line.valid = route.valid;
+    if (isBusLine(line)) {
+      // 路線バス：道路の渋滞込みの所要時間。線路の本数・折り返し・追い越しの計算には入れない
+      line.trainKind = 'bus';
+      line.loop = route.valid && !!route.loop;
+      line._ops = null;
+      line.stockOk = true;
+      line.stockId = line.stock && STOCKS[line.stock]?.groups.includes('bus') ? line.stock : 'bus';
+      line.turnFactor = 1; line.turnLimit = null; line.passDelayMin = 0; line.overtakes = [];
+      if (route.valid) {
+        line.effTph = Math.round(effectiveTph(line) * 100) / 100;
+        line.schedKmh = route.timeMin > 0 ? Math.round(route.lengthKm / (route.timeMin / 60)) : 0;
+        busLines.push(line);
+      }
+      continue;
+    }
     line.trainKind = route.valid ? lineTrainKind(graph, route) : null;
     line.loop = route.valid && !!route.loop;
     line._ops = null;
@@ -271,7 +317,9 @@ export function applyTransitService(world, { fareScale = 1 } = {}) {
     route.baseTimeMin = line._ops.timeMin;
     route.timeMin = line._ops.timeMin;
   }
-  const valid = transit.all().filter((l) => l.valid);
+  const valid = transit.all().filter((l) => l.valid && !isBusLine(l));
+  // バスのフィーダー：バス停の徒歩圏から駅前までのアクセスリンク
+  graph.busLinks = busFeederLinks(graph, busLines);
   // 2. 終点の折り返し能力・追い越し（待避線）
   applyTurnback(graph, valid);
   applyOvertaking(graph, valid);
@@ -331,7 +379,7 @@ export function applyTransitService(world, { fareScale = 1 } = {}) {
     if (e.peakTph > e.maxTph) e.serviceCapacity = Math.round(e.serviceCapacity * (e.maxTph / e.peakTph));
   }
   for (const line of transit.all()) {
-    line.overTph = !!line.valid && line.route.edgeIds.some((id) => {
+    line.overTph = !!line.valid && !isBusLine(line) && line.route.edgeIds.some((id) => {
       const e = graph.getEdge(id);
       return e && e.peakTph > e.maxTph;
     });

@@ -9,6 +9,8 @@ export const STOCKS = {
   suburban:   { name: '近郊形電車',         groups: ['conventional'],  vmax: 130, accel: 2.5, decel: 4.2, capPerCar: 137.5, baseCars: 8,  maxCars: 15, unit: '両',   costPerCarKm: 187, pricePerCar: 1.6e8, lifeYears: 30, carLenM: 20 },
   liner:      { name: 'ライナー（座席指定）', groups: ['conventional'], vmax: 130, accel: 2.5, decel: 4.2, capPerCar: 80,  baseCars: 8,  maxCars: 12, unit: '両',   costPerCarKm: 230, pricePerCar: 2.0e8, lifeYears: 30, carLenM: 20 },
   ltd:        { name: '特急形電車',         groups: ['conventional'],  vmax: 160, accel: 2.2, decel: 4.0, capPerCar: 62,  baseCars: 8,  maxCars: 12, unit: '両',   costPerCarKm: 265, pricePerCar: 2.6e8, lifeYears: 25, carLenM: 21 },
+  bus:        { name: '路線バス（大型）',   groups: ['bus'],           vmax: 60,  accel: 3.0, decel: 4.0, capPerCar: 75,  baseCars: 1,  maxCars: 1,  unit: '台',   costPerCarKm: 520, pricePerCar: 3.0e7, lifeYears: 15, carLenM: 11 },
+  brt:        { name: '連節バス（BRT）',    groups: ['bus'],           vmax: 60,  accel: 2.6, decel: 4.0, capPerCar: 115, baseCars: 1,  maxCars: 1,  unit: '台',   costPerCarKm: 700, pricePerCar: 9.0e7, lifeYears: 15, carLenM: 18 },
   shinkansen: { name: '新幹線電車',         groups: ['shinkansen'],    vmax: 300, accel: 2.6, decel: 4.0, capPerCar: 82,  baseCars: 16, maxCars: 16, unit: '両',   costPerCarKm: 262, pricePerCar: 3.0e8, lifeYears: 20, carLenM: 25 },
 };
 export const STOCK_IDS = Object.keys(STOCKS);
@@ -16,7 +18,7 @@ export const STOCK_IDS = Object.keys(STOCKS);
 // 線路種別 → 既定の車種（旧セーブ・新規系統）
 export const DEFAULT_STOCK_FOR_KIND = {
   tram: 'lrv', monorail: 'monorail', local_rail: 'dmu', rail: 'suburban',
-  commuter_rail: 'commuter', subway: 'commuter', shinkansen: 'shinkansen',
+  commuter_rail: 'commuter', subway: 'commuter', shinkansen: 'shinkansen', bus: 'bus',
 };
 
 // 列車種別：stopsAll＝経路上の駅すべてに停車、surcharge＝料金券（特急料金・ライナー券）を取れる
@@ -35,6 +37,7 @@ export function railGroupOf(kind, INFRA_EDGES) {
   const d = INFRA_EDGES?.[kind];
   if (kind === 'tram') return 'tram';
   if (kind === 'monorail') return 'monorail';
+  if (kind === 'bus') return 'bus';
   return d?.railGroup || (kind === 'shinkansen' ? 'shinkansen' : 'conventional');
 }
 

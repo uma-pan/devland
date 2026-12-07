@@ -170,8 +170,8 @@ export function createVehicleLayer(map) {
       paint: {
         'circle-radius': [
           'interpolate', ['linear'], ['zoom'],
-          9, ['match', ['get', 'm'], 's', 2.6, 'r', 2.2, 't', 1.5, 1.2],
-          14, ['match', ['get', 'm'], 's', 5.5, 'r', 4.8, 't', 3.2, 2.6],
+          9, ['match', ['get', 'm'], 's', 2.6, 'r', 2.2, 'b', 1.6, 't', 1.5, 1.2],
+          14, ['match', ['get', 'm'], 's', 5.5, 'r', 4.8, 'b', 3.6, 't', 3.2, 2.6],
         ],
         'circle-color': ['case', ['has', 'c'], ['get', 'c'], ['match', ['get', 'm'], 's', '#ec4899', 'r', '#2563eb', 't', '#a16207', '#f97316']],
         'circle-stroke-color': ['case', ['==', ['get', 'f'], 1], '#facc15', '#ffffff'],
@@ -311,7 +311,9 @@ export function createVehicleLayer(map) {
     }
     const stops = [];
     let k = 0;
-    for (const nid of r.stations || []) {
+    // 路線バス：停留所のキロ程そのまま
+    if (line.mode === 'bus') for (const st of r.busStops || []) stops.push({ s: Math.min(cum[xy.length - 1], st.s), name: st.stationId ? (graph.getNode(st.stationId)?.name || 'バス停') + '前' : 'バス停' });
+    for (const nid of line.mode === 'bus' ? [] : (r.stations || [])) {
       const n = graph.getNode(nid);
       if (!n) continue;
       const p = toXY(n.ll);
@@ -331,7 +333,7 @@ export function createVehicleLayer(map) {
     let maxDesign = 0;
     for (const id of r.edgeIds) maxDesign = Math.max(maxDesign, graph.getEdge(id)?.designSpeedKmh || 0);
     const vmax = Math.min(stock.vmax, maxDesign || stock.vmax, kind === 'tram' ? 40 : Infinity);
-    const opts = { accel: stock.accel / 3.6, decel: stock.decel / 3.6, dwell: kind === 'shinkansen' ? 60 : kind === 'tram' ? 12 : 20, loop: !!line.loop };
+    const opts = { accel: stock.accel / 3.6, decel: stock.decel / 3.6, dwell: kind === 'shinkansen' ? 60 : kind === 'tram' ? 12 : kind === 'bus' ? 10 : 20, loop: !!line.loop };
     const stopS = stops.map((x) => x.s);
     const g = {
       sig, path: null, xy, cum, stops, len, speedKmh, loop: !!line.loop, carLenKm: (stock.carLenM || 20) / 1000,
@@ -368,9 +370,9 @@ export function createVehicleLayer(map) {
         continue;
       }
       const base = have.length ? (have[0].p / have[0].cycle) * cycle : Math.random() * cycle;
-      for (let i = 0; i < n; i++) next.push({ id: nextTid++, lid: line.id, p: (base + (i * cycle) / n) % cycle, cycle, c: line.color, m: kind === 'shinkansen' ? 's' : 'r', kind, cars, cur: null });
+      for (let i = 0; i < n; i++) next.push({ id: nextTid++, lid: line.id, p: (base + (i * cycle) / n) % cycle, cycle, c: line.color, m: kind === 'shinkansen' ? 's' : kind === 'bus' ? 'b' : 'r', kind, cars, cur: null });
       // 環状は内回り・外回りの両方向に同じ本数を走らせる
-      if (g.profileRev) for (let i = 0; i < n; i++) next.push({ id: nextTid++, lid: line.id, rev: true, p: (base + ((i + 0.5) * cycle) / n) % cycle, cycle, c: line.color, m: kind === 'shinkansen' ? 's' : 'r', kind, cars, cur: null });
+      if (g.profileRev) for (let i = 0; i < n; i++) next.push({ id: nextTid++, lid: line.id, rev: true, p: (base + ((i + 0.5) * cycle) / n) % cycle, cycle, c: line.color, m: kind === 'shinkansen' ? 's' : kind === 'bus' ? 'b' : 'r', kind, cars, cur: null });
     }
     trains = next;
   }
@@ -633,7 +635,7 @@ export function createVehicleLayer(map) {
     if (!enabled || !trains.length || performance.now() - lastTickAt > 1500) return out;
     for (const t of trains) {
       const g = lineGeom.get(t.lid);
-      if (!g || !t.cur) continue;
+      if (!g || !t.cur || t.kind === 'bus') continue; // バスは列車の音を出さない
       const lenKm = (t.cars * (t.kind === 'shinkansen' ? 25 : t.kind === 'tram' ? 14 : 20)) / 1000;
       const { s, fwd } = t.cur;
       const head = xyAt(g, s);
@@ -661,7 +663,7 @@ export function createVehicleLayer(map) {
   function trainNear(p, rKm) {
     for (const t of trains) {
       const g = lineGeom.get(t.lid);
-      if (!g || !t.cur) continue;
+      if (!g || !t.cur || t.kind === 'bus') continue;
       const lenKm = t.cars * 0.02;
       const { s, fwd } = t.cur;
       const lo = Math.max(0, fwd ? s - lenKm : s), hi = Math.min(g.len, fwd ? s : s + lenKm);
