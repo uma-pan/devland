@@ -89,6 +89,14 @@ export const OVERLAY_MODES = [
     maxLabel: '充足(100%)',
   },
   {
+    id: 'parking',
+    label: '駐車',
+    legendTitle: '駐車場の需給（来訪車 ÷ 駐車容量）',
+    gradient: 'linear-gradient(90deg, #16a34a, #a3e635, #fbbf24, #ef4444, #7f1d1d)',
+    minLabel: '余裕',
+    maxLabel: '不足(2倍+)',
+  },
+  {
     id: 'level',
     label: '建物Lv',
     legendTitle: '建物のレベル（Lv1〜5）と衰退（茶＝空き家・黒＝廃墟）',
@@ -179,6 +187,10 @@ const SERVICE_EXPR = [
   'case', ['<', ['get', 'svc'], 0], 'rgba(226,223,235,0.55)',
   ['interpolate', ['linear'], ['get', 'svc'],
     0, '#7f1d1d', 0.25, '#ef4444', 0.5, '#fbbf24', 0.75, '#a3e635', 1, '#0ea5e9'],
+];
+const PARKING_EXPR = [
+  'case', ['<=', ['coalesce', ['get', 'park'], 0], 0], 'rgba(226,223,235,0.45)',
+  ['interpolate', ['linear'], ['get', 'park'], 0.3, '#16a34a', 0.7, '#a3e635', 1.0, '#fbbf24', 1.5, '#ef4444', 2.2, '#7f1d1d'],
 ];
 const LEVEL_EXPR = [
   'case',
@@ -953,6 +965,15 @@ function applyPaintState(map) {
       map.setPaintProperty('mesh-fill', 'fill-opacity', 0.78);
       if (hasBld) {
         map.setPaintProperty('buildings-3d', 'fill-extrusion-color', SERVICE_EXPR);
+        map.setPaintProperty('buildings-3d', 'fill-extrusion-opacity', 0.88);
+      }
+      break;
+
+    case 'parking':
+      map.setPaintProperty('mesh-fill', 'fill-color', PARKING_EXPR);
+      map.setPaintProperty('mesh-fill', 'fill-opacity', 0.8);
+      if (hasBld) {
+        map.setPaintProperty('buildings-3d', 'fill-extrusion-color', PARKING_EXPR);
         map.setPaintProperty('buildings-3d', 'fill-extrusion-opacity', 0.88);
       }
       break;

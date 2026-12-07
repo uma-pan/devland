@@ -1,6 +1,7 @@
 // 2階層アクセシビリティ計算：
 //   上位層: 250mセル → Node勢圏/1km TAZ 集約 → 拠点Node単位のHansen型重力ポテンシャル (O(M^2))
 //   下位層: 拠点Nodeのポテンシャルをフィーダー距離減衰で250mセルへ還元 (O(N))
+import { cellParkingSpaces } from '../model/parking.js';
 import { INFRA_NODES, TAZ_STRIDE } from '../config/constants.js';
 import { totalJobs } from '../model/grid.js';
 
@@ -96,7 +97,7 @@ export function computeAccessibility(world, network) {
   /** @type {Map<string, { pop: number, jobs: number, commercial: number, office: number, industry: number, cellCount: number }>} */
   const nodeStats = new Map();
   for (let i = 0; i < accessNodes.length; i++) {
-    nodeStats.set(accessNodes[i].id, { pop: 0, jobs: 0, commercial: 0, office: 0, industry: 0, agriculture: 0, cellCount: 0 });
+    nodeStats.set(accessNodes[i].id, { pop: 0, jobs: 0, commercial: 0, office: 0, industry: 0, agriculture: 0, parking: 0, cellCount: 0 });
   }
 
   for (const cell of mesh.cells.values()) {
@@ -155,6 +156,7 @@ export function computeAccessibility(world, network) {
         st.office += cell.jobs.office || 0;
         st.industry += cell.jobs.industry || 0;
         st.agriculture += cell.jobs.agriculture || 0;
+        st.parking += cellParkingSpaces(cell);
         st.cellCount++;
       }
     }

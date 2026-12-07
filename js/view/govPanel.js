@@ -429,7 +429,10 @@ export function createGovPanelController({ containerEl, toggleBtnEl, getGame, fo
         <p class="muted small" style="margin:4px 0 10px">グループは系統の編集で設定します。「🕒 等間隔に揃える」で発車時刻のずらしを自動で調整できます。</p>` : '';
     const fr = game.stats?.freight;
     const freightBox = fr && fr.total > 0 ? `<p class="muted small" style="margin:6px 0">🚛 貨物 ${Math.round(fr.total).toLocaleString()} 台/日（トラック換算）のうち <b>${pct(fr.share)}</b> を貨物列車で輸送${fr.lines ? '' : '。貨物ホームのある駅どうしを「コンテナ貨物列車」の系統で結ぶと、トラックを鉄道に移せます'}</p>` : '';
-    return `${head}${renderFareSystem(game)}${freightBox}${groupBox}
+    const pk = game.stats?.parking;
+    const pkNode = pk?.worstId ? game.world.graph.getNode(pk.worstId) : null;
+    const parkBox = pk && pk.short > 0 ? `<p class="muted small" style="margin:6px 0">🅿️ 駐車場が足りない拠点が ${pk.short} か所あります（最大 ${pk.worstRatio.toFixed(1)} 倍${pkNode?.name ? `：${esc(pkNode.name)}付近` : ''}）。車で来にくいぶん鉄道・バスが選ばれています。立体駐車場（建物「商業・観光」）で車を呼び込むか、地区の駐車料金でさらに鉄道へ誘導できます。オーバーレイ「駐車」で分布が分かります。</p>` : '';
+    return `${head}${renderFareSystem(game)}${freightBox}${parkBox}${groupBox}
       <p class="muted small" style="margin:0 0 8px">系統の営業損益 合計 <b class="${total < 0 ? 'minus' : 'plus'}">${total >= 0 ? '+' : ''}${formatYen(total)}</b>／年（運賃 − 駅・車両運行費 − 線路維持費の按分）</p>
       <div class="admin-table-wrap"><table class="admin-table line-table">
         <thead><tr><th>系統</th><th>延長・駅</th><th title="ラッシュ時（7〜9時・17〜19時）の本数">ラッシュ</th><th title="日中・夜間の本数">日中</th><th title="運賃体系に対する割増・割引（標準＝100%）">割増%</th><th>両数</th><th>利用者</th><th>混雑</th><th>営業損益</th><th></th></tr></thead>

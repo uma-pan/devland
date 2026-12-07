@@ -382,6 +382,16 @@ export const SPECIAL_BUILDINGS = {
   },
 
   // ===== 商業・観光 (leisure) =====
+  parking_garage: {
+    id: 'parking_garage', category: 'leisure', icon: '🅿️', accent: '#2563eb',
+    name: '立体駐車場', short: '駐車場', suffix: 'パーキング',
+    cost: 2.4e9, upkeep: 6.0e7, radiusKm: 1.2, footprintKm: 0.08,
+    jobs: { commercial: 15, office: 0, industry: 0, agriculture: 0 }, visitors: 400,
+    effects: { landValueBoost: 0.01, growthBoost: 0.02, officeGdpBoost: 0, commercialGdpBoost: 0.04, industryGdpBoost: 0, pollutionDelta: 0.01 },
+    parking: 1200,
+    tag: '駐車1,200台・都心の駐車不足を解消',
+    desc: '都心の駐車場不足を解消し、車で来やすくします。車が増えるぶん道路は混みやすくなります（駐車料金を取ると鉄道に移せます）。',
+  },
   mall: {
     id: 'mall',
     category: 'leisure',

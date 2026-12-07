@@ -2,6 +2,8 @@
 import { INFRA_NODES } from '../config/constants.js';
 import { MAX_WAIT_MIN } from '../config/transit.js';
 import { updateJunctionLoads } from '../model/junctions.js';
+import { SPECIAL_BUILDINGS } from '../config/buildings.js';
+import { parkingShortPen, parkingFeePen, PARKING_TURNOVER, GARAGE_TURNOVER, GARAGE_REACH_KM } from '../model/parking.js';
 import { buildFreightNetwork, railFreightOption, roadAccess, freightVolume, TRUCK_TONS, FREIGHT_YEN_PER_TKM } from '../model/freight.js';
 import { normalizeFareSystem, DEFAULT_FARE_SYSTEM, tripFare, stationZones, zonesCrossed, UTIL_PER_YEN, RAIL_DETOUR } from '../model/fares.js';
 import { TRANSIT_FARES } from '../config/progression.js';
@@ -150,11 +152,15 @@ export function stepTraffic(world, network, accessInfo, { policy = null } = {}) 
   const NOMINAL_PER_KM = TRANSIT_FARES.rail.farePerKm;
   let fareRevDaily = 0, fareNomDaily = 0, fareTrips = 0;
 
+  // 駐車：地区の駐車料金＋先月の駐車場不足（駐車場探し）の不効用
   const districts = world.districts;
   const parkPenAt = (n) => {
-    if (!districts?.size) return 0;
-    const [gx, gy] = llToGrid(n.ll[0], n.ll[1]);
-    return (districts.policyAt(gx, gy).parking || 0) * UTIL_PER_YEN;
+    let pen = parkingShortPen(n.parkRatio || 0);
+    if (districts?.size) {
+      const [gx, gy] = llToGrid(n.ll[0], n.ll[1]);
+      pen += parkingFeePen(districts.policyAt(gx, gy).parking);
+    }
+    return pen;
   };
 
   // アクティブな発着ノードのみ抽出（人口・雇用・ハブのいずれも0のノードはOD計算から除外）
@@ -180,6 +186,8 @@ export function stepTraffic(world, network, accessInfo, { policy = null } = {}) 
         dg: roadGateway.get(n.id) || null,
         // 地区ポリシーの駐車料金（車で来る人の不効用）
         parkPen: parkPenAt(n),
+        carArr: 0,
+        parkCap: (st.parking || 0) * PARKING_TURNOVER,
       };
       activeNodes.push(entry);
       activeById.set(n.id, entry);
@@ -335,6 +343,7 @@ export function stepTraffic(world, network, accessInfo, { policy = null } = {}) 
       addOrigin(O.node.id, 'road', tc);
       tripsByMode.road += tc;
       pkmByMode.road += tc * straightKm;
+      D.carArr += tc;
       if (hasRoadPath && tRoad <= tLocalFallback) {
         getBuf(roadDemandBySrc, dgO.idx)[dgD.idx] += tc;
         if (isFacNode[dgO.idx]) nodeRideArr[dgO.idx] += tc;
@@ -520,6 +529,33 @@ export function stepTraffic(world, network, accessInfo, { policy = null } = {}) 
     if (!freightNet.some((fl) => fl.line === line)) { line.freightVolDay = 0; line.freightTkmDay = 0; line.freightRevenue = 0; line.freightLoad = 0; }
   }
 
+  // 2.2 駐車場の需給（立体駐車場は近くの拠点の容量に加える）。翌月の車の不効用に効く
+  for (const b of world.buildings ? world.buildings.all() : []) {
+    const sp = (SPECIAL_BUILDINGS[b.kind]?.parking || 0) * (b.connected === false ? 0.5 : 1);
+    if (!sp) continue;
+    let best = null, bd = GARAGE_REACH_KM;
+    for (let i = 0; i < activeCount; i++) {
+      const A = activeNodes[i];
+      const d = Math.hypot(A.x - b.xy[0], A.y - b.xy[1]);
+      if (d < bd) { bd = d; best = A; }
+    }
+    if (best) best.parkCap += sp * GARAGE_TURNOVER;
+  }
+  let parkShort = 0, parkWorst = null;
+  for (let i = 0; i < activeCount; i++) {
+    const A = activeNodes[i];
+    const n = A.node;
+    n.carArrivals = Math.round((n.carArrivals || 0) * 0.55 + A.carArr * 0.45);
+    // 港・空港・新幹線駅は専用の大駐車場を持つとみなす
+    const hub = n.kind === 'port' || n.kind === 'airport' || n.kind === 'shinkansen_station';
+    n.parkCap = hub ? 0 : Math.round(A.parkCap);
+    n.parkRatio = hub ? 0 : n.parkCap > 0 ? n.carArrivals / n.parkCap : (n.carArrivals > 50 ? 3 : 0);
+    if (n.parkRatio > 1 && n.carArrivals > 200) {
+      parkShort++;
+      if (!parkWorst || n.parkRatio > parkWorst.parkRatio) parkWorst = n;
+    }
+  }
+
   // 2.3 路線バスの 1 日の利用者（片道 1 乗車）を EMA で平滑
   for (const line of world.transit?.all() || []) {
     if (line.mode !== 'bus') continue;
@@ -586,6 +622,9 @@ export function stepTraffic(world, network, accessInfo, { policy = null } = {}) 
   for (const cell of mesh.cells.values()) {
     const nid = cell.access.nearestRailNode || cell.access.nearestRoadNode || cell.access.nearestNodeId;
     cell.congestion = nid ? clamp((nodeAreaCong.get(nid) || 0) / 1.5, 0, 1) : 0;
+    const pn = cell.access.nearestRoadNode || cell.access.nearestNodeId;
+    const pnode = pn ? graph.getNode(pn) : null;
+    cell.parkRatio = pnode && pnode.carArrivals > 50 ? Math.round((pnode.parkRatio || 0) * 100) / 100 : 0;
   }
 
   // 4b. 運賃体系による収入の倍率（区間の距離比例の収入に掛ける）
@@ -618,6 +657,7 @@ export function stepTraffic(world, network, accessInfo, { policy = null } = {}) 
     nodeOutflow,
     originMode,
     fares,
+    parking: { short: parkShort, worstId: parkWorst?.id || null, worstRatio: parkWorst ? Math.round(parkWorst.parkRatio * 100) / 100 : 0 },
     freight: { total: Math.round(freightTotal), rail: Math.round(freightRail), share: freightTotal > 0 ? freightRail / freightTotal : 0, lines: freightNet.length },
   };
 }

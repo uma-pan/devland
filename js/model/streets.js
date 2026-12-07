@@ -987,6 +987,7 @@ export class StreetNetwork {
         svc: cell.pop > 0 ? Math.round((cell.svcCov || 0) * 100) / 100 : -1,
         bst: cell.bst || 0,
         blv: cell.bst === 3 ? 0 : (cell.blv || 1),
+        park: cell.parkRatio || 0,
         maxH: MESH_ZONES[z]?.maxHeightM || 60,
         palette: BLD_PAL[z] || BLD_PAL.R_LOW,
       };
@@ -1117,6 +1118,7 @@ export class StreetNetwork {
                 svc: m.svc,
                 blv: m.blv,
                 bst: m.bst,
+                park: m.park,
                 h: Math.round(heightM * 10) / 10,
                 base: Math.round(baseM * 10) / 10,
                 color: col,

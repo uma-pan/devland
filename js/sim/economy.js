@@ -41,10 +41,12 @@ export function stepEconomy(game, { demand, traffic = null, tazCtx = null } = {}
     s.totalTrips = traffic.totalTrips || 0;
     if (traffic.fares) s.fares = { ...traffic.fares };
     if (traffic.freight) s.freight = { ...traffic.freight };
+    if (traffic.parking) s.parking = { ...traffic.parking };
   } else if (game.stats?.modeShare) {
     s.modeShare = { ...game.stats.modeShare };
     if (game.stats.fares) s.fares = { ...game.stats.fares };
     if (game.stats.freight) s.freight = { ...game.stats.freight };
+    if (game.stats.parking) s.parking = { ...game.stats.parking };
   }
 
   // 税率（標準10%）による用途別の税収倍率

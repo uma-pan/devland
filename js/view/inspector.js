@@ -603,6 +603,7 @@ export function renderInspector({ el, game, selected, formatYen, formatPeople, o
       <dt>地価</dt><dd>${cell.landValue ? `${Math.round(cell.landValue / 10000).toLocaleString()}万円/m²` : '—'}</dd>
       <dt>夜間 / 昼間人口</dt><dd>${formatPeople(cell.pop)} / ${formatPeople(cell.dayPop)}</dd>
       <dt>昼夜間人口比</dt><dd>${dayRatio}</dd>
+      ${cell.parkRatio > 0 ? `<dt>駐車場</dt><dd class="${cell.parkRatio > 1 ? 'minus' : ''}">${cell.parkRatio > 1 ? `不足（来訪車が容量の ${cell.parkRatio.toFixed(1)} 倍）` : `余裕あり（使用 ${Math.round(cell.parkRatio * 100)}%）`}</dd>` : ''}
       <dt>従業者</dt><dd>${formatPeople(totalJobs(cell))}</dd>
       <dt>地域GDP寄与</dt><dd>${formatYen(cell.gdp || 0)}/年</dd>
       <dt>到達性(職/商/物)</dt><dd>${pct(cell.access.job)} / ${pct(cell.access.market)} / ${pct(cell.access.freight)}</dd>
