@@ -45,16 +45,31 @@ export function computeServiceCoverage(world, network = null) {
     if (!sv) continue;
     const cap = sv.capacity * moduleSvcCapMult(b) * (b.connected === false ? UNCONNECTED_MULT : 1);
     let tree = null, accessMin = 0;
-    if (network?.treeFrom && graph) {
+    if ((network?.sparseTreeFrom || network?.treeFrom) && graph) {
       const hit = graph.findNearestNode(b.ll, ROAD_SNAP_KM, (n) => n.mode === 'road');
       if (hit) {
-        tree = network.treeFrom('road', hit.node.id, sv.reachMin * REACH_SOFT + 5);
+        tree = network.sparseTreeFrom
+          ? network.sparseTreeFrom('road', hit.node.id, sv.reachMin * REACH_SOFT + 5)
+          : network.treeFrom('road', hit.node.id, sv.reachMin * REACH_SOFT + 5);
         accessMin = localMin(Math.hypot(hit.node.xy[0] - b.xy[0], hit.node.xy[1] - b.xy[1]));
       }
     }
     b.svcDemand = 0;
     b.svcLoad = 0;
     facilities[sv.type].push({ b, sv, cap, tree, accessMin, demand: 0, x: b.xy[0], y: b.xy[1], rMax: (sv.reachMin * REACH_SOFT / 60) * 60 }); // rMax km：時速 60km での上限距離
+  }
+
+  const totalFac = facilities.health.length + facilities.education.length + facilities.fire.length + facilities.police.length;
+  if (totalFac === 0) {
+    let popAll = 0;
+    for (const cell of mesh.cells.values()) {
+      cell.svc = cell.zone ? { health: 0, education: 0, fire: 0, police: 0 } : null;
+      cell.svcCov = 0;
+      if (cell.zone) popAll += cell.pop || 0;
+    }
+    const summary = { overall: 0 };
+    for (const type of SERVICE_IDS) summary[type] = { facilities: 0, capacity: 0, pop: popAll, coveredPop: 0, overloaded: 0, share: 0 };
+    return summary;
   }
 
   const cells = [];
@@ -77,22 +92,34 @@ export function computeServiceCoverage(world, network = null) {
   const buckets = {};
   const localRings = {};
   const better = (w, t, bw, bt) => w > bw + 1e-9 || (w > 0 && Math.abs(w - bw) < 1e-9 && t < bt);
+  const pushCand = (L, f, t, w) => {
+    if (L.length < K) L.push({ f, t, w });
+    else {
+      let wi = 0;
+      for (let j = 1; j < K; j++) if (better(L[wi].w, L[wi].t, L[j].w, L[j].t)) wi = j;
+      if (better(w, t, L[wi].w, L[wi].t)) L[wi] = { f, t, w };
+    }
+  };
   for (const type of SERVICE_IDS) {
     const cand = N ? Array.from({ length: N }, () => []) : [];
     for (const f of facilities[type]) {
       if (!f.tree) continue;
-      for (let i = 0; i < N; i++) {
-        const tn = f.tree[i];
-        if (!(tn < Infinity)) continue;
-        const t = f.accessMin + tn;
-        const w = reachWeight(t, f.sv.reachMin);
-        if (w <= 0) continue;
-        const L = cand[i];
-        if (L.length < K) L.push({ f, t, w });
-        else {
-          let wi = 0;
-          for (let j = 1; j < K; j++) if (better(L[wi].w, L[wi].t, L[j].w, L[j].t)) wi = j;
-          if (better(w, t, L[wi].w, L[wi].t)) L[wi] = { f, t, w };
+      if (f.tree.order) {
+        const { order, orderLen, dists } = f.tree;
+        for (let k = 0; k < orderLen; k++) {
+          const t = f.accessMin + dists[k];
+          const w = reachWeight(t, f.sv.reachMin);
+          if (w <= 0) continue;
+          pushCand(cand[order[k]], f, t, w);
+        }
+      } else {
+        for (let i = 0; i < N; i++) {
+          const tn = f.tree[i];
+          if (!(tn < Infinity)) continue;
+          const t = f.accessMin + tn;
+          const w = reachWeight(t, f.sv.reachMin);
+          if (w <= 0) continue;
+          pushCand(cand[i], f, t, w);
         }
       }
     }

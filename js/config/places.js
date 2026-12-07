@@ -1,6 +1,7 @@
 // 現実の日本の都道府県・市区町村データベース＋細かい町名/地区名＋国土地理院(Anno)地名解決・命名・行政別統計
 import { distKm } from '../geo.js';
 import { INFRA_NODES } from './constants.js';
+import { prefToAreaId } from './regions.js';
 
 // [自治体名, 都道府県, 経度, 緯度, 種別階級(3:政令市/県庁/中核, 2:一般市/主要拠点, 1:町村), 広域代表地名(空港等の大きい施設向け)]
 // 北海道は札幌10区＋全主要市町村を網羅、本州〜沖縄は全都道府県庁所在地＋主要都市を収録
@@ -480,43 +481,69 @@ export function stripAdminSuffix(name) {
   return s;
 }
 
+// 1度格子バケットで全国数十万セルの自治体判定を O(1) 化
+const MUNI_BUCKETS = new Map();
+const FINE_BUCKETS = new Map();
+const degKey = (gx, gy) => gx * 256 + gy;
+for (let i = 0; i < MUNICIPALITIES.length; i++) {
+  const m = MUNICIPALITIES[i];
+  const k = degKey(Math.floor(m.lon), Math.floor(m.lat));
+  let arr = MUNI_BUCKETS.get(k);
+  if (!arr) { arr = []; MUNI_BUCKETS.set(k, arr); }
+  arr.push(m);
+}
+for (let i = 0; i < FINE_PLACES.length; i++) {
+  const fp = FINE_PLACES[i];
+  const k = degKey(Math.floor(fp.lon), Math.floor(fp.lat));
+  let arr = FINE_BUCKETS.get(k);
+  if (!arr) { arr = []; FINE_BUCKETS.set(k, arr); }
+  arr.push(fp);
+}
+
 // 座標から最も近い現実の都道府県・市区町村・広域代表地名・細かい地区名を返す
 export function resolveAdminAt(lon, lat) {
   const cosLat = Math.max(0.2, Math.cos(lat * Math.PI / 180));
-  let bestMuni = MUNICIPALITIES[0];
+  const kx = Math.floor(lon), ky = Math.floor(lat);
+  let bestMuni = null;
   let bestMuniD2 = Infinity;
-  let bestMajor = MUNICIPALITIES[0];
+  let bestMajor = null;
   let bestMajorD2 = Infinity;
 
-  for (let i = 0; i < MUNICIPALITIES.length; i++) {
-    const m = MUNICIPALITIES[i];
-    const dx = (m.lon - lon) * 111.32 * cosLat;
-    const dy = (m.lat - lat) * 110.574;
-    const d2 = dx * dx + dy * dy;
-    if (d2 < bestMuniD2) {
-      bestMuniD2 = d2;
-      bestMuni = m;
-    }
-    if (m.tier >= 2) {
-      // 政令市・中核市(tier=3)は広域圏の代表地名として少し優先（例：千歳周辺は新千歳/札幌圏、函館周辺は函館）
-      const weighted = m.tier === 3 ? d2 * 0.72 : d2;
-      if (weighted < bestMajorD2) {
-        bestMajorD2 = weighted;
-        bestMajor = m;
+  // まず近傍 3×3 度バケットを探索し、見つからなければ全件フォールバック
+  const scanMuni = (list) => {
+    for (let i = 0; i < list.length; i++) {
+      const m = list[i];
+      const dx = (m.lon - lon) * 111.32 * cosLat;
+      const dy = (m.lat - lat) * 110.574;
+      const d2 = dx * dx + dy * dy;
+      if (d2 < bestMuniD2) { bestMuniD2 = d2; bestMuni = m; }
+      if (m.tier >= 2) {
+        const weighted = m.tier === 3 ? d2 * 0.72 : d2;
+        if (weighted < bestMajorD2) { bestMajorD2 = weighted; bestMajor = m; }
       }
     }
+  };
+  for (let dx = -1; dx <= 1; dx++) {
+    for (let dy = -1; dy <= 1; dy++) {
+      const arr = MUNI_BUCKETS.get(degKey(kx + dx, ky + dy));
+      if (arr) scanMuni(arr);
+    }
   }
+  if (!bestMuni || !bestMajor) scanMuni(MUNICIPALITIES);
 
   let bestFine = null;
   let bestFineD2 = 3.8 * 3.8; // 3.8km以内の細かい地名
-  for (let i = 0; i < FINE_PLACES.length; i++) {
-    const fp = FINE_PLACES[i];
-    const dx = (fp.lon - lon) * 111.32 * cosLat;
-    const dy = (fp.lat - lat) * 110.574;
-    const d2 = dx * dx + dy * dy;
-    if (d2 < bestFineD2) {
-      bestFineD2 = d2;
-      bestFine = fp;
+  for (let dx = -1; dx <= 1; dx++) {
+    for (let dy = -1; dy <= 1; dy++) {
+      const arr = FINE_BUCKETS.get(degKey(kx + dx, ky + dy));
+      if (!arr) continue;
+      for (let i = 0; i < arr.length; i++) {
+        const fp = arr[i];
+        const ddx = (fp.lon - lon) * 111.32 * cosLat;
+        const ddy = (fp.lat - lat) * 110.574;
+        const d2 = ddx * ddx + ddy * ddy;
+        if (d2 < bestFineD2) { bestFineD2 = d2; bestFine = fp; }
+      }
     }
   }
 
@@ -528,6 +555,7 @@ export function resolveAdminAt(lon, lat) {
 
   return {
     pref: bestMuni.pref,
+    areaId: prefToAreaId(bestMuni.pref),
     muni: bestMuni.name,
     muniShort: stripAdminSuffix(bestMuni.name),
     majorCity,
@@ -535,6 +563,10 @@ export function resolveAdminAt(lon, lat) {
     muniDistKm,
     fullLabel: district ? `${bestMuni.pref} ${bestMuni.name}（${district}付近）` : `${bestMuni.pref} ${bestMuni.name}`,
   };
+}
+
+export function areaIdAt(lon, lat) {
+  return resolveAdminAt(lon, lat).areaId;
 }
 
 // GSI 最適化ベクトルタイル(Anno) の地名文字列を施設命名用に整形

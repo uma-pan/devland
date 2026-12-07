@@ -1,11 +1,9 @@
-// 250m スパースメッシュ（面層）：セル座標変換、地形サンプリング、ゾーン管理、1km TAZ 集約、GeoJSON 生成
-import { toXY, toLL, kmPerDegLon } from '../geo.js';
+// 250m スパースメッシュ（面層）：セル座標変換、地形サンプリング、ゾーン管理、空間チャンク索引、多段マクロ集約、GeoJSON 生成
+import { toXY, toLL, bboxToXYRange, localLLFrame } from '../geo.js';
 import { sampleTerrain } from '../terrain.js';
 import { CELL_KM, TAZ_STRIDE, MESH_ZONES } from '../config/constants.js';
 import { BLD_PAL, emitProceduralBuilding } from './proceduralBuildings.js';
 import { isInsideHubFootprint, hasHubNearBox } from './buildings.js';
-
-const KM_PER_DEG_LAT = 110.574;
 
 export function cellKey(gx, gy) {
   return `${gx},${gy}`;
@@ -125,6 +123,8 @@ export function totalJobs(cell) {
 }
 
 const intKey = (gx, gy) => (gx + 1048576) * 2097152 + (gy + 1048576);
+const CHUNK_SHIFT = 4; // 16×16 セル = 4km 四方チャンク（全国数十万セルから視界内だけ O(visible) 抽出）
+const chunkKey = (gx, gy) => intKey(gx >> CHUNK_SHIFT, gy >> CHUNK_SHIFT);
 
 export class MeshGrid {
   constructor() {
@@ -132,6 +132,24 @@ export class MeshGrid {
     this.cells = new Map();
     /** @type {Map<number, ReturnType<typeof createCell>>} */
     this._byInt = new Map();
+    /** @type {Map<number, Set<ReturnType<typeof createCell>>>} */
+    this._chunks = new Map();
+  }
+
+  _addToChunk(cell) {
+    const ck = chunkKey(cell.gx, cell.gy);
+    let set = this._chunks.get(ck);
+    if (!set) { set = new Set(); this._chunks.set(ck, set); }
+    set.add(cell);
+  }
+
+  _removeFromChunk(cell) {
+    const ck = chunkKey(cell.gx, cell.gy);
+    const set = this._chunks.get(ck);
+    if (set) {
+      set.delete(cell);
+      if (set.size === 0) this._chunks.delete(ck);
+    }
   }
 
   get size() {
@@ -141,6 +159,7 @@ export class MeshGrid {
   clear() {
     this.cells.clear();
     this._byInt.clear();
+    this._chunks.clear();
   }
 
   get(gx, gy) {
@@ -165,6 +184,7 @@ export class MeshGrid {
       cell = createCell(gx, gy, terrain);
       this.cells.set(cell.key, cell);
       this._byInt.set(ik, cell);
+      this._addToChunk(cell);
     } else if (sample && !cell.terrain) {
       cell.terrain = sampleTerrain(cell.ll[0], cell.ll[1]);
     }
@@ -216,6 +236,7 @@ export class MeshGrid {
       cell.localRoadDensity = 0;
       this.cells.delete(cell.key);
       this._byInt.delete(ik);
+      this._removeFromChunk(cell);
       return true;
     }
     if (!MESH_ZONES[zone]) return false;
@@ -231,6 +252,7 @@ export class MeshGrid {
     if (!existing) {
       this.cells.set(cell.key, cell);
       this._byInt.set(ik, cell);
+      this._addToChunk(cell);
     } else if (!cell.terrain && terrain) cell.terrain = terrain;
 
     if (cell.zone !== zone) {
@@ -275,33 +297,77 @@ export class MeshGrid {
     return out;
   }
 
+  // 指定 bbox 内のセルを 4km チャンク索引で高速列挙（全国数十万セルでも O(visible)）
+  _forEachInBounds(bbox, fn) {
+    if (!bbox) {
+      for (const cell of this.cells.values()) {
+        if (fn(cell) === false) return;
+      }
+      return;
+    }
+    const { minX, maxX, minY, maxY } = bboxToXYRange(bbox);
+    const [gx0, gy0] = xyToGrid(minX, minY);
+    const [gx1, gy1] = xyToGrid(maxX, maxY);
+    const cx0 = gx0 >> CHUNK_SHIFT, cx1 = gx1 >> CHUNK_SHIFT;
+    const cy0 = gy0 >> CHUNK_SHIFT, cy1 = gy1 >> CHUNK_SHIFT;
+    const chunkSpan = (cx1 - cx0 + 1) * (cy1 - cy0 + 1);
+    // 広域ズームでチャンク数より保有チャンク数が少ない場合は保有チャンクのみ走査
+    if (chunkSpan > this._chunks.size * 2) {
+      for (const set of this._chunks.values()) {
+        let checked = false;
+        for (const cell of set) {
+          if (!checked) {
+            checked = true;
+            const cx = cell.gx >> CHUNK_SHIFT, cy = cell.gy >> CHUNK_SHIFT;
+            if (cx < cx0 || cx > cx1 || cy < cy0 || cy > cy1) break;
+          }
+          if (cell.gx >= gx0 && cell.gx <= gx1 && cell.gy >= gy0 && cell.gy <= gy1) {
+            if (fn(cell) === false) return;
+          }
+        }
+      }
+      return;
+    }
+    for (let cx = cx0; cx <= cx1; cx++) {
+      for (let cy = cy0; cy <= cy1; cy++) {
+        const set = this._chunks.get(intKey(cx, cy));
+        if (!set) continue;
+        for (const cell of set) {
+          if (cell.gx >= gx0 && cell.gx <= gx1 && cell.gy >= gy0 && cell.gy <= gy1) {
+            if (fn(cell) === false) return;
+          }
+        }
+      }
+    }
+  }
+
   // 指定 bbox 内のアクティブセルを返す
   cellsInBounds(bbox) {
-    const [x0, y0] = toXY([bbox.west, bbox.south]);
-    const [x1, y1] = toXY([bbox.east, bbox.north]);
-    const [gx0, gy0] = xyToGrid(x0, y0);
-    const [gx1, gy1] = xyToGrid(x1, y1);
     const out = [];
-    for (const cell of this.cells.values()) {
-      if (cell.gx >= gx0 && cell.gx <= gx1 && cell.gy >= gy0 && cell.gy <= gy1) out.push(cell);
-    }
+    this._forEachInBounds(bbox, (cell) => { out.push(cell); });
     return out;
   }
 
-  // 4×4 セル（1km）等の集計ゾーン(TAZ)単位へ O(N) で線形集約する
-  aggregateToMacro(stride = TAZ_STRIDE) {
+  // 4×4 セル（1km）等の集計ゾーン(TAZ)・広域マクロ（4km/8km）単位へ線形集約する（整数キーで文字列生成ゼロ）
+  aggregateToMacro(stride = TAZ_STRIDE, bbox = null) {
     const macro = new Map();
-    for (const cell of this.cells.values()) {
-      if (!cell.zone && cell.dev <= 0) continue;
-      const [tx, ty] = tazCoords(cell.gx, cell.gy, stride);
-      const key = `${tx},${ty}`;
-      let m = macro.get(key);
+    const byInt = new Map();
+    const isPow2 = (stride & (stride - 1)) === 0;
+    const shift = isPow2 ? Math.round(Math.log2(stride)) : 0;
+    const visit = (cell) => {
+      if (!cell.zone && cell.dev <= 0) return;
+      const tx = isPow2 ? (cell.gx >> shift) : Math.floor(cell.gx / stride);
+      const ty = isPow2 ? (cell.gy >> shift) : Math.floor(cell.gy / stride);
+      const ik = intKey(tx, ty);
+      let m = byInt.get(ik);
       if (!m) {
+        const key = `${tx},${ty}`;
         const gx0 = tx * stride;
         const gy0 = ty * stride;
         const centerXY = [(gx0 + stride / 2) * CELL_KM, (gy0 + stride / 2) * CELL_KM];
         m = {
           key,
+          ik,
           tx,
           ty,
           gx0,
@@ -321,6 +387,7 @@ export class MeshGrid {
           gdp: 0,
           zoneCounts: {},
         };
+        byInt.set(ik, m);
         macro.set(key, m);
       }
       m.cellCount++;
@@ -339,8 +406,9 @@ export class MeshGrid {
       }
       m.gdp += cell.gdp;
       if (cell.zone) m.zoneCounts[cell.zone] = (m.zoneCounts[cell.zone] || 0) + 1;
-    }
-    for (const m of macro.values()) {
+    };
+    this._forEachInBounds(bbox, visit);
+    for (const m of byInt.values()) {
       m.avgDev = m.cellCount ? m.devSum / m.cellCount : 0;
       m.avgLandValue = m.cellCount ? m.landValueSum / m.cellCount : 0;
       m.avgHappy = m.happyPop > 0 ? m.happyW / m.happyPop : -1;
@@ -352,25 +420,17 @@ export class MeshGrid {
       }
       m.dominantZone = topZone;
     }
+    macro._byInt = byInt;
     return macro;
   }
 
-  // MapLibre 描画用 GeoJSON FeatureCollection を生成
+  // MapLibre 描画用 GeoJSON FeatureCollection を生成（LCC 正角変換＋ビューポートチャンク抽出）
   toGeoJSON({ macro = false, stride = TAZ_STRIDE, bbox = null } = {}) {
     const features = [];
-    const invLon = 1 / kmPerDegLon();
-    const invLat = 1 / KM_PER_DEG_LAT;
-    const fastPoly = (gx, gy, span) => {
-      const lon0 = gx * CELL_KM * invLon;
-      const lat0 = gy * CELL_KM * invLat;
-      const lon1 = (gx + span) * CELL_KM * invLon;
-      const lat1 = (gy + span) * CELL_KM * invLat;
-      const sw = [lon0, lat0];
-      return [[sw, [lon1, lat0], [lon1, lat1], [lon0, lat1], sw]];
-    };
+    const fastPoly = (gx, gy, span) => [gridBoundsPoly(gx, gy, span)];
 
     if (macro) {
-      const agg = this.aggregateToMacro(stride);
+      const agg = this.aggregateToMacro(stride, bbox);
       const areaKm2 = stride * CELL_KM * stride * CELL_KM;
       for (const m of agg.values()) {
         if (!m.dominantZone) continue;
@@ -402,18 +462,9 @@ export class MeshGrid {
       return { type: 'FeatureCollection', features };
     }
 
-    let gx0 = -Infinity, gy0 = -Infinity, gx1 = Infinity, gy1 = Infinity;
-    if (bbox) {
-      const [x0, y0] = toXY([bbox.west, bbox.south]);
-      const [x1, y1] = toXY([bbox.east, bbox.north]);
-      [gx0, gy0] = xyToGrid(x0, y0);
-      [gx1, gy1] = xyToGrid(x1, y1);
-    }
-
     const invCellArea = 1 / (CELL_KM * CELL_KM);
-    for (const cell of this.cells.values()) {
-      if (!cell.zone) continue;
-      if (cell.gx < gx0 || cell.gx > gx1 || cell.gy < gy0 || cell.gy > gy1) continue;
+    this._forEachInBounds(bbox, (cell) => {
+      if (!cell.zone) return;
       const popDen = cell.pop * invCellArea;
       const rawDayRatio = cell.pop > 10 ? cell.dayPop / cell.pop : (cell.dayPop > 10 ? 3.0 : 1.0);
       const acc = cell.access;
@@ -446,7 +497,7 @@ export class MeshGrid {
         },
         geometry: { type: 'Polygon', coordinates: fastPoly(cell.gx, cell.gy, 1) },
       });
-    }
+    });
     return { type: 'FeatureCollection', features };
   }
 
@@ -454,24 +505,15 @@ export class MeshGrid {
   // ビューポート bbox を渡すことで画面内セルのみを高速に生成する
   toLocalStreetsGeoJSON(bbox = null) {
     const features = [];
-    let gx0 = -Infinity, gy0 = -Infinity, gx1 = Infinity, gy1 = Infinity;
-    if (bbox) {
-      const [x0, y0] = toXY([bbox.west, bbox.south]);
-      const [x1, y1] = toXY([bbox.east, bbox.north]);
-      [gx0, gy0] = xyToGrid(x0, y0);
-      [gx1, gy1] = xyToGrid(x1, y1);
-    }
 
-    const invLon = 1 / kmPerDegLon();
-    const invLat = 1 / KM_PER_DEG_LAT;
-
-    for (const cell of this.cells.values()) {
+    this._forEachInBounds(bbox, (cell) => {
       const d = cell.localRoadDensity || 0;
-      if (!cell.zone || d < 0.12) continue;
-      if (cell.gx < gx0 || cell.gx > gx1 || cell.gy < gy0 || cell.gy > gy1) continue;
+      if (!cell.zone || d < 0.12) return;
 
       const x0 = cell.gx * CELL_KM;
       const y0 = cell.gy * CELL_KM;
+      const fr = localLLFrame(x0, y0);
+      const pt = (dx, dy) => [fr.lon0 + dx * fr.dlonDx + dy * fr.dlonDy, fr.lat0 + dx * fr.dlatDx + dy * fr.dlatDy];
       // セル座標ベースの決定論的シード（0..1）
       const h1 = (((cell.gx * 73856093) ^ (cell.gy * 19349663)) >>> 0) % 1000 / 1000;
       const h2 = (((cell.gx * 83492791) ^ (cell.gy * 2971215073)) >>> 0) % 1000 / 1000;
@@ -479,12 +521,12 @@ export class MeshGrid {
       const lines = [];
 
       const addH = (fracY, f0 = 0, f1 = 1) => {
-        const lat = (y0 + CELL_KM * fracY) * invLat;
-        lines.push([[(x0 + CELL_KM * f0) * invLon, lat], [(x0 + CELL_KM * f1) * invLon, lat]]);
+        const dy = CELL_KM * fracY;
+        lines.push([pt(CELL_KM * f0, dy), pt(CELL_KM * f1, dy)]);
       };
       const addV = (fracX, f0 = 0, f1 = 1) => {
-        const lon = (x0 + CELL_KM * fracX) * invLon;
-        lines.push([[lon, (y0 + CELL_KM * f0) * invLat], [lon, (y0 + CELL_KM * f1) * invLat]]);
+        const dx = CELL_KM * fracX;
+        lines.push([pt(dx, CELL_KM * f0), pt(dx, CELL_KM * f1)]);
       };
 
       if (z === 'A') {
@@ -531,7 +573,7 @@ export class MeshGrid {
           geometry: { type: 'MultiLineString', coordinates: lines },
         });
       }
-    }
+    });
     return { type: 'FeatureCollection', features };
   }
 
@@ -539,16 +581,6 @@ export class MeshGrid {
   // detail: 'high' (zoom >= 12.2, 個別ビル・戸建て・セットバックタワー) | 'mid' (zoom 10.2〜12.2, 軽量塊LOD)
   toBuildingsGeoJSON(bbox = null, { detail = 'high', excludeKeys = null, buildings = null, graph = null, maxFeatures = Infinity } = {}) {
     const features = [];
-    let gx0 = -Infinity, gy0 = -Infinity, gx1 = Infinity, gy1 = Infinity;
-    if (bbox) {
-      const [x0, y0] = toXY([bbox.west, bbox.south]);
-      const [x1, y1] = toXY([bbox.east, bbox.north]);
-      [gx0, gy0] = xyToGrid(x0, y0);
-      [gx1, gy1] = xyToGrid(x1, y1);
-    }
-
-    const invLon = 1 / kmPerDegLon();
-    const invLat = 1 / KM_PER_DEG_LAT;
     const invCellArea = 1 / (CELL_KM * CELL_KM);
     const hasSpecial = !!(buildings && buildings.size > 0);
     const hasHubs = !!(graph?.nodes && graph.nodes.size > 0);
@@ -564,15 +596,15 @@ export class MeshGrid {
       };
     };
 
-    for (const cell of this.cells.values()) {
-      if (features.length >= maxFeatures) break;
+    this._forEachInBounds(bbox, (cell) => {
+      if (features.length >= maxFeatures) return false;
       const dev = cell.dev || 0;
-      if (!cell.zone || dev < 0.04) continue;
-      if (excludeKeys && excludeKeys.has(cell.key)) continue;
-      if (cell.gx < gx0 || cell.gx > gx1 || cell.gy < gy0 || cell.gy > gy1) continue;
+      if (!cell.zone || dev < 0.04) return;
+      if (excludeKeys && excludeKeys.has(cell.key)) return;
 
       const x0 = cell.gx * CELL_KM;
       const y0 = cell.gy * CELL_KM;
+      const fr = localLLFrame(x0, y0);
       const z = cell.zone;
       const zDef = MESH_ZONES[z];
       const maxH = zDef?.maxHeightM || 60;
@@ -613,9 +645,12 @@ export class MeshGrid {
           if (checkSpecial && buildings.isInsideFootprint(cx, cy, 0.015)) return;
           if (checkHubs && isInsideHubFootprint(graph, cx, cy, 0.015)) return;
         }
-        const lon0 = bx0 * invLon, lat0 = by0 * invLat;
-        const lon1 = bx1 * invLon, lat1 = by1 * invLat;
-        const sw = [lon0, lat0];
+        const dx0 = bx0 - x0, dy0 = by0 - y0;
+        const dx1 = bx1 - x0, dy1 = by1 - y0;
+        const p0 = [fr.lon0 + dx0 * fr.dlonDx + dy0 * fr.dlonDy, fr.lat0 + dx0 * fr.dlatDx + dy0 * fr.dlatDy];
+        const p1 = [fr.lon0 + dx1 * fr.dlonDx + dy0 * fr.dlonDy, fr.lat0 + dx1 * fr.dlatDx + dy0 * fr.dlatDy];
+        const p2 = [fr.lon0 + dx1 * fr.dlonDx + dy1 * fr.dlonDy, fr.lat0 + dx1 * fr.dlatDx + dy1 * fr.dlatDy];
+        const p3 = [fr.lon0 + dx0 * fr.dlonDx + dy1 * fr.dlonDy, fr.lat0 + dx0 * fr.dlatDx + dy1 * fr.dlatDy];
         features.push({
           type: 'Feature',
           properties: {
@@ -637,7 +672,7 @@ export class MeshGrid {
             base: Math.round(baseM * 10) / 10,
             color,
           },
-          geometry: { type: 'Polygon', coordinates: [[sw, [lon1, lat0], [lon1, lat1], [lon0, lat1], sw]] },
+          geometry: { type: 'Polygon', coordinates: [[p0, p1, p2, p3, p0]] },
         });
       };
 
@@ -646,7 +681,7 @@ export class MeshGrid {
 
       // ミドル LOD（ズーム 10.2〜12.2）：1セル 1 棟の軽量な立体シルエット
       if (detail === 'mid') {
-        if (z === 'A') continue;
+        if (z === 'A') return;
         const pad = z === 'I_LIGHT' || z === 'I_HEAVY' ? 0.025 : 0.032;
         let hBase;
         if (z === 'O_HIGH') hBase = 32 + 175 * dev * lvScale;
@@ -658,7 +693,7 @@ export class MeshGrid {
         else hBase = 6 + 5 * dev;
         const h = Math.min(maxH, hBase * (0.85 + rnd() * 0.25));
         pushBox(x0 + pad, y0 + pad, x0 + CELL_KM - pad, y0 + CELL_KM - pad, h, 0, palette[Math.floor(rnd() * palLen)]);
-        continue;
+        return;
       }
 
       // フル詳細 LOD（zoom >= 12.2）：日本式用途地域の高さ制限・多様な建築シルエット群
@@ -673,7 +708,7 @@ export class MeshGrid {
               pushBox(cx + ox - bhw, cy + oy - bhd, cx + ox + bhw, cy + oy + bhd, heightM, baseM, col),
           });
         }
-        continue;
+        return;
       }
 
       const n =
@@ -724,7 +759,7 @@ export class MeshGrid {
           });
         }
       }
-    }
+    });
 
     return { type: 'FeatureCollection', features };
   }
@@ -745,9 +780,53 @@ export class MeshGrid {
     return out;
   }
 
+  // 全国数十万セル向けの超軽量カラム型シリアライズ（JSON容量を約 1/3〜1/5 に圧縮）
+  serializeCompact() {
+    const zones = Object.keys(MESH_ZONES);
+    const zToIdx = new Map(zones.map((z, i) => [z, i]));
+    const gx = [], gy = [], z = [], dev = [];
+    const blv = [], dis = [], age = [];
+    let hasMeta = false;
+    for (const cell of this.cells.values()) {
+      if (!cell.zone && cell.dev <= 0) continue;
+      const zi = zToIdx.get(cell.zone);
+      if (zi === undefined) continue;
+      gx.push(cell.gx);
+      gy.push(cell.gy);
+      z.push(zi);
+      dev.push(Math.round(cell.dev * 1000));
+      const b = cell.blv || 1;
+      const d = Math.round((cell.distress || 0) * 100);
+      const a = Math.round((cell.resAge || 0) * 10);
+      if (b > 1 || d > 0 || a > 0) hasMeta = true;
+      blv.push(b);
+      dis.push(d);
+      age.push(a);
+    }
+    const out = { fmt: 'col', zones, gx, gy, z, dev };
+    if (hasMeta) { out.blv = blv; out.dis = dis; out.age = age; }
+    return out;
+  }
+
   deserialize(entries = [], { sample = true } = {}) {
     this.clear();
-    for (const [key, zone, dev = 0, blv = 1, distress = 0, resAge = 0] of entries) {
+    if (entries && !Array.isArray(entries) && entries.fmt === 'col') {
+      const { zones = [], gx = [], gy = [], z = [], dev = [], blv, dis, age } = entries;
+      const len = Math.min(gx.length, gy.length, z.length, dev.length);
+      for (let i = 0; i < len; i++) {
+        const zone = zones[z[i]];
+        if (!zone || !MESH_ZONES[zone]) continue;
+        const cell = this.getOrCreate(gx[i], gy[i], { sample });
+        cell.zone = zone;
+        cell.dev = Math.max(0, Math.min(1, (Number(dev[i]) || 0) / 1000));
+        cell.blv = blv ? Math.max(1, Math.min(5, Math.round(Number(blv[i]) || 1))) : 1;
+        cell.distress = dis ? Math.max(0, Math.min(1.2, (Number(dis[i]) || 0) / 100)) : 0;
+        cell.bst = cell.distress >= 1 ? 3 : cell.distress >= 0.6 ? 2 : cell.distress >= 0.25 ? 1 : 0;
+        cell.resAge = age ? Math.max(0, Math.min(80, (Number(age[i]) || 0) / 10)) : 0;
+      }
+      return;
+    }
+    for (const [key, zone, dev = 0, blv = 1, distress = 0, resAge = 0] of entries || []) {
       if (!zone || !MESH_ZONES[zone]) continue;
       const [gx, gy] = parseCellKey(key);
       const cell = this.getOrCreate(gx, gy, { sample });

@@ -1,5 +1,5 @@
 // セーブメニュー：5 つのスロット（サムネイル・日付・人口・資金）とファイルへの書き出し／読み込み
-import { listSlots, writeSlot, readSlot, deleteSlot, exportSaveText, parseSaveText, SLOT_COUNT } from '../model/saveSlots.js';
+import { listSlots, writeSlotAsync, readSlotAsync, deleteSlotAsync, exportSaveText, parseSaveText, SLOT_COUNT } from '../model/saveSlots.js';
 import { serializeGame } from '../model/world.js';
 import { captureMapCanvas } from './share.js';
 import { START_YEAR } from '../config/constants.js';
@@ -36,7 +36,7 @@ export function createSaveMenu({ map, containerEl, getGame, onLoad, formatYen, f
     const game = getGame();
     containerEl.innerHTML = `<div class="dash-card save-card">
       <div class="dash-head">
-        <div><h2>💾 セーブ・ロード</h2><p class="muted small">自動保存とは別に ${SLOT_COUNT} つまで残せます。ファイルに書き出すと別の端末へ持っていけます</p></div>
+        <div><h2>💾 セーブ・ロード</h2><p class="muted small">自動保存とは別に ${SLOT_COUNT} つまで残せます（IndexedDB 圧縮保存対応）。ファイルに書き出すと別の端末へ持っていけます</p></div>
         <button class="dash-close" data-save-close="1" title="閉じる（Esc）">✕</button>
       </div>
       <div class="save-grid">${slots.map(({ slot, meta }) => `<div class="save-slot${meta ? '' : ' empty'}">
@@ -72,8 +72,8 @@ export function createSaveMenu({ map, containerEl, getGame, onLoad, formatYen, f
       const thumb = await makeThumb(map);
       const prev = listSlots(storage)[slot - 1]?.meta;
       const meta = { name: prev?.name || `${ymLabel(game.monthIndex)}の街`, savedAt: Date.now(), monthIndex: game.monthIndex, pop: Math.round(game.stats?.pop || 0), money: Math.round(game.money), thumb };
-      const r = writeSlot(storage, slot, serializeGame(game), meta);
-      msg = r.ok ? `スロット ${slot} に保存しました${r.noThumb ? '（容量が足りないためサムネイルなし）' : ''}` : '保存できませんでした（ブラウザの保存容量が足りません。古いスロットを削除してください）';
+      const r = await writeSlotAsync(storage, slot, serializeGame(game), meta);
+      msg = r.ok ? `スロット ${slot} に保存しました${r.noThumb ? '（サムネイルなし）' : ''}` : '保存できませんでした（ブラウザの保存容量が足りません。古いスロットを削除してください）';
       log?.(msg);
     } finally {
       busy = false;
@@ -93,14 +93,14 @@ export function createSaveMenu({ map, containerEl, getGame, onLoad, formatYen, f
     }
   }
 
-  containerEl.addEventListener('click', (e) => {
+  containerEl.addEventListener('click', async (e) => {
     if (e.target === containerEl || e.target.closest('[data-save-close]')) { setOpen(false); return; }
     const s = e.target.closest('[data-save-slot]');
     if (s) { saveTo(Number(s.dataset.saveSlot)); return; }
     const l = e.target.closest('[data-load-slot]');
     if (l) {
       const slot = Number(l.dataset.loadSlot);
-      const data = readSlot(storage, slot);
+      const data = await readSlotAsync(storage, slot);
       if (!data) { msg = 'このスロットは読み込めません'; render(); return; }
       loadFrom(data, `スロット ${slot}`);
       return;
@@ -108,7 +108,7 @@ export function createSaveMenu({ map, containerEl, getGame, onLoad, formatYen, f
     const d = e.target.closest('[data-del-slot]');
     if (d) {
       if (!d.dataset.armed) { d.dataset.armed = '1'; d.textContent = '本当に削除'; return; }
-      deleteSlot(storage, Number(d.dataset.delSlot));
+      await deleteSlotAsync(storage, Number(d.dataset.delSlot));
       msg = `スロット ${d.dataset.delSlot} を削除しました`;
       render();
       return;

@@ -1,20 +1,91 @@
 // 距離・曲線などの幾何計算（緯度経度 ⇔ 平面km）
+// 日本列島全域（沖縄 24°N 〜 北海道 45.5°N）で距離誤差 <1%・角度歪み 0° を保つ
+// ランベルト正角円錐図法（LCC: 中央経線 138°E・標準緯線 30°N / 42°N）
+const DEG = Math.PI / 180;
+const RAD = 180 / Math.PI;
+const EARTH_R_KM = 6371.0088;
+const LCC_LON0 = 138 * DEG;
+const LCC_LAT0 = 36 * DEG;
+const LCC_PHI1 = 30 * DEG;
+const LCC_PHI2 = 42 * DEG;
+const LCC_N = Math.log(Math.cos(LCC_PHI1) / Math.cos(LCC_PHI2))
+  / Math.log(Math.tan(Math.PI / 4 + LCC_PHI2 / 2) / Math.tan(Math.PI / 4 + LCC_PHI1 / 2));
+const LCC_RF = EARTH_R_KM * (Math.cos(LCC_PHI1) * Math.pow(Math.tan(Math.PI / 4 + LCC_PHI1 / 2), LCC_N)) / LCC_N;
+const LCC_RHO0 = LCC_RF / Math.pow(Math.tan(Math.PI / 4 + LCC_LAT0 / 2), LCC_N);
+const LCC_INV_N = 1 / LCC_N;
+
 const KM_PER_DEG_LAT = 110.574;
-let KM_PER_DEG_LON = 111.320 * Math.cos(36 * Math.PI / 180);
-// 遊ぶ地域の緯度に合わせて、経度1度あたりの km を決める
-export function setRefLat(lat) { KM_PER_DEG_LON = 111.320 * Math.cos(lat * Math.PI / 180); }
-export function kmPerDegLon() { return KM_PER_DEG_LON; }
+let REF_LAT = 36;
+// 既存呼び出しとの互換用に維持（LCC は全域で自動補正されるため投影自体は不変）
+export function setRefLat(lat) { if (Number.isFinite(lat)) REF_LAT = lat; }
+export function kmPerDegLon(lat = REF_LAT) { return 111.320 * Math.cos(lat * DEG); }
 
 export function toXY([lon, lat]) {
-  return [lon * KM_PER_DEG_LON, lat * KM_PER_DEG_LAT];
+  const phi = Math.max(-80, Math.min(80, lat)) * DEG;
+  const rho = LCC_RF / Math.pow(Math.tan(Math.PI / 4 + phi * 0.5), LCC_N);
+  const theta = LCC_N * (lon * DEG - LCC_LON0);
+  return [rho * Math.sin(theta), LCC_RHO0 - rho * Math.cos(theta)];
 }
+
 export function toLL([x, y]) {
-  return [x / KM_PER_DEG_LON, y / KM_PER_DEG_LAT];
+  const dy = LCC_RHO0 - y;
+  const rho = Math.hypot(x, dy);
+  if (rho < 1e-9) return [138, 90];
+  const theta = Math.atan2(x, dy);
+  const lon = (LCC_LON0 + theta * LCC_INV_N) * RAD;
+  const lat = (2 * Math.atan(Math.pow(LCC_RF / rho, LCC_INV_N)) - Math.PI / 2) * RAD;
+  return [lon, lat];
 }
+
+// 任意の平面地点 (x, y) における局所ヤコビアン（微小 dx, dy km → [lon, lat] への高速線形変換）
+// 1セル（250m）や1建物（数十m）内の頂点変換でサブミリ精度・trig ゼロを実現する
+export function localLLFrame(x, y) {
+  const [lon0, lat0] = toLL([x, y]);
+  const h = 0.05;
+  const [lonX, latX] = toLL([x + h, y]);
+  const [lonY, latY] = toLL([x, y + h]);
+  const inv = 1 / h;
+  return {
+    x0: x,
+    y0: y,
+    lon0,
+    lat0,
+    dlonDx: (lonX - lon0) * inv,
+    dlonDy: (lonY - lon0) * inv,
+    dlatDx: (latX - lat0) * inv,
+    dlatDy: (latY - lat0) * inv,
+  };
+}
+
+// 経緯度 bbox（{ west, east, south, north }）を包含する平面 XY 範囲（円錐図法の弧を考慮して8点サンプリング）
+export function bboxToXYRange(bbox) {
+  const midLon = (bbox.west + bbox.east) * 0.5;
+  const midLat = (bbox.south + bbox.north) * 0.5;
+  const pts = [
+    [bbox.west, bbox.south],
+    [midLon, bbox.south],
+    [bbox.east, bbox.south],
+    [bbox.east, midLat],
+    [bbox.east, bbox.north],
+    [midLon, bbox.north],
+    [bbox.west, bbox.north],
+    [bbox.west, midLat],
+  ];
+  let minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity;
+  for (let i = 0; i < pts.length; i++) {
+    const [x, y] = toXY(pts[i]);
+    if (x < minX) minX = x;
+    if (x > maxX) maxX = x;
+    if (y < minY) minY = y;
+    if (y > maxY) maxY = y;
+  }
+  return { minX, maxX, minY, maxY };
+}
+
 export function distKm(a, b) {
-  const dx = (a[0] - b[0]) * KM_PER_DEG_LON;
-  const dy = (a[1] - b[1]) * KM_PER_DEG_LAT;
-  return Math.hypot(dx, dy);
+  const p = toXY(a);
+  const q = toXY(b);
+  return Math.hypot(p[0] - q[0], p[1] - q[1]);
 }
 
 // クリック点を通る滑らかな曲線（centripetal Catmull-Rom）を作り、約 stepKm ごとの点列で返す

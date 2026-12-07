@@ -3,6 +3,8 @@
 // 購入（割高）して一時的に補える。DOM 非依存
 import { SPECIAL_BUILDINGS } from '../config/buildings.js';
 import { UNCONNECTED_MULT } from './buildings.js';
+import { JAPAN_AREAS, JAPAN_AREA_IDS } from '../config/regions.js';
+import { areaIdAt } from '../config/places.js';
 
 export const UTILITY_TYPES = {
   power:   { name: '電力',     icon: '⚡', unit: 'MW',   base: 40,    fmt: (v) => `${Math.round(v).toLocaleString()} MW` },
@@ -13,6 +15,8 @@ export const UTILITY_TYPES = {
 export const UTILITY_IDS = Object.keys(UTILITY_TYPES);
 // 域外からの電力購入単価（円/MW・年）＝ 30 円/kWh × 8,760 時間
 export const POWER_IMPORT_YEN_PER_MW_YEAR = 30 * 1000 * 8760;
+// 全国モードでの広域電力連系（余剰エリアの最大 35% を不足エリアへ融通）
+export const INTER_AREA_POWER_SHARE = 0.35;
 
 export const utilityOf = (kind) => SPECIAL_BUILDINGS[kind]?.utility || null;
 
@@ -33,37 +37,141 @@ export function cellUtilityDemand(cell) {
 // 不足率 → 成長の倍率（9 割供給で 0.75、6 割以下で新規開発が止まる）
 export const utilityGrowthMult = (ratio) => Math.max(0, Math.min(1, 1 - (1 - ratio) * 2.5));
 
-export function computeUtilities(world, { importPower = false } = {}) {
+function areaOfObj(obj) {
+  if (obj._areaId) return obj._areaId;
+  const id = obj._admin?.areaId || areaIdAt(obj.ll[0], obj.ll[1]);
+  obj._areaId = id;
+  return id;
+}
+
+export function computeUtilities(world, { importPower = false, regional = false } = {}) {
   const out = {};
   for (const id of UTILITY_IDS) out[id] = { supply: UTILITY_TYPES[id].base, base: UTILITY_TYPES[id].base, demand: 0, facilities: 0, imported: 0 };
+
+  if (!regional) {
+    for (const b of world.buildings ? world.buildings.all() : []) {
+      const u = utilityOf(b.kind);
+      if (!u) continue;
+      const s = u.supply * (b.connected === false ? UNCONNECTED_MULT : 1);
+      out[u.type].supply += s;
+      out[u.type].facilities++;
+      b.utilSupply = s;
+    }
+    for (const cell of world.mesh.cells.values()) {
+      if (!cell.zone) continue;
+      const d = cellUtilityDemand(cell);
+      for (const id of UTILITY_IDS) out[id].demand += d[id];
+    }
+    if (importPower) {
+      const p = out.power;
+      p.imported = Math.max(0, p.demand - p.supply);
+    }
+    let minRatio = 1, worst = null;
+    for (const id of UTILITY_IDS) {
+      const u = out[id];
+      u.ratio = u.demand > 0 ? Math.min(1, (u.supply + u.imported) / u.demand) : 1;
+      u.surplus = u.supply + u.imported - u.demand;
+      if (u.ratio < minRatio) { minRatio = u.ratio; worst = id; }
+    }
+    out.ratio = minRatio;
+    out.worst = worst;
+    out.growthMult = utilityGrowthMult(minRatio);
+    out.importCost = Math.round(out.power.imported * POWER_IMPORT_YEN_PER_MW_YEAR);
+    out.short = UTILITY_IDS.filter((id) => out[id].ratio < 0.999);
+    return out;
+  }
+
+  // 全国モード：10広域エリア別に需給を計算（電力のみ全国連系で余剰の35%まで融通）
+  const byArea = {};
+  for (const aid of JAPAN_AREA_IDS) {
+    const a = { id: aid, name: JAPAN_AREAS[aid].name, active: false };
+    for (const id of UTILITY_IDS) a[id] = { supply: UTILITY_TYPES[id].base, base: UTILITY_TYPES[id].base, demand: 0, facilities: 0, imported: 0, shared: 0 };
+    byArea[aid] = a;
+  }
   for (const b of world.buildings ? world.buildings.all() : []) {
     const u = utilityOf(b.kind);
     if (!u) continue;
+    const aid = areaOfObj(b);
     const s = u.supply * (b.connected === false ? UNCONNECTED_MULT : 1);
-    out[u.type].supply += s;
-    out[u.type].facilities++;
+    byArea[aid][u.type].supply += s;
+    byArea[aid][u.type].facilities++;
+    byArea[aid].active = true;
     b.utilSupply = s;
   }
   for (const cell of world.mesh.cells.values()) {
     if (!cell.zone) continue;
+    const aid = areaOfObj(cell);
+    const a = byArea[aid];
+    a.active = true;
     const d = cellUtilityDemand(cell);
-    for (const id of UTILITY_IDS) out[id].demand += d[id];
+    for (const id of UTILITY_IDS) a[id].demand += d[id];
   }
-  if (importPower) {
-    const p = out.power;
-    p.imported = Math.max(0, p.demand - p.supply);
+
+  // 広域電力連系：余剰エリアから不足エリアへ最大 35% を自動融通
+  let poolPower = 0;
+  let totalDeficit = 0;
+  for (const aid of JAPAN_AREA_IDS) {
+    const p = byArea[aid].power;
+    if (p.supply > p.demand) poolPower += (p.supply - p.demand) * INTER_AREA_POWER_SHARE;
+    else if (p.demand > p.supply) totalDeficit += p.demand - p.supply;
   }
-  let minRatio = 1, worst = null;
+  if (poolPower > 0 && totalDeficit > 0) {
+    const fill = Math.min(1, poolPower / totalDeficit);
+    for (const aid of JAPAN_AREA_IDS) {
+      const p = byArea[aid].power;
+      if (p.demand > p.supply) p.shared = (p.demand - p.supply) * fill;
+    }
+  }
+
+  // 全国合算は開発中エリア（active）の供給・需要を集計
+  for (const id of UTILITY_IDS) out[id] = { supply: 0, base: 0, demand: 0, facilities: 0, imported: 0 };
+  let worstAreaRatio = 1;
+  let worstType = null;
+  let activeAreas = 0;
+  for (const aid of JAPAN_AREA_IDS) {
+    const a = byArea[aid];
+    if (importPower) {
+      const p = a.power;
+      p.imported = Math.max(0, p.demand - p.supply - p.shared);
+    }
+    let aMin = 1, aWorst = null;
+    for (const id of UTILITY_IDS) {
+      const u = a[id];
+      const effSup = u.supply + (u.shared || 0) + (u.imported || 0);
+      u.ratio = u.demand > 0 ? Math.min(1, effSup / u.demand) : 1;
+      u.surplus = effSup - u.demand;
+      if (u.ratio < aMin) { aMin = u.ratio; aWorst = id; }
+      if (a.active) {
+        out[id].supply += u.supply;
+        out[id].base += u.base;
+        out[id].demand += u.demand;
+        out[id].facilities += u.facilities;
+        out[id].imported += u.imported || 0;
+      }
+    }
+    a.ratio = aMin;
+    a.worst = aWorst;
+    a.growthMult = utilityGrowthMult(aMin);
+    a.short = UTILITY_IDS.filter((id) => a[id].ratio < 0.999);
+    if (a.active) {
+      activeAreas++;
+      if (aMin < worstAreaRatio) { worstAreaRatio = aMin; worstType = aWorst; }
+    }
+  }
+  if (activeAreas === 0) {
+    for (const id of UTILITY_IDS) out[id].supply = out[id].base = UTILITY_TYPES[id].base;
+  }
   for (const id of UTILITY_IDS) {
     const u = out[id];
     u.ratio = u.demand > 0 ? Math.min(1, (u.supply + u.imported) / u.demand) : 1;
     u.surplus = u.supply + u.imported - u.demand;
-    if (u.ratio < minRatio) { minRatio = u.ratio; worst = id; }
   }
-  out.ratio = minRatio;
-  out.worst = worst;
-  out.growthMult = utilityGrowthMult(minRatio);
+  out.ratio = worstAreaRatio;
+  out.worst = worstType;
+  out.growthMult = utilityGrowthMult(worstAreaRatio);
   out.importCost = Math.round(out.power.imported * POWER_IMPORT_YEN_PER_MW_YEAR);
-  out.short = UTILITY_IDS.filter((id) => out[id].ratio < 0.999);
+  out.short = UTILITY_IDS.filter((id) => out[id].ratio < 0.999 || JAPAN_AREA_IDS.some((aid) => byArea[aid].active && byArea[aid][id].ratio < 0.999));
+  out.byArea = byArea;
+  out.regional = true;
   return out;
 }

@@ -73,13 +73,14 @@ export function buildFreightNetwork(world, nodeToIdx) {
   return lines;
 }
 
-// 発地 O（道路の最短時間木 distRoad）から拠点 H への貨物について、鉄道に回る割合を返す
+// 発地 O（道路の最短時間木 roadTree または dist 配列）から拠点 H への貨物について、鉄道に回る割合を返す
 export function railFreightOption(net, distRoad, hub, roadMin) {
+  const isSparse = typeof distRoad?.distOf === 'function';
   let best = null;
   for (const fl of net) {
     if (fl.used >= fl.line.freightCapDay) continue;
     for (const tO of fl.terms) {
-      const toTerm = distRoad[tO.roadIdx];
+      const toTerm = isSparse ? distRoad.distOf(tO.roadIdx) : distRoad[tO.roadIdx];
       if (!(toTerm < MAX_DRAY_MIN)) continue;
       const drayO = toTerm + tO.drayMin;
       for (const tH of fl.terms) {

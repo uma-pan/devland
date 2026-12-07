@@ -1,7 +1,7 @@
 // マルチモーダルインフラグラフ（骨格層）：Node / Edge 管理、スナップ、自動分割結合、乗換リンク、GeoJSON・永続化
 import { sanitizeAirRoutes } from './airRoutes.js';
 import { MODULES, sanitizeModules, moduleCapMult, hasModule } from './modules.js';
-import { toXY, toLL, distKm, pathLengthKm } from '../geo.js';
+import { toXY, toLL, distKm, pathLengthKm, bboxToXYRange } from '../geo.js';
 import { INFRA_EDGES, INFRA_NODES, TRANSFER_RULES, MAX_INFRA_LEVEL, resolveEdgeLevel } from '../config/constants.js';
 import { evaluateInfraEdge, evaluateUpgradeCost } from './cost.js';
 import { JUNCTION_FORMS, junctionType, formsFor, formCost, formUpkeep, formCapMult, formOf } from './junctions.js';
@@ -607,18 +607,58 @@ export class InfraGraph {
       railEdge.crossingCount++;
     };
 
-    // 1. 地上鉄道（一般在来線・ローカル線・複々線等）× 地上道路 → 踏切
-    for (let i = 0; i < surfaceRoads.length; i++) {
-      const r = surfaceRoads[i];
-      const rb = r.bboxXY;
-      for (let j = 0; j < surfaceRails.length; j++) {
-        const t = surfaceRails[j];
-        const tb = t.bboxXY;
-        if (rb[2] < tb[0] || rb[0] > tb[2] || rb[3] < tb[1] || rb[1] > tb[3]) continue;
-        for (let a = 0; a < r.xy.length - 1; a++) {
-          for (let b = 0; b < t.xy.length - 1; b++) {
-            const hit = segIntersect2D(r.xy[a], r.xy[a + 1], t.xy[b], t.xy[b + 1]);
-            if (hit) addCrossing(hit, r, t);
+    // 1. 地上鉄道（一般在来線・ローカル線・複々線等）× 地上道路 → 踏切（5km 空間バケットで O(E) 化）
+    const GRID_KM = 5;
+    const INV_GRID = 1 / GRID_KM;
+    const gKey = (gx, gy) => (gx + 65536) * 131072 + (gy + 65536);
+    const indexEdges = (list, pad = 0) => {
+      const m = new Map();
+      for (let i = 0; i < list.length; i++) {
+        const b = list[i].bboxXY;
+        const x0 = Math.floor((b[0] - pad) * INV_GRID);
+        const x1 = Math.floor((b[2] + pad) * INV_GRID);
+        const y0 = Math.floor((b[1] - pad) * INV_GRID);
+        const y1 = Math.floor((b[3] + pad) * INV_GRID);
+        for (let gx = x0; gx <= x1; gx++) {
+          for (let gy = y0; gy <= y1; gy++) {
+            const k = gKey(gx, gy);
+            let arr = m.get(k);
+            if (!arr) { arr = []; m.set(k, arr); }
+            arr.push(i);
+          }
+        }
+      }
+      return m;
+    };
+
+    if (surfaceRails.length > 0 && surfaceRoads.length > 0) {
+      const railGrid = indexEdges(surfaceRails, 0);
+      const seenRail = new Int32Array(surfaceRails.length);
+      let rStamp = 0;
+      for (let i = 0; i < surfaceRoads.length; i++) {
+        const r = surfaceRoads[i];
+        const rb = r.bboxXY;
+        const x0 = Math.floor(rb[0] * INV_GRID), x1 = Math.floor(rb[2] * INV_GRID);
+        const y0 = Math.floor(rb[1] * INV_GRID), y1 = Math.floor(rb[3] * INV_GRID);
+        rStamp++;
+        for (let gx = x0; gx <= x1; gx++) {
+          for (let gy = y0; gy <= y1; gy++) {
+            const arr = railGrid.get(gKey(gx, gy));
+            if (!arr) continue;
+            for (let k = 0; k < arr.length; k++) {
+              const j = arr[k];
+              if (seenRail[j] === rStamp) continue;
+              seenRail[j] = rStamp;
+              const t = surfaceRails[j];
+              const tb = t.bboxXY;
+              if (rb[2] < tb[0] || rb[0] > tb[2] || rb[3] < tb[1] || rb[1] > tb[3]) continue;
+              for (let a = 0; a < r.xy.length - 1; a++) {
+                for (let b = 0; b < t.xy.length - 1; b++) {
+                  const hit = segIntersect2D(r.xy[a], r.xy[a + 1], t.xy[b], t.xy[b + 1]);
+                  if (hit) addCrossing(hit, r, t);
+                }
+              }
+            }
           }
         }
       }
@@ -626,17 +666,34 @@ export class InfraGraph {
 
     // 2. 地上路面電車（併用軌道）と重なる地上道路 → 車の輸送能力を低下（モノレールは対象外）
     const TRAM_OVERLAP_KM = 0.035;
-    if (surfaceTrams.length > 0) {
+    if (surfaceTrams.length > 0 && surfaceRoads.length > 0) {
+      const tramGrid = indexEdges(surfaceTrams, TRAM_OVERLAP_KM);
+      const seenTram = new Int32Array(surfaceTrams.length);
+      let tStamp = 0;
       for (let i = 0; i < surfaceRoads.length; i++) {
         const r = surfaceRoads[i];
         const rb = r.bboxXY;
         const candTrams = [];
-        for (let j = 0; j < surfaceTrams.length; j++) {
-          const tr = surfaceTrams[j];
-          const tb = tr.bboxXY;
-          if (rb[2] + TRAM_OVERLAP_KM < tb[0] || rb[0] - TRAM_OVERLAP_KM > tb[2] ||
-              rb[3] + TRAM_OVERLAP_KM < tb[1] || rb[1] - TRAM_OVERLAP_KM > tb[3]) continue;
-          candTrams.push(tr);
+        const x0 = Math.floor((rb[0] - TRAM_OVERLAP_KM) * INV_GRID);
+        const x1 = Math.floor((rb[2] + TRAM_OVERLAP_KM) * INV_GRID);
+        const y0 = Math.floor((rb[1] - TRAM_OVERLAP_KM) * INV_GRID);
+        const y1 = Math.floor((rb[3] + TRAM_OVERLAP_KM) * INV_GRID);
+        tStamp++;
+        for (let gx = x0; gx <= x1; gx++) {
+          for (let gy = y0; gy <= y1; gy++) {
+            const arr = tramGrid.get(gKey(gx, gy));
+            if (!arr) continue;
+            for (let k = 0; k < arr.length; k++) {
+              const j = arr[k];
+              if (seenTram[j] === tStamp) continue;
+              seenTram[j] = tStamp;
+              const tr = surfaceTrams[j];
+              const tb = tr.bboxXY;
+              if (rb[2] + TRAM_OVERLAP_KM < tb[0] || rb[0] - TRAM_OVERLAP_KM > tb[2] ||
+                  rb[3] + TRAM_OVERLAP_KM < tb[1] || rb[1] - TRAM_OVERLAP_KM > tb[3]) continue;
+              candTrams.push(tr);
+            }
+          }
         }
         if (!candTrams.length) continue;
 
@@ -946,33 +1003,54 @@ export class InfraGraph {
     const seen = new Set();
     const list = [...this.nodes.values()];
 
+    // 2km 空間バケットで全国数万ノードの自動乗換リンク生成を O(N^2) → O(N) 化
+    const BK = 2.0;
+    const INV_BK = 1 / BK;
+    const bKey = (bx, by) => (bx + 65536) * 131072 + (by + 65536);
+    const buckets = new Map();
+    for (let i = 0; i < list.length; i++) {
+      const n = list[i];
+      const k = bKey(Math.floor(n.xy[0] * INV_BK), Math.floor(n.xy[1] * INV_BK));
+      let arr = buckets.get(k);
+      if (!arr) { arr = []; buckets.set(k, arr); }
+      arr.push(n);
+    }
+
     for (const rule of TRANSFER_RULES) {
       const setA = new Set(rule.kindsA);
       const setB = new Set(rule.kindsB);
       const maxD2 = rule.maxKm * rule.maxKm;
+      const rCells = Math.ceil(rule.maxKm * INV_BK);
       for (let i = 0; i < list.length; i++) {
         const a = list[i];
         if (!setA.has(a.kind)) continue;
-        for (let j = 0; j < list.length; j++) {
-          if (i === j) continue;
-          const b = list[j];
-          if (!setB.has(b.kind)) continue;
-          const dx = a.xy[0] - b.xy[0];
-          const dy = a.xy[1] - b.xy[1];
-          const d2 = dx * dx + dy * dy;
-          if (d2 > maxD2) continue;
-          const pairKey = a.id < b.id ? `${a.id}|${b.id}` : `${b.id}|${a.id}`;
-          if (seen.has(pairKey)) continue;
-          seen.add(pairKey);
-          const d = Math.sqrt(d2);
-          const walkMin = (d / 4.5) * 60; // 徒歩移動時間（4.5km/h）
-          links.push({
-            from: a.id,
-            to: b.id,
-            distKm: d,
-            timeMin: rule.timeMin + walkMin,
-            transfer: true,
-          });
+        const bx0 = Math.floor(a.xy[0] * INV_BK);
+        const by0 = Math.floor(a.xy[1] * INV_BK);
+        for (let dx = -rCells; dx <= rCells; dx++) {
+          for (let dy = -rCells; dy <= rCells; dy++) {
+            const arr = buckets.get(bKey(bx0 + dx, by0 + dy));
+            if (!arr) continue;
+            for (let j = 0; j < arr.length; j++) {
+              const b = arr[j];
+              if (a === b || !setB.has(b.kind)) continue;
+              const ddx = a.xy[0] - b.xy[0];
+              const ddy = a.xy[1] - b.xy[1];
+              const d2 = ddx * ddx + ddy * ddy;
+              if (d2 > maxD2) continue;
+              const pairKey = a.id < b.id ? `${a.id}|${b.id}` : `${b.id}|${a.id}`;
+              if (seen.has(pairKey)) continue;
+              seen.add(pairKey);
+              const d = Math.sqrt(d2);
+              const walkMin = (d / 4.5) * 60; // 徒歩移動時間（4.5km/h）
+              links.push({
+                from: a.id,
+                to: b.id,
+                distKm: d,
+                timeMin: rule.timeMin + walkMin,
+                transfer: true,
+              });
+            }
+          }
         }
       }
     }
@@ -981,11 +1059,22 @@ export class InfraGraph {
     return links;
   }
 
-  // MapLibre 描画用 GeoJSON
-  toGeoJSON() {
+  // MapLibre 描画用 GeoJSON（全国大規模時は bbox / trunkOnly で画面内＋幹線骨格のみ抽出可能）
+  toGeoJSON({ bbox = null, trunkOnly = false } = {}) {
     const crossings = this.recomputeRoadRailInteractions();
+    const xyRange = bbox ? bboxToXYRange(bbox) : null;
+    const isTrunkEdge = (k) => k === 'shinkansen' || k === 'highway' || k === 'highway_wide' || k === 'rail' || k === 'commuter_rail' || k === 'arterial';
+    const isMajorNode = (k) => k === 'airport' || k === 'port' || k === 'shinkansen_station' || k === 'station' || k === 'ic';
     const edgeFeatures = [];
     for (const e of this.edges.values()) {
+      if (trunkOnly && !isTrunkEdge(e.kind)) continue;
+      if (xyRange && !isTrunkEdge(e.kind)) {
+        const eb = e.bboxXY || (e.bboxXY = polylineBBox(e.xy));
+        if (eb[2] < xyRange.minX || eb[0] > xyRange.maxX || eb[3] < xyRange.minY || eb[1] > xyRange.maxY) continue;
+      } else if (xyRange) {
+        const eb = e.bboxXY || (e.bboxXY = polylineBBox(e.xy));
+        if (eb[2] < xyRange.minX || eb[0] > xyRange.maxX || eb[3] < xyRange.minY || eb[1] > xyRange.maxY) continue;
+      }
       const def = INFRA_EDGES[e.kind];
       const trackRatio = e.tracks / Math.max(1, def.defaultTracks || 2);
       const dynW = Math.round(def.width * (0.72 + 0.28 * Math.sqrt(trackRatio)) * 100) / 100;
@@ -1027,6 +1116,8 @@ export class InfraGraph {
 
     const nodeFeatures = [];
     for (const n of this.nodes.values()) {
+      if (trunkOnly && !isMajorNode(n.kind)) continue;
+      if (xyRange && (n.xy[0] < xyRange.minX || n.xy[0] > xyRange.maxX || n.xy[1] < xyRange.minY || n.xy[1] > xyRange.maxY)) continue;
       nodeFeatures.push({
         type: 'Feature',
         properties: {
@@ -1042,11 +1133,18 @@ export class InfraGraph {
       });
     }
 
-    const crossingFeatures = crossings.map((c, idx) => ({
-      type: 'Feature',
-      properties: { id: `x-${idx}`, roadEdgeId: c.roadEdgeId, railEdgeId: c.railEdgeId },
-      geometry: { type: 'Point', coordinates: c.ll },
-    }));
+    const crossingFeatures = [];
+    if (!trunkOnly) {
+      for (let idx = 0; idx < crossings.length; idx++) {
+        const c = crossings[idx];
+        if (xyRange && (c.xy[0] < xyRange.minX || c.xy[0] > xyRange.maxX || c.xy[1] < xyRange.minY || c.xy[1] > xyRange.maxY)) continue;
+        crossingFeatures.push({
+          type: 'Feature',
+          properties: { id: `x-${idx}`, roadEdgeId: c.roadEdgeId, railEdgeId: c.railEdgeId },
+          geometry: { type: 'Point', coordinates: c.ll },
+        });
+      }
+    }
 
     return {
       edges: { type: 'FeatureCollection', features: edgeFeatures },

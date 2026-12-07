@@ -18,12 +18,14 @@ import { nodeModulesUpkeepPerYear } from './modules.js';
 import { Districts } from './districts.js';
 import { createLandMods, serializeLandMods, deserializeLandMods } from './landMods.js';
 
-export const SAVE_VERSION = 4;
+export const SAVE_VERSION = 5;
 
 // セーブ形式の移行：MIGRATIONS[n] は vn → vn+1。新しい項目は既定値を入れて、旧セーブで従来どおり動くようにする
 export const MIGRATIONS = {
   // v3 → v4：スロット・ファイル入出力の導入（中身は同じ。保存メタ情報の器を足す）
   3: (d) => ({ ...d, version: 4, meta: d.meta || null }),
+  // v4 → v5：全国スケール向けカラム型セル圧縮＆LCC投影対応（旧配列セルもそのまま復元可能）
+  4: (d) => ({ ...d, version: 5 }),
 };
 
 export function migrateSave(data) {
@@ -145,7 +147,7 @@ export function serializeGame(game) {
     money: Math.round(game.money),
     fleetReady: game.fleetReady ? true : undefined,
     graph: game.world.graph.serialize(),
-    cells: game.world.mesh.serialize(),
+    cells: game.world.mesh.serializeCompact(),
     streets: game.world.streets ? game.world.streets.serialize() : null,
     buildings: game.world.buildings ? game.world.buildings.serialize() : [],
     history: (game.history || []).slice(-240),

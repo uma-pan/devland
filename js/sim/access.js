@@ -162,63 +162,84 @@ export function computeAccessibility(world, network) {
     }
   }
 
-  // 3. 上位層：拠点 Node 単位で Hansen 型重力ポテンシャルを算出（O(M^2)・型付き配列直接参照）
+  // 3. 上位層：拠点 Node 単位で Hansen 型重力ポテンシャルを算出（SparseTree 訪問ノードのみ走査・O(M*k)）
   const M = accessNodes.length;
-  const { nodeToIdx, byMode } = network.indexed;
+  const { N, nodeToIdx, byMode } = network.indexed;
   const nodeIds = new Array(M);
   const nodeIdxs = new Int32Array(M);
-  const vJobsArr = new Float64Array(M);
-  const vPopArr = new Float64Array(M);
-  const vFreightArr = new Float64Array(M);
-  const freightIdx = [];
+  const jobsByNode = new Float64Array(N);
+  const popByNode = new Float64Array(N);
+  const freightByNode = new Float64Array(N);
   for (let j = 0; j < M; j++) {
     const v = accessNodes[j];
+    const vIdx = nodeToIdx.get(v.id) ?? -1;
     nodeIds[j] = v.id;
-    nodeIdxs[j] = nodeToIdx.get(v.id) ?? -1;
+    nodeIdxs[j] = vIdx;
+    if (vIdx < 0) continue;
     const st = nodeStats.get(v.id);
     const ext = externalHubWeights(v);
-    vJobsArr[j] = (st ? st.jobs : 0) + ext.jobs;
-    vPopArr[j] = (st ? st.pop : 0) + ext.pop;
-    vFreightArr[j] = ext.freight;
-    if (ext.freight > 0) freightIdx.push(j);
+    jobsByNode[vIdx] = (st ? st.jobs : 0) + ext.jobs;
+    popByNode[vIdx] = (st ? st.pop : 0) + ext.pop;
+    freightByNode[vIdx] = ext.freight;
   }
 
   /** @type {Map<string, { jobRaw: number, marketRaw: number, freightRaw: number }>} */
   const nodePotentials = new Map();
   const matMulti = byMode.multimodal;
   const matRoad = byMode.road;
+  // 貨物ハブ（港・空港・IC・新幹線）のノードごとの最短時間を重複なく取るための軽量スクラッチ
+  const fSeenStamp = new Int32Array(N);
+  const fBestTime = new Float32Array(N);
+  const fTouched = new Int32Array(N);
+  let fStamp = 0;
 
   for (let i = 0; i < M; i++) {
     const uId = nodeIds[i];
     const uIdx = nodeIdxs[i];
-    const distMulti = matMulti.get(uIdx)?.dist;
-    const distRoad = matRoad.get(uIdx)?.dist;
+    const treeMulti = matMulti.get(uIdx);
+    const treeRoad = matRoad.get(uIdx);
     let jobRaw = 0;
     let marketRaw = 0;
     let freightRaw = 0;
 
-    if (distMulti) {
-      for (let j = 0; j < M; j++) {
-        const vj = vJobsArr[j];
-        const vp = vPopArr[j];
-        if (vj <= 0 && vp <= 0) continue;
-        const vIdx = nodeIdxs[j];
-        const tMulti = i === j ? 0 : distMulti[vIdx];
-        if (!Number.isFinite(tMulti)) continue;
-        if (vj > 0) jobRaw += vj * Math.exp(-LAMBDA_JOB * tMulti);
-        if (vp > 0) marketRaw += vp * Math.exp(-LAMBDA_MARKET * tMulti);
+    fStamp++;
+    let fTouchedLen = 0;
+    if (treeMulti) {
+      const { order, orderLen, dists } = treeMulti;
+      for (let k = 0; k < orderLen; k++) {
+        const vIdx = order[k];
+        const t = dists[k];
+        const vj = jobsByNode[vIdx];
+        const vp = popByNode[vIdx];
+        if (vj > 0) jobRaw += vj * Math.exp(-LAMBDA_JOB * t);
+        if (vp > 0) marketRaw += vp * Math.exp(-LAMBDA_MARKET * t);
+        if (freightByNode[vIdx] > 0) {
+          fSeenStamp[vIdx] = fStamp;
+          fBestTime[vIdx] = t;
+          fTouched[fTouchedLen++] = vIdx;
+        }
       }
     }
 
-    for (let k = 0; k < freightIdx.length; k++) {
-      const j = freightIdx[k];
-      const vIdx = nodeIdxs[j];
-      const tMulti = i === j ? 0 : (distMulti ? distMulti[vIdx] : Infinity);
-      const tRoad = i === j ? 0 : (distRoad ? distRoad[vIdx] : Infinity);
-      const tBest = tRoad < tMulti ? tRoad : tMulti;
-      if (Number.isFinite(tBest)) {
-        freightRaw += vFreightArr[j] * Math.exp(-LAMBDA_FREIGHT * tBest);
+    if (treeRoad) {
+      const { order, orderLen, dists } = treeRoad;
+      for (let k = 0; k < orderLen; k++) {
+        const vIdx = order[k];
+        if (freightByNode[vIdx] <= 0) continue;
+        const t = dists[k];
+        if (fSeenStamp[vIdx] !== fStamp) {
+          fSeenStamp[vIdx] = fStamp;
+          fBestTime[vIdx] = t;
+          fTouched[fTouchedLen++] = vIdx;
+        } else if (t < fBestTime[vIdx]) {
+          fBestTime[vIdx] = t;
+        }
       }
+    }
+
+    for (let k = 0; k < fTouchedLen; k++) {
+      const vIdx = fTouched[k];
+      freightRaw += freightByNode[vIdx] * Math.exp(-LAMBDA_FREIGHT * fBestTime[vIdx]);
     }
 
     nodePotentials.set(uId, { jobRaw, marketRaw, freightRaw });

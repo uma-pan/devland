@@ -16,9 +16,11 @@ import { ageCells, computeDemographics } from '../model/demographics.js';
 import { applyRoadsideAmenity } from '../model/roadDetails.js';
 import { applyForest } from '../model/landMods.js';
 import { refillSandboxMoney } from '../config/progression.js';
+import { getRegion } from '../config/regions.js';
 
 export function stepSimulation(game) {
   const { world } = game;
+  const isNationwide = !!getRegion(game.regionId).nationwide;
 
   // Stage 0: 運行系統の経路・本数・輸送力を線路網へ反映
   const fareScale = game.policy?.flags?.pass ? 0.8 : 1;
@@ -39,8 +41,8 @@ export function stepSimulation(game) {
     world._svcSig = svcSig;
   }
 
-  // Stage 2.3: ライフライン（電力・上下水道・ごみ）の需給（先月の人口・従業者で判定）
-  world.utilities = computeUtilities(world, { importPower: !!game.policy?.flags?.power_import });
+  // Stage 2.3: ライフライン（電力・上下水道・ごみ）の需給（全国モードは10広域エリア別）
+  world.utilities = computeUtilities(world, { importPower: !!game.policy?.flags?.power_import, regional: isNationwide });
   // Stage 2.4: 産業チェーン（原料 → 加工 → 移出）の需給（先月の従業者で判定）
   world.industryChain = computeIndustryChain(world);
 
@@ -87,6 +89,7 @@ export function stepSimulation(game) {
 export function recomputeDerivedState(game) {
   const savedMoney = game.money;
   const savedHistLen = (game.history || []).length;
+  const isNationwide = !!getRegion(game.regionId).nationwide;
 
   if (game.world.streets) {
     game.world.streets.pruneUnzoned(game.world.mesh);
@@ -105,7 +108,7 @@ export function recomputeDerivedState(game) {
   stepLandUse(game.world, accessInfo, { freezeDev: true, satisfaction: sat, policy: game.policy });
   accessInfo = computeAccessibility(game.world, network);
   game.world.services = computeServiceCoverage(game.world, network);
-  game.world.utilities = computeUtilities(game.world, { importPower: !!game.policy?.flags?.power_import });
+  game.world.utilities = computeUtilities(game.world, { importPower: !!game.policy?.flags?.power_import, regional: isNationwide });
   const { demand, tazCtx } = stepLandUse(game.world, accessInfo, { freezeDev: true, satisfaction: sat, policy: game.policy });
   game.world.industryChain = computeIndustryChain(game.world);
   game.world.demographics = computeDemographics(game.world);

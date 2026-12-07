@@ -63,6 +63,11 @@ export function stepEconomy(game, { demand, traffic = null, tazCtx = null } = {}
   let gdpOffice = 0;
   // 建物の段階・衰退の集計
   const bld = { cells: 0, lvSum: 0, levels: [0, 0, 0, 0, 0], warn: 0, vacant: 0, abandoned: 0, cause: { tax: 0, svc: 0 } };
+  const ctxByInt = tazCtx?._byInt || null;
+  const tazIntKey = (tx, ty) => (tx + 1048576) * 2097152 + (ty + 1048576);
+  const hasBuildings = !!(game.world.buildings && game.world.buildings.size > 0);
+  const hasDistricts = !!(game.world.districts && game.world.districts.cells?.size > 0);
+  const chain = game.world.industryChain;
 
   for (const cell of mesh.cells.values()) {
     if (!cell.zone && cell.dev <= 0) {
@@ -83,15 +88,16 @@ export function stepEconomy(game, { demand, traffic = null, tazCtx = null } = {}
 
     // 集積の経済ボーナス（1km TAZ 畳み込み値）
     let agg = 0;
-    if (tazCtx) {
+    if (ctxByInt) {
+      agg = ctxByInt.get(tazIntKey(cell.gx >> 2, cell.gy >> 2))?.agg || 0;
+    } else if (tazCtx) {
       const [tx, ty] = tazCoords(cell.gx, cell.gy, TAZ_STRIDE);
       agg = tazCtx.get(`${tx},${ty}`)?.agg || 0;
     }
 
-    const bFx = game.world.buildings ? game.world.buildings.evaluateForCell(cell) : null;
+    const bFx = hasBuildings ? game.world.buildings.evaluateForCell(cell) : null;
     const indUnit = cell.zone === 'I_HEAVY' ? GDP_PER_JOB.industryHeavy : GDP_PER_JOB.industryLight;
     // 産業チェーン（D3）：工場の稼働率・道内で加工される割合で生産性が変わる
-    const chain = game.world.industryChain;
     const cGdpPrimary = aJobs * GDP_PER_JOB.agriculture * chainPrimaryMult(chain, cell);
     const cGdpSecondary = iJobs * indUnit * (1 + 0.15 * agg + (bFx ? bFx.industryGdpBoost : 0)) * chainIndustryMult(chain, cell);
     const cGdpCommercial = cJobs * GDP_PER_JOB.commercial * (1 + 0.25 * agg + (bFx ? bFx.commercialGdpBoost : 0));
@@ -119,7 +125,7 @@ export function stepEconomy(game, { demand, traffic = null, tazCtx = null } = {}
     s.jobsBySector.agriculture += aJobs;
 
     // 住民税 + 事業・法人税 + 固定資産税（地区ポリシーの税率の上下を反映）
-    const dTax = game.world.districts ? game.world.districts.policyAt(cell.gx, cell.gy).tax / 10 : 0;
+    const dTax = hasDistricts ? game.world.districts.policyAt(cell.gx, cell.gy).tax / 10 : 0;
     // 建物の段階（Lv）が高いほど 1 人・1 職あたりの税収が多い
     const lm = levelTaxMult(cell);
     const tR = pop * TAX_PER_POP * (tm.R + dTax) * lm;

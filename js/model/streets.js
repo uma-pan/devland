@@ -1,18 +1,17 @@
 // 自律成長街路ネットワーク（L-System / フロンティア伸長型）＋沿道2.5D建築生成
 // 骨格インフラ（主要幹線・駅・港・IC）から補助幹線(tier 2)・生活街路(tier 3)を毎ターン自律的に伸長させ、
 // 実地形（海・急斜面回避）と用途別街区パターンに従って街を形成する。
-import { toXY, toLL, kmPerDegLon } from '../geo.js';
+import { toXY, toLL, bboxToXYRange, localLLFrame } from '../geo.js';
 import { sampleTerrainBasic } from '../terrain.js';
 import { CELL_KM, INFRA_EDGES, INFRA_NODES, MESH_ZONES } from '../config/constants.js';
 import { xyToGrid, cellKey, ABANDONED_COLOR, fadeColor } from './grid.js';
 import { BLD_PAL, emitProceduralBuilding } from './proceduralBuildings.js';
 import { isInsideHubFootprint } from './buildings.js';
 
-const KM_PER_DEG_LAT = 110.574;
 const BUCKET_KM = 0.14;
 const INV_BUCKET_KM = 1 / BUCKET_KM;
-const MAX_SEGMENTS = 14000;
-const MAX_FRONTIERS = 600;
+const MAX_SEGMENTS = 36000;
+const MAX_FRONTIERS = 900;
 const TWO_PI = Math.PI * 2;
 
 const round4 = (v) => Math.round(v * 10000) / 10000;
@@ -839,11 +838,9 @@ export class StreetNetwork {
   toGeoJSON(bbox = null, { minTier = 3, maxFeatures = Infinity } = {}) {
     let xMin = -Infinity, yMin = -Infinity, xMax = Infinity, yMax = Infinity;
     if (bbox) {
-      [xMin, yMin] = toXY([bbox.west, bbox.south]);
-      [xMax, yMax] = toXY([bbox.east, bbox.north]);
+      const r = bboxToXYRange(bbox);
+      xMin = r.minX; yMin = r.minY; xMax = r.maxX; yMax = r.maxY;
     }
-    const invLon = 1 / kmPerDegLon();
-    const invLat = 1 / KM_PER_DEG_LAT;
     const features = [];
     const segs = this.segments;
     for (let i = 0; i < segs.length; i++) {
@@ -856,8 +853,8 @@ export class StreetNetwork {
         geometry: {
           type: 'LineString',
           coordinates: [
-            [s.x0 * invLon, s.y0 * invLat],
-            [s.x1 * invLon, s.y1 * invLat],
+            toLL([s.x0, s.y0]),
+            toLL([s.x1, s.y1]),
           ],
         },
       });
@@ -876,12 +873,10 @@ export class StreetNetwork {
 
     let xMin = -Infinity, yMin = -Infinity, xMax = Infinity, yMax = Infinity;
     if (bbox) {
-      [xMin, yMin] = toXY([bbox.west, bbox.south]);
-      [xMax, yMax] = toXY([bbox.east, bbox.north]);
+      const r = bboxToXYRange(bbox);
+      xMin = r.minX; yMin = r.minY; xMax = r.maxX; yMax = r.maxY;
     }
 
-    const invLon = 1 / kmPerDegLon();
-    const invLat = 1 / KM_PER_DEG_LAT;
     const invCellKm = 1 / CELL_KM;
     const invCellArea = 1 / (CELL_KM * CELL_KM);
     const hasSpecial = !!(buildings && buildings.size > 0);
@@ -1089,6 +1084,11 @@ export class StreetNetwork {
           const rawGrow = (dev - threshold * 0.5) / (denomGrow > 0.2 ? denomGrow : 0.2);
           const localGrow = rawGrow < 0.1 ? 0.1 : rawGrow > 1 ? 1 : rawGrow;
 
+          const fr = localLLFrame(cx, cy);
+          const ptLL = (px, py) => {
+            const rx = px - cx, ry = py - cy;
+            return [fr.lon0 + rx * fr.dlonDx + ry * fr.dlonDy, fr.lat0 + rx * fr.dlatDx + ry * fr.dlatDy];
+          };
           const pushRotBox = (ox, oy, bhw, bhd, heightM, baseM, col) => {
             if (heightM <= baseM + 0.5 || features.length >= maxFeatures) return;
             // 空き家は色あせ、廃墟は煤けた茶色に
@@ -1098,10 +1098,10 @@ export class StreetNetwork {
             const pcy = cy + uy * ox + ny * oy;
             const wx = ux * bhw, wy = uy * bhw;
             const dx = -uy * bhd, dy = ux * bhd;
-            const p0 = [(pcx - wx - dx) * invLon, (pcy - wy - dy) * invLat];
-            const p1 = [(pcx + wx - dx) * invLon, (pcy + wy - dy) * invLat];
-            const p2 = [(pcx + wx + dx) * invLon, (pcy + wy + dy) * invLat];
-            const p3 = [(pcx - wx + dx) * invLon, (pcy - wy + dy) * invLat];
+            const p0 = ptLL(pcx - wx - dx, pcy - wy - dy);
+            const p1 = ptLL(pcx + wx - dx, pcy + wy - dy);
+            const p2 = ptLL(pcx + wx + dx, pcy + wy + dy);
+            const p3 = ptLL(pcx - wx + dx, pcy - wy + dy);
             features.push({
               type: 'Feature',
               properties: {

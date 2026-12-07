@@ -11,16 +11,21 @@ import { effectiveCoverage, serviceDevCap } from '../model/services.js';
 
 const clamp = (x, a, b) => Math.max(a, Math.min(b, x));
 
+const tazIntKey = (tx, ty) => (tx + 1048576) * 2097152 + (ty + 1048576);
+const EMPTY_CTX = { agg: 0, pollution: 0 };
+
 // 1km TAZ の 3×3 畳み込みで集積度と重工業公害スコアを O(M) で算出する
 function computeTazContext(tazMap) {
   /** @type {Map<string, { agg: number, pollution: number }>} */
   const ctx = new Map();
+  const byInt = new Map();
+  const srcByInt = tazMap._byInt || null;
   for (const m of tazMap.values()) {
     let actSum = 0;
     let heavySum = 0;
     for (let dx = -1; dx <= 1; dx++) {
       for (let dy = -1; dy <= 1; dy++) {
-        const nb = tazMap.get(`${m.tx + dx},${m.ty + dy}`);
+        const nb = srcByInt ? srcByInt.get(tazIntKey(m.tx + dx, m.ty + dy)) : tazMap.get(`${m.tx + dx},${m.ty + dy}`);
         if (!nb) continue;
         const w = dx === 0 && dy === 0 ? 1.0 : Math.exp(-Math.hypot(dx, dy) * 0.85);
         const nbActivity =
@@ -32,11 +37,14 @@ function computeTazContext(tazMap) {
         heavySum += (nb.zoneCounts.I_HEAVY || 0) * w;
       }
     }
-    ctx.set(m.key, {
+    const val = {
       agg: 1 - Math.exp(-actSum / 45000),
       pollution: clamp(heavySum * 0.035, 0, 0.35),
-    });
+    };
+    ctx.set(m.key, val);
+    byInt.set(tazIntKey(m.tx, m.ty), val);
   }
+  ctx._byInt = byInt;
   return ctx;
 }
 
@@ -174,23 +182,25 @@ export function stepLandUse(world, accessInfo, { freezeDev = false, satisfaction
 
   const BASE_LAND_VALUE = 15000; // 円/m²
   const utilGrowth = world.utilities ? world.utilities.growthMult : 1;
+  const ctxByInt = tazCtx._byInt;
+  const hasBuildings = !!(world.buildings && world.buildings.size > 0);
+  const hasDistricts = !!(world.districts && world.districts.cells?.size > 0);
 
   for (const cell of mesh.cells.values()) {
     if (!cell.zone) continue;
     const zDef = MESH_ZONES[cell.zone];
     if (!zDef) continue;
 
-    const [tx, ty] = tazCoords(cell.gx, cell.gy, TAZ_STRIDE);
-    const ctx = tazCtx.get(`${tx},${ty}`) || { agg: 0, pollution: 0 };
+    const ctx = ctxByInt.get(tazIntKey(cell.gx >> 2, cell.gy >> 2)) || EMPTY_CTX;
 
     const t = cell.terrain;
     const buildable = t ? (t.isWater ? 0 : t.buildable) : 1;
     const waterfront = t ? t.waterfront : 0;
 
     // 特別建物・ランドマークの周辺効果（公園の公害緩和・病院の住宅成長・庁舎/タワーの地価向上）
-    const bFx = world.buildings ? world.buildings.evaluateForCell(cell) : null;
+    const bFx = hasBuildings ? world.buildings.evaluateForCell(cell) : null;
     // 地区ポリシー（税率の上下・高さ制限・大型車通行禁止・公害規制）
-    const dp = world.districts ? world.districts.policyAt(cell.gx, cell.gy) : null;
+    const dp = hasDistricts ? world.districts.policyAt(cell.gx, cell.gy) : null;
     const dPoll = dp?.pollution ? 0.6 : 1;
     // 沿道の街路樹・防音壁などで公害が減る（D5）
     const effPollution = clamp(((ctx.pollution || 0) * pollMult + (bFx ? bFx.pollutionDelta : 0)) * dPoll - (dp?.noTrucks ? 0.05 : 0) + (cell.roadPoll || 0) - forestPollutionRelief(cell.forestNear || 0), 0, 0.8);
@@ -253,11 +263,14 @@ export function stepLandUse(world, accessInfo, { freezeDev = false, satisfaction
         cell.dev = clamp(cell.dev * 0.99, 0, 1);
       } else if (d >= -0.25) {
         if (targetDev > cell.dev && bst < 2) {
-          // ライフラインが足りないと新規開発が止まる
+          // ライフラインが足りないと新規開発が止まる（全国モードはエリア別の需給を適用）
+          const cellUtilGrowth = world.utilities?.byArea && cell._areaId
+            ? (world.utilities.byArea[cell._areaId]?.growthMult ?? utilGrowth)
+            : utilGrowth;
           // 産業チェーン（D3）：原料が集まる工場・加工先のある農林水産業ほど育ちやすい
           const chainGrowth = zDef.group === 'I' ? chainIndustryMult(world.industryChain, cell)
             : zDef.group === 'A' ? chainPrimaryMult(world.industryChain, cell) : 1;
-          const rate = (0.045 + 0.085 * Math.max(0, d)) * streetFactor * (1 + (bFx ? bFx.growthBoost * 0.5 : 0)) * utilGrowth * chainGrowth;
+          const rate = (0.045 + 0.085 * Math.max(0, d)) * streetFactor * (1 + (bFx ? bFx.growthBoost * 0.5 : 0)) * cellUtilGrowth * chainGrowth;
           cell.dev = clamp(cell.dev + (targetDev - cell.dev) * rate, 0, 1);
         } else {
           // 目標が現在開発度より低い場合は緩やかに調整

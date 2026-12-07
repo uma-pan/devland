@@ -17,6 +17,23 @@ function flatAt(lon, lat) {
 const FLAT_SLOPE_MULT = 0.1;
 const tiles = new Map(); // "x/y" -> Float32Array | 'sea' | null（失敗）
 const pending = new Map(); // "x/y" -> Promise
+const MAX_CACHED_TILES = 450; // 全国パンでも DEM キャッシュを約 115MB 上限に抑える（LRU 破棄）
+
+function setTile(key, val) {
+  if (tiles.has(key)) tiles.delete(key);
+  tiles.set(key, val);
+  if (tiles.size > MAX_CACHED_TILES) {
+    // 最も古い Float32Array タイルから破棄（'sea' / null は 0 バイトなので後回し）
+    for (const [k, v] of tiles) {
+      if (tiles.size <= MAX_CACHED_TILES) break;
+      if (v && v !== 'sea') tiles.delete(k);
+    }
+    while (tiles.size > MAX_CACHED_TILES * 2) {
+      const oldest = tiles.keys().next().value;
+      tiles.delete(oldest);
+    }
+  }
+}
 
 function lon2x(lon) { return (lon + 180) / 360 * (1 << Z); }
 function lat2y(lat) {
@@ -31,7 +48,7 @@ async function loadTile(x, y) {
   const job = (async () => {
     try {
       const res = await fetch(`https://cyberjapandata.gsi.go.jp/xyz/dem_png/${Z}/${x}/${y}.png`);
-      if (!res.ok) { tiles.set(key, res.status === 404 ? 'sea' : null); return; }
+      if (!res.ok) { setTile(key, res.status === 404 ? 'sea' : null); return; }
       const bmp = await createImageBitmap(await res.blob());
       const ctx = new OffscreenCanvas(256, 256).getContext('2d');
       ctx.drawImage(bmp, 0, 0);
@@ -41,9 +58,9 @@ async function loadTile(x, y) {
         const v = d[i * 4] * 65536 + d[i * 4 + 1] * 256 + d[i * 4 + 2];
         h[i] = v === 8388608 ? NaN : (v < 8388608 ? v : v - 16777216) * 0.01;
       }
-      tiles.set(key, h);
+      setTile(key, h);
     } catch (e) {
-      tiles.set(key, null);
+      setTile(key, null);
     } finally {
       pending.delete(key);
     }
@@ -55,7 +72,7 @@ async function loadTile(x, y) {
 // basemap.js 等が既にデコード済みの z10 標高配列を共有キャッシュへ注入（二重フェッチ回避）
 export function injectDemTile(x, y, data) {
   const key = `${x}/${y}`;
-  if (!tiles.has(key)) tiles.set(key, data);
+  if (!tiles.has(key)) setTile(key, data);
 }
 
 // 範囲内のタイルを読み込む（多すぎる時は max 枚まで）

@@ -665,10 +665,21 @@ export function createGovPanelController({ containerEl, toggleBtnEl, getGame, fo
         <b>${t.fmt(x.demand)} / ${t.fmt(x.supply + x.imported)}</b>
       </div>`;
     }).join('');
-    return `<section class="dash-box"><h3>ライフラインの需給（需要／供給）</h3>${rows}
+    const areaHtml = u.regional && u.byArea
+      ? (() => {
+          const active = Object.values(u.byArea).filter((a) => a.active);
+          if (!active.length) return '';
+          return `<div class="muted small" style="margin-top:6px;line-height:1.7">エリア別充足率（電力は全国連系で余剰の35%まで融通）：<br>${active.map((a) => {
+            const bad = a.short.length > 0;
+            const detail = bad ? `（${a.short.map((k) => UTILITY_TYPES[k].icon).join('')}不足 ${pct(a.ratio)}）` : '✓';
+            return `<span style="display:inline-block;margin:2px 4px 0 0;padding:1px 6px;border-radius:999px;background:${bad ? '#fee2e2;color:#b91c1c' : '#ecfdf5;color:#047857'}">${a.name} ${detail}</span>`;
+          }).join('')}</div>`;
+        })()
+      : '';
+    return `<section class="dash-box"><h3>ライフラインの需給（需要／供給）</h3>${rows}${areaHtml}
       ${u.short.length ? `<p class="warn-box">${u.short.map((k) => UTILITY_TYPES[k].name).join('・')}が不足しています（充足率 ${pct(u.ratio)}）。新しい開発が${u.growthMult <= 0 ? '止まっています' : `${pct(1 - u.growthMult)}遅れています`}。建物ツール「🔌 ライフライン」で施設を建てるか、${u.short.includes('power') ? '都市政策「電力の域外購入」で補ってください。' : '施設を増やしてください。'}</p>` : ''}
       ${u.importCost ? `<p class="muted small">域外からの電力購入：${UTILITY_TYPES.power.fmt(u.power.imported)}（年 ${formatYen(u.importCost)}）</p>` : ''}
-      <p class="muted small">送電線・配管は敷かず、地域全体の供給量で判定します。施設がなくても県・隣町から少しだけ融通されます（約 4 万人分）。</p></section>`;
+      <p class="muted small">${u.regional ? '全国モードでは北海道〜沖縄の10エリア別に需給を判定します（電力のみ広域連系あり）。' : '送電線・配管は敷かず、地域全体の供給量で判定します。施設がなくても県・隣町から少しだけ融通されます（約 4 万人分）。'}</p></section>`;
   }
 
   // 市民の属性（D4）：年齢構成と大卒率

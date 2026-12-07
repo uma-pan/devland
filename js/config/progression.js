@@ -91,14 +91,17 @@ export const CREDIT_REVENUE_MULT = 8; // 起債上限 = 年間収入 × 8（難�
 
 // ---------- マイルストーン（人口による称号・補助金・施設解放） ----------
 export const MILESTONES = [
-  { id: 'frontier',  pop: 0,        title: '開拓地',         icon: '🏕️', reward: 0 },
-  { id: 'town',      pop: 10000,    title: '町',             icon: '🏘️', reward: 5e9,   unlocks: [] },
-  { id: 'city',      pop: 50000,    title: '市',             icon: '🏙️', reward: 1.5e10, unlocks: ['airport'] },
-  { id: 'core',      pop: 200000,   title: '中核市',         icon: '🌆', reward: 4e10,  unlocks: ['subway', 'monorail', 'shinkansen', 'shinkansen_station'] },
-  { id: 'designated', pop: 500000,  title: '政令指定都市',   icon: '🏛️', reward: 8e10,  unlocks: [] },
-  { id: 'metro',     pop: 1000000,  title: '大都市圏',       icon: '🌃', reward: 1.5e11, unlocks: [] },
-  { id: 'mega',      pop: 3000000,  title: 'メガロポリス',   icon: '🗼', reward: 3e11,  unlocks: [] },
-  { id: 'capital',   pop: 10000000, title: '首都圏級',       icon: '👑', reward: 6e11,  unlocks: [] },
+  { id: 'frontier',    pop: 0,         title: '開拓地',         icon: '🏕️', reward: 0 },
+  { id: 'town',        pop: 10000,     title: '町',             icon: '🏘️', reward: 5e9,   unlocks: [] },
+  { id: 'city',        pop: 50000,     title: '市',             icon: '🏙️', reward: 1.5e10, unlocks: ['airport'] },
+  { id: 'core',        pop: 200000,    title: '中核市',         icon: '🌆', reward: 4e10,  unlocks: ['subway', 'monorail', 'shinkansen', 'shinkansen_station'] },
+  { id: 'designated',  pop: 500000,    title: '政令指定都市',   icon: '🏛️', reward: 8e10,  unlocks: [] },
+  { id: 'metro',       pop: 1000000,   title: '大都市圏',       icon: '🌃', reward: 1.5e11, unlocks: [] },
+  { id: 'mega',        pop: 3000000,   title: 'メガロポリス',   icon: '🗼', reward: 3e11,  unlocks: [] },
+  { id: 'capital',     pop: 10000000,  title: '首都圏級',       icon: '👑', reward: 6e11,  unlocks: [] },
+  { id: 'belt',        pop: 30000000,  title: '太平洋ベルト',   icon: '🚄', reward: 1.2e12, unlocks: [] },
+  { id: 'archipelago', pop: 60000000,  title: '列島大経済圏',   icon: '🗾', reward: 2.5e12, unlocks: [] },
+  { id: 'nation100m',  pop: 100000000, title: '一億人国家',     icon: '🌅', reward: 5.0e12, unlocks: [] },
 ];
 
 // kind → 解放に必要なマイルストーン

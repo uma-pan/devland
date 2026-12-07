@@ -27,6 +27,7 @@ import {
   setRefGuideMode,
   updateMeshLayer,
   updateMeshCellsOnly,
+  meshLodForZoom,
   updateLocalStreetsLayer,
   updateBuildingsLayer,
   updateSpecialBuildingsLayer,
@@ -39,6 +40,7 @@ import {
   getOverlayMode,
   isZoningHighlight,
 } from './view/mapLayers.js';
+import { idbWrite, idbRead, idbDelete } from './model/storage.js';
 import { createDayNight, DAYNIGHT_MODE_LABEL } from './view/dayNight.js';
 import { suggestRoute, sanitizeAirRoutes } from './model/airRoutes.js';
 import { createToolController } from './view/tools.js';
@@ -66,12 +68,18 @@ import { DIFFICULTIES, DIFFICULTY_KEYS, DEFAULT_DIFFICULTY, refillSandboxMoney }
 import { lockedBy, currentMilestone, nextMilestone } from './sim/progress.js';
 import { recordSnapshot } from './sim/timelapse.js';
 
-// 遊ぶ地域（D9）：前回のセーブの地域ではじめる。地域を切り替えると座標の基準緯度・地図の範囲も替わる
-let ACTIVE_REGION = getRegion((() => { try { return JSON.parse(localStorage.getItem(SAVE_KEY) || 'null')?.regionId; } catch { return null; } })() || DEFAULT_REGION_ID);
+// 遊ぶ地域（全国対応）：前回のセーブの地域（初回は日本全国）ではじめる
+const LAST_REGION_KEY = 'devland.lastRegion';
+let ACTIVE_REGION = getRegion((() => {
+  try {
+    return localStorage.getItem(LAST_REGION_KEY) || JSON.parse(localStorage.getItem(SAVE_KEY) || 'null')?.regionId || 'japan';
+  } catch { return 'japan'; }
+})());
 setRefLat(ACTIVE_REGION.refLat);
 function applyRegion(region, { moveCamera = false } = {}) {
   ACTIVE_REGION = region;
   setRefLat(region.refLat);
+  try { localStorage.setItem(LAST_REGION_KEY, region.id); } catch (e) { /* なし */ }
   if (typeof map === 'undefined' || !map) return;
   const b = region.bounds;
   map.setMaxBounds([[b.west - 1, b.south - 0.8], [b.east + 1, b.north + 0.8]]);
@@ -88,6 +96,7 @@ function yen(v) {
   return sign + Math.round(a).toLocaleString() + '円';
 }
 function people(v) {
+  if (v >= 1e8) return (v / 1e8).toFixed(2) + '億人';
   if (v >= 1e4) return (v / 1e4).toFixed(v >= 1e6 ? 0 : 1) + '万人';
   return Math.round(v).toLocaleString() + '人';
 }
@@ -106,17 +115,25 @@ function setLoading(t) {
   if (t) { el.hidden = false; el.textContent = t; } else el.hidden = true;
 }
 
-// ---------- ゲーム状態・永続化 (v3) ----------
+// ---------- ゲーム状態・永続化 (v5: IndexedDB + gzip) ----------
 let game = null;
 const yearOf = () => START_YEAR + Math.floor(game.monthIndex / 12);
 
 let saveTimer = null;
-function saveNow() {
+let saveBusy = false;
+async function saveNow() {
   if (saveTimer) { clearTimeout(saveTimer); saveTimer = null; }
-  if (!game?.ready) return;
+  if (!game?.ready || saveBusy) return;
+  saveBusy = true;
   try {
-    localStorage.setItem(SAVE_KEY, JSON.stringify(serializeGame(game)));
+    const snap = serializeGame(game);
+    try { localStorage.setItem(LAST_REGION_KEY, game.regionId || ACTIVE_REGION.id); } catch (e) { /* なし */ }
+    const r = await idbWrite(SAVE_KEY, snap);
+    if (r?.ok && r.backend === 'indexedDB') {
+      try { localStorage.removeItem(SAVE_KEY); } catch (e) { /* なし */ }
+    }
   } catch (e) { /* 保存できない環境 */ }
+  finally { saveBusy = false; }
 }
 
 function scheduleSave() {
@@ -125,13 +142,12 @@ function scheduleSave() {
   saveTimer = setTimeout(() => {
     saveTimer = null;
     saveNow();
-  }, 1200);
+  }, 1400);
 }
 
-function loadSaved() {
+async function loadSaved() {
   try {
-    const raw = localStorage.getItem(SAVE_KEY);
-    return raw ? JSON.parse(raw) : null;
+    return await idbRead(SAVE_KEY);
   } catch (e) {
     return null;
   }
@@ -222,7 +238,7 @@ const map = new maplibregl.Map({
   zoom: ACTIVE_REGION.initialCamera.zoom,
   pitch: 36,
   maxPitch: 65,
-  minZoom: 6,
+  minZoom: 4.2,
   maxZoom: 17,
   maxBounds: [[B.west - 1, B.south - 0.8], [B.east + 1, B.north + 0.8]],
   doubleClickZoom: false,
@@ -235,7 +251,7 @@ window.__dbg = () => game;
 map.addControl(new maplibregl.NavigationControl({ showCompass: true, visualizePitch: true }), 'bottom-right');
 
 // ---------- 描画 ----------
-let lastMeshMacro = null;
+let lastMeshLodId = null;
 let lastBldLod = null;
 let lastStreetLod = null;
 const bldLodFor = (z) => (z >= 12.2 ? 'high' : z >= 10.2 ? 'mid' : 'none');
@@ -246,7 +262,7 @@ function refreshMesh({ skipBuildings = false, forceStreets = true } = {}) {
   if (!game?.world?.mesh) return;
   updateLandModLayer(map, game.world);
   const z = map.getZoom();
-  lastMeshMacro = z < 9.5;
+  lastMeshLodId = meshLodForZoom(z).id;
   lastBldLod = bldLodFor(z);
   lastStreetLod = streetLodFor(z);
   updateMeshLayer(map, game.world.mesh, {
@@ -1762,7 +1778,7 @@ map.on('load', async () => {
   demandLayer.init();
   setOverlayMode(map, activeOverlay);
   vehicles.init(() => game?.world?.graph, () => game?.world?.transit, () => isWasdPanning || tools.isPainting());
-  const saved = loadSaved();
+  const saved = await loadSaved();
   game = saved ? await restoreGame(saved) : null;
   if (!game) {
     setLoading(null);
@@ -1815,10 +1831,15 @@ async function handleCameraSettle() {
   } else if (game?.world?.mesh?.size) {
     const z = map.getZoom();
     // 前回パディング範囲内に収まっており LOD 変化もない場合は再構築をスキップ
+    updateMeshCellsOnly(map, game.world.mesh, { zoom: z, force: false });
     updateLocalStreetsLayer(map, game.world.mesh, { zoom: z, streets: game.world.streets, force: false });
     updateBuildingsLayer(map, game.world.mesh, { zoom: z, streets: game.world.streets, buildings: game.world.buildings, graph: game.world.graph, force: false });
+    lastMeshLodId = meshLodForZoom(z).id;
     lastBldLod = bldLodFor(z);
     lastStreetLod = streetLodFor(z);
+  }
+  if (game?.world?.graph && game.world.graph.edges.size > 600) {
+    updateGraphLayers(map, game.world.graph, { force: false });
   }
   const z = map.getZoom();
   refreshRefStationMarkers();
@@ -1925,8 +1946,12 @@ window.addEventListener('blur', stopWasdPan);
 map.on('zoom', () => {
   const z = map.getZoom();
   document.body.classList.toggle('hide-st-lbl', z < 10.5);
+  if (game?.world?.graph && game.world.graph.edges.size > 600) {
+    updateGraphLayers(map, game.world.graph, { force: false });
+  }
   if (!game?.world?.mesh?.size) return;
-  if ((z < 9.5) !== lastMeshMacro) {
+  const nextLodId = meshLodForZoom(z).id;
+  if (nextLodId !== lastMeshLodId) {
     refreshMesh();
     return;
   }
@@ -2143,7 +2168,7 @@ $('newGameBtn').addEventListener('click', async () => {
   }
   delete b.dataset.armed; b.textContent = '最初からやり直す';
   resetViewState();
-  try { localStorage.removeItem(SAVE_KEY); } catch (e) { /* なし */ }
+  await idbDelete(SAVE_KEY);
   const diff = await chooseDifficulty();
   game = await createNewGame(chosenRegion(), diff);
   renderedDockKey = null;
