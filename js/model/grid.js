@@ -54,6 +54,20 @@ export function tazKey(gx, gy, stride = TAZ_STRIDE) {
   return `${tx},${ty}`;
 }
 
+export const ABANDONED_COLOR = '#6b5d52';
+const fadeCache = new Map();
+export function fadeColor(hex) {
+  let c = fadeCache.get(hex);
+  if (c) return c;
+  const m = /^#?([0-9a-f]{6})$/i.exec(hex || '');
+  if (!m) return '#a8a29e';
+  const n = parseInt(m[1], 16);
+  const mix = (v) => Math.round(v * 0.45 + 168 * 0.55);
+  c = `rgb(${mix(n >> 16)},${mix((n >> 8) & 255)},${mix(n & 255)})`;
+  fadeCache.set(hex, c);
+  return c;
+}
+
 export function createCell(gx, gy, terrain = null) {
   const xy = gridCenterXY(gx, gy);
   const ll = toLL(xy);
@@ -391,6 +405,8 @@ export class MeshGrid {
           cong: cell.congestion || 0,
           happy: cell.pop > 0 && Number.isFinite(cell.happy) ? cell.happy : -1,
           svc: cell.pop > 0 ? Math.round((cell.svcCov || 0) * 100) / 100 : -1,
+          blv: cell.zone && cell.zone !== 'A' && cell.dev > 0.04 ? (cell.bst === 3 ? 0 : cell.blv || 1) : -1,
+          bst: cell.bst || 0,
           localRoad: cell.localRoadDensity || 0,
           buildable: cell.terrain ? cell.terrain.buildable : 1,
           macro: false,
@@ -551,8 +567,13 @@ export class MeshGrid {
       const checkSpecial = hasSpecial && buildings.hasFootprintNearBox(x0, y0, x0 + CELL_KM, y0 + CELL_KM, 0.015);
       const checkHubs = hasHubs && hasHubNearBox(graph, x0, y0, x0 + CELL_KM, y0 + CELL_KM, 0.015);
 
+      const bst = cell.bst || 0;
+      const blvVal = bst === 3 ? 0 : (cell.blv || 1);
       const pushBox = (bx0, by0, bx1, by1, heightM, baseM, color) => {
         if (heightM <= baseM + 0.5 || features.length >= maxFeatures) return;
+        // 空き家は色あせ、廃墟は煤けた茶色に
+        if (bst === 3) color = ABANDONED_COLOR;
+        else if (bst === 2) color = fadeColor(color);
         if (checkSpecial || checkHubs) {
           const cx = (bx0 + bx1) * 0.5;
           const cy = (by0 + by1) * 0.5;
@@ -576,6 +597,8 @@ export class MeshGrid {
             buildable,
             happy: happyVal,
             svc: svcVal,
+            blv: blvVal,
+            bst,
             h: Math.round(heightM * 10) / 10,
             base: Math.round(baseM * 10) / 10,
             color,
@@ -677,19 +700,25 @@ export class MeshGrid {
     const out = [];
     for (const cell of this.cells.values()) {
       if (!cell.zone && cell.dev <= 0) continue;
-      out.push([cell.key, cell.zone, Math.round(cell.dev * 1000) / 1000]);
+      const e = [cell.key, cell.zone, Math.round(cell.dev * 1000) / 1000];
+      // 建物の段階・衰退（既定値なら省略して保存サイズを抑える）
+      if ((cell.blv || 1) > 1 || cell.distress > 0) e.push(cell.blv || 1, Math.round((cell.distress || 0) * 100) / 100);
+      out.push(e);
     }
     return out;
   }
 
   deserialize(entries = [], { sample = true } = {}) {
     this.clear();
-    for (const [key, zone, dev = 0] of entries) {
+    for (const [key, zone, dev = 0, blv = 1, distress = 0] of entries) {
       if (!zone || !MESH_ZONES[zone]) continue;
       const [gx, gy] = parseCellKey(key);
       const cell = this.getOrCreate(gx, gy, { sample });
       cell.zone = zone;
       cell.dev = Math.max(0, Math.min(1, Number(dev) || 0));
+      cell.blv = Math.max(1, Math.min(5, Math.round(Number(blv) || 1)));
+      cell.distress = Math.max(0, Math.min(1.2, Number(distress) || 0));
+      cell.bst = cell.distress >= 1 ? 3 : cell.distress >= 0.6 ? 2 : cell.distress >= 0.25 ? 1 : 0;
     }
   }
 }

@@ -4,7 +4,7 @@
 import { toXY, toLL, kmPerDegLon } from '../geo.js';
 import { sampleTerrainBasic } from '../terrain.js';
 import { CELL_KM, INFRA_EDGES, INFRA_NODES, MESH_ZONES } from '../config/constants.js';
-import { xyToGrid, cellKey } from './grid.js';
+import { xyToGrid, cellKey, ABANDONED_COLOR, fadeColor } from './grid.js';
 import { BLD_PAL, emitProceduralBuilding } from './proceduralBuildings.js';
 import { isInsideHubFootprint } from './buildings.js';
 
@@ -983,6 +983,10 @@ export class StreetNetwork {
         accessScore,
         cong: cell.congestion || 0,
         buildable: cell.terrain ? cell.terrain.buildable : 1,
+        happy: cell.pop > 0 && Number.isFinite(cell.happy) ? Math.round(cell.happy * 100) / 100 : -1,
+        svc: cell.pop > 0 ? Math.round((cell.svcCov || 0) * 100) / 100 : -1,
+        bst: cell.bst || 0,
+        blv: cell.bst === 3 ? 0 : (cell.blv || 1),
         maxH: MESH_ZONES[z]?.maxHeightM || 60,
         palette: BLD_PAL[z] || BLD_PAL.R_LOW,
       };
@@ -1086,6 +1090,9 @@ export class StreetNetwork {
 
           const pushRotBox = (ox, oy, bhw, bhd, heightM, baseM, col) => {
             if (heightM <= baseM + 0.5 || features.length >= maxFeatures) return;
+            // 空き家は色あせ、廃墟は煤けた茶色に
+            if (m.bst === 3) col = ABANDONED_COLOR;
+            else if (m.bst === 2) col = fadeColor(col);
             const pcx = cx + ux * ox + nx * oy;
             const pcy = cy + uy * ox + ny * oy;
             const wx = ux * bhw, wy = uy * bhw;
@@ -1106,6 +1113,10 @@ export class StreetNetwork {
                 access: m.accessScore,
                 cong: m.cong,
                 buildable: m.buildable,
+                happy: m.happy,
+                svc: m.svc,
+                blv: m.blv,
+                bst: m.bst,
                 h: Math.round(heightM * 10) / 10,
                 base: Math.round(baseM * 10) / 10,
                 color: col,

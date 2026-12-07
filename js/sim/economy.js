@@ -1,3 +1,4 @@
+import { levelTaxMult } from '../model/buildingLevel.js';
 import { POLICIES, policyCost } from '../config/policies.js';
 // Stage 5: 地域GDP・産業構造・昼夜間人口・財政収支・月次履歴の集計
 import { CELL_KM, TAZ_STRIDE } from '../config/constants.js';
@@ -54,6 +55,8 @@ export function stepEconomy(game, { demand, traffic = null, tazCtx = null } = {}
   let gdpSecondary = 0;
   let gdpCommercial = 0;
   let gdpOffice = 0;
+  // 建物の段階・衰退の集計
+  const bld = { cells: 0, lvSum: 0, levels: [0, 0, 0, 0, 0], warn: 0, vacant: 0, abandoned: 0, cause: { tax: 0, svc: 0 } };
 
   for (const cell of mesh.cells.values()) {
     if (!cell.zone && cell.dev <= 0) {
@@ -93,6 +96,14 @@ export function stepEconomy(game, { demand, traffic = null, tazCtx = null } = {}
     gdpOffice += cGdpOffice;
 
     s.pop += pop;
+    if (cell.zone && cell.zone !== 'A' && cell.dev > 0.04) {
+      const lv = cell.blv || 1;
+      bld.cells++; bld.lvSum += lv; bld.levels[lv - 1]++;
+      if (cell.bst === 1) bld.warn++;
+      else if (cell.bst === 2) bld.vacant++;
+      else if (cell.bst === 3) bld.abandoned++;
+      if (cell.bst >= 1) bld.cause[cell.distressCause === 'svc' ? 'svc' : 'tax']++;
+    }
     s.dayPop += cell.dayPop;
     s.jobsBySector.commercial += cJobs;
     s.jobsBySector.office += oJobs;
@@ -101,10 +112,12 @@ export function stepEconomy(game, { demand, traffic = null, tazCtx = null } = {}
 
     // 住民税 + 事業・法人税 + 固定資産税（地区ポリシーの税率の上下を反映）
     const dTax = game.world.districts ? game.world.districts.policyAt(cell.gx, cell.gy).tax / 10 : 0;
-    const tR = pop * TAX_PER_POP * (tm.R + dTax);
-    const tC = cJobs * TAX_PER_JOB.commercial * (tm.C + dTax);
-    const tO = oJobs * TAX_PER_JOB.office * (tm.O + dTax);
-    const tI = iJobs * TAX_PER_JOB.industry * (tm.I + dTax) + aJobs * TAX_PER_JOB.agriculture;
+    // 建物の段階（Lv）が高いほど 1 人・1 職あたりの税収が多い
+    const lm = levelTaxMult(cell);
+    const tR = pop * TAX_PER_POP * (tm.R + dTax) * lm;
+    const tC = cJobs * TAX_PER_JOB.commercial * (tm.C + dTax) * lm;
+    const tO = oJobs * TAX_PER_JOB.office * (tm.O + dTax) * lm;
+    const tI = iJobs * TAX_PER_JOB.industry * (tm.I + dTax) * lm + aJobs * TAX_PER_JOB.agriculture;
     taxBy.R += tR; taxBy.C += tC; taxBy.O += tO; taxBy.I += tI;
     tax += tR + tC + tO + tI;
     if (cell.dev > 0 && cell.landValue > 0) {
@@ -162,6 +175,8 @@ export function stepEconomy(game, { demand, traffic = null, tazCtx = null } = {}
   s.gdpPerCapita = s.pop > 0 ? Math.round(s.gdp / s.pop) : 0;
 
   s.tax = Math.round(tax);
+  bld.avgLevel = bld.cells ? bld.lvSum / bld.cells : 1;
+  s.buildings = bld;
   s.upkeep = Math.round(computeWorldUpkeep(game.world));
 
   // 運輸事業（運賃・通行料・港湾/空港使用料）の損益

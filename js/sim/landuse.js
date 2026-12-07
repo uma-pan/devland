@@ -1,4 +1,5 @@
 // Stage 3: 地価・需要・250mセル連続成長・生活道路密度のシミュレーション（全セル O(N) 線形処理）
+import { stepBuildingLevel, occupancyOf } from '../model/buildingLevel.js';
 import { MESH_ZONES, TAZ_STRIDE } from '../config/constants.js';
 import { tazCoords, totalJobs } from '../model/grid.js';
 import { effectiveCoverage, serviceDevCap } from '../model/services.js';
@@ -233,8 +234,15 @@ export function stepLandUse(world, accessInfo, { freezeDev = false, satisfaction
       if (zDef.group === 'I') svcCap *= (dp?.noTrucks ? 0.8 : 1) * (dp?.pollution ? 0.9 : 1);
       const targetDev = clamp(suit * (0.55 + 0.45 * Math.max(0, d)) * (0.65 + 0.35 * streetFactor) * bldGrowthMult * happyMult, 0, svcCap);
 
-      if (d >= -0.25) {
-        if (targetDev > cell.dev) {
+      // 建物の段階と衰退（税が高すぎる・サービス不足で 警告 → 空き家 → 廃墟）
+      const taxRate = (policy?.tax?.[zDef.group] ?? 10) + (dp?.tax || 0);
+      const bst = stepBuildingLevel(cell, zDef.group, taxRate);
+
+      if (bst >= 3) {
+        // 廃墟：誰も住まず、建物は少しずつ朽ちる
+        cell.dev = clamp(cell.dev * 0.99, 0, 1);
+      } else if (d >= -0.25) {
+        if (targetDev > cell.dev && bst < 2) {
           // ライフラインが足りないと新規開発が止まる
           const rate = (0.045 + 0.085 * Math.max(0, d)) * streetFactor * (1 + (bFx ? bFx.growthBoost * 0.5 : 0)) * utilGrowth;
           cell.dev = clamp(cell.dev + (targetDev - cell.dev) * rate, 0, 1);
@@ -248,10 +256,11 @@ export function stepLandUse(world, accessInfo, { freezeDev = false, satisfaction
     }
 
     // 3. 人口・従業者・自動生活道路密度を更新
-    cell.pop = Math.round(zDef.maxPop * cell.dev * todMult);
-    cell.jobs.commercial = Math.round(zDef.maxJobs.commercial * cell.dev * todMult);
-    cell.jobs.office = Math.round(zDef.maxJobs.office * cell.dev * todMult);
-    cell.jobs.industry = Math.round(zDef.maxJobs.industry * cell.dev);
+    const occ = occupancyOf(cell);
+    cell.pop = Math.round(zDef.maxPop * cell.dev * todMult * occ);
+    cell.jobs.commercial = Math.round(zDef.maxJobs.commercial * cell.dev * todMult * occ);
+    cell.jobs.office = Math.round(zDef.maxJobs.office * cell.dev * todMult * occ);
+    cell.jobs.industry = Math.round(zDef.maxJobs.industry * cell.dev * occ);
     cell.jobs.agriculture = Math.round(zDef.maxJobs.agriculture * cell.dev);
 
     cell.localRoadDensity = zDef.group === 'A'

@@ -5,6 +5,7 @@ import { getRegion } from '../config/regions.js';
 import { INFRA_EDGES, INFRA_NODES, INFRA_GRADES, INFRA_GRADE_KEYS, ROAD_EDGE_KINDS, RAIL_EDGE_KINDS, MESH_ZONES } from '../config/constants.js';
 import { SPECIAL_BUILDINGS } from '../config/buildings.js';
 import { UTILITY_TYPES } from '../model/utilities.js';
+import { BUILDING_STATUS, targetLevel } from '../model/buildingLevel.js';
 import { resolveAdminAt, aggregateAdminStats } from '../config/places.js';
 import { evaluateUpgradeCost, resolveEdgeGrade } from '../model/cost.js';
 import { llToGrid, totalJobs } from '../model/grid.js';
@@ -576,6 +577,13 @@ export function renderInspector({ el, game, selected, formatYen, formatPeople, o
       ${dist ? `<dt>地区</dt><dd><span style="color:${esc(dist.color)}">■</span> ${esc(dist.name)}${districtPolicyText(dist.policy)}</dd>` : ''}
       ${zDef ? `<dt>容積率 / 高さ上限</dt><dd>${zDef.far}% / ${zDef.maxHeightM}m</dd>` : ''}
       <dt>開発度</dt><dd>${pct(cell.dev)}</dd>
+      ${zDef && cell.zone !== 'A' && cell.dev > 0.04 ? (() => {
+        const st = BUILDING_STATUS[cell.bst || 0];
+        const tl = targetLevel(cell);
+        const lvTxt = `Lv${cell.blv || 1}${tl > (cell.blv || 1) && !(cell.bst >= 2) ? `（Lv${tl} へ成長中）` : ''}`;
+        return `<dt>建物レベル</dt><dd>${'★'.repeat(cell.blv || 1)}${'☆'.repeat(5 - (cell.blv || 1))} ${lvTxt}</dd>
+          ${cell.bst ? `<dt>状態</dt><dd class="minus">${st.icon} ${st.name}（${cell.distressCause === 'svc' ? '公共サービス不足' : '税率が高すぎる'}）</dd>` : ''}`;
+      })() : ''}
       <dt>地価</dt><dd>${cell.landValue ? `${Math.round(cell.landValue / 10000).toLocaleString()}万円/m²` : '—'}</dd>
       <dt>夜間 / 昼間人口</dt><dd>${formatPeople(cell.pop)} / ${formatPeople(cell.dayPop)}</dd>
       <dt>昼夜間人口比</dt><dd>${dayRatio}</dd>

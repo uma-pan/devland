@@ -1485,6 +1485,16 @@ const lineEditor = createLineEditor({
 });
 // 系統の新設・変更・廃止：経路と運行量を再計算して路線図・収支を更新
 // 車両の購入・売却・更新をログに出す（系統ごとに 1 行）
+// 廃墟・空き家が増えはじめたらログに出す（同じ状況では繰り返さない）
+let lastBad = 0;
+function logAbandonment() {
+  const b = game?.stats?.buildings;
+  if (!b) return;
+  const bad = b.vacant + b.abandoned;
+  if (bad > 0 && bad >= lastBad * 2 + 2) log(`🏚️ 空き家・廃墟が ${bad} メッシュに増えました（原因：${b.cause.tax >= b.cause.svc ? '税率が高すぎる' : '公共サービス不足'}）`);
+  if (bad >= lastBad * 2 + 2 || bad === 0) lastBad = bad;
+}
+
 // ライフライン不足の始まり・解消をログに出す（毎月は出さない）
 let lastUtilShort = '';
 function logUtilityShortage() {
@@ -1845,6 +1855,7 @@ function stepMonthNow() {
   handleSimEvents(res?.events);
   logFleetEvents(res?.fleetEvents);
   logUtilityShortage();
+  logAbandonment();
   if (yearOf() !== y0) scheduleSave();
   return res;
 }

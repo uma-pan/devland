@@ -580,6 +580,7 @@ export function createGovPanelController({ containerEl, toggleBtnEl, getGame, fo
         </section>
         ${renderServices(game)}
         ${renderUtilities(game)}
+        ${renderBuildingLevels(game)}
       </div>`;
   }
 
@@ -628,6 +629,17 @@ export function createGovPanelController({ containerEl, toggleBtnEl, getGame, fo
       </div>`;
     }).join('');
     return `<section class="dash-box"><h3>地区とポリシー</h3>${intro}${rows}</section>`;
+  }
+
+  function renderBuildingLevels(game) {
+    const b = game.stats?.buildings;
+    if (!b || !b.cells) return '';
+    const max = Math.max(1, ...b.levels);
+    const bars = b.levels.map((n, i) => `<div class="hp-row"><span>Lv${i + 1} ${'★'.repeat(i + 1)}</span><div class="hp-bar"><i style="width:${(n / max) * 100}%;background:#0e7490"></i></div><b>${n}</b></div>`).join('');
+    const bad = b.warn + b.vacant + b.abandoned;
+    return `<section class="dash-box"><h3>建物のレベルと衰退（平均 Lv${b.avgLevel.toFixed(1)}）</h3>${bars}
+      ${bad ? `<p class="warn-box">⚠️ 高家賃の警告 ${b.warn}・🏚️ 空き家 ${b.vacant}・💀 廃墟 ${b.abandoned} メッシュ。原因は${b.cause.tax >= b.cause.svc ? '税率の高さ（12% を超えると衰退が進む）' : '公共サービスの不足（施設の定員超過・到達圏外）'}です。</p>` : ''}
+      <p class="muted small">地価・公共サービス・教育が揃うと段階が上がり、税収も増えます（Lv5 は Lv1 の約 1.2 倍）。税率が高すぎる、または高密度なのにサービスが足りないと「高家賃の警告 → 空き家（入居 6 割）→ 廃墟（無人）」と進みます。オーバーレイ「建物Lv」で確認できます。</p></section>`;
   }
 
   function renderUtilities(game) {

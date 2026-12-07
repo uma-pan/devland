@@ -89,6 +89,14 @@ export const OVERLAY_MODES = [
     maxLabel: '充足(100%)',
   },
   {
+    id: 'level',
+    label: '建物Lv',
+    legendTitle: '建物のレベル（Lv1〜5）と衰退（茶＝空き家・黒＝廃墟）',
+    gradient: 'linear-gradient(90deg, #1c1917, #a16207, #fde68a, #86efac, #22c55e, #0e7490, #6d28d9)',
+    minLabel: '廃墟・空き家',
+    maxLabel: 'Lv5',
+  },
+  {
     id: 'district',
     label: '地区',
     legendTitle: '地区（ゾーニングツールの地区カードで塗る）',
@@ -171,6 +179,13 @@ const SERVICE_EXPR = [
   'case', ['<', ['get', 'svc'], 0], 'rgba(226,223,235,0.55)',
   ['interpolate', ['linear'], ['get', 'svc'],
     0, '#7f1d1d', 0.25, '#ef4444', 0.5, '#fbbf24', 0.75, '#a3e635', 1, '#0ea5e9'],
+];
+const LEVEL_EXPR = [
+  'case',
+  ['<', ['coalesce', ['get', 'blv'], -1], 0], 'rgba(226,223,235,0.55)',
+  ['==', ['coalesce', ['get', 'bst'], 0], 3], '#1c1917',
+  ['==', ['coalesce', ['get', 'bst'], 0], 2], '#a16207',
+  ['match', ['get', 'blv'], 1, '#fde68a', 2, '#86efac', 3, '#22c55e', 4, '#0e7490', '#6d28d9'],
 ];
 const TERRAIN_EXPR = [
   'interpolate', ['linear'], ['get', 'buildable'],
@@ -939,6 +954,15 @@ function applyPaintState(map) {
       if (hasBld) {
         map.setPaintProperty('buildings-3d', 'fill-extrusion-color', SERVICE_EXPR);
         map.setPaintProperty('buildings-3d', 'fill-extrusion-opacity', 0.88);
+      }
+      break;
+
+    case 'level':
+      map.setPaintProperty('mesh-fill', 'fill-color', LEVEL_EXPR);
+      map.setPaintProperty('mesh-fill', 'fill-opacity', 0.8);
+      if (hasBld) {
+        map.setPaintProperty('buildings-3d', 'fill-extrusion-color', LEVEL_EXPR);
+        map.setPaintProperty('buildings-3d', 'fill-extrusion-opacity', 0.9);
       }
       break;
 
