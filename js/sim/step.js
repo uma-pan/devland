@@ -167,7 +167,7 @@ export function createSimRunner(initialGame = null) {
 }
 
 // ロード復元時・編集直後に monthIndex や所持金・履歴を進めずに派生状態を再計算する
-export function recomputeDerivedState(game) {
+export function recomputeDerivedState(game, { calibrateEquilibrium = false } = {}) {
   game._simResetNonce = (game._simResetNonce || 0) + 1;
   const savedMoney = game.money;
   const savedHistLen = (game.history || []).length;
@@ -191,7 +191,15 @@ export function recomputeDerivedState(game) {
   accessInfo = computeAccessibility(game.world, network);
   game.world.services = computeServiceCoverage(game.world, network);
   game.world.utilities = computeUtilities(game.world, { importPower: !!game.policy?.flags?.power_import, regional: isNationwide });
-  const { demand, tazCtx } = stepLandUse(game.world, accessInfo, { freezeDev: true, satisfaction: sat, policy: game.policy });
+  const { demand, tazCtx } = stepLandUse(game.world, accessInfo, {
+    freezeDev: true,
+    calibrateEquilibrium,
+    satisfaction: calibrateEquilibrium && !Number.isFinite(sat) ? 0.72 : sat,
+    policy: game.policy,
+  });
+  if (calibrateEquilibrium) {
+    game.world.utilities = computeUtilities(game.world, { importPower: !!game.policy?.flags?.power_import, regional: isNationwide });
+  }
   game.world.industryChain = computeIndustryChain(game.world);
   game.world.demographics = computeDemographics(game.world);
   const traffic = stepTraffic(game.world, network, accessInfo, { policy: game.policy, regionId: game.regionId });

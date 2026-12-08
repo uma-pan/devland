@@ -13,6 +13,7 @@ import { MESH_ZONES } from '../config/constants.js';
 import { JAPAN_AREAS, JAPAN_AREA_IDS } from '../config/regions.js';
 import { MILESTONES, DIFFICULTIES, SANDBOX_MONEY } from '../config/progression.js';
 import { SPECIAL_BUILDINGS } from '../config/buildings.js';
+import { toLL } from '../geo.js';
 import { llToGrid } from './grid.js';
 import { computeUtilities, UTILITY_IDS } from './utilities.js';
 import { settleFleet } from './fleet.js';
@@ -205,12 +206,27 @@ export function populateModernJapan(game, region, { sampleTerrain = false } = {}
     a.airRoutes.push({ to: `node:${c.id}`, flights, fare });
   }
 
-  // 6. 主要都市の中心交差点＋最寄り高速IC / 港 / 空港を結ぶ一般国道アクセス網
+  // 6. 主要都市の中心交差点＋郊外放射幹線網＋最寄り高速IC / 港 / 空港を結ぶ一般国道アクセス網
+  // MAX_FEEDER_KM (4km) 以内に全市街地が収まるよう、半径3km超の都市圏には放射・副都心幹線ノードを配置する
+  const accessNodeList = [...graph.nodes.values()];
+  const hasNearbyAccess = (xy, minKm) => {
+    const minD2 = minKm * minKm;
+    for (let i = 0; i < accessNodeList.length; i++) {
+      const n = accessNodeList[i];
+      const dx = n.xy[0] - xy[0], dy = n.xy[1] - xy[1];
+      if (dx * dx + dy * dy < minD2) return true;
+    }
+    return false;
+  };
+  const DIRS = ['東', '北東', '北', '北西', '西', '南西', '南', '南東'];
+
   const roadAnchors = [];
   for (const uc of MODERN_URBAN_CENTERS) {
     if (!inBounds(uc.lon, uc.lat, b)) continue;
     const anchor = graph.addNode({ kind: 'junction', ll: [uc.lon, uc.lat], name: `${uc.name}中央` });
-    roadAnchors.push({ uc, node: anchor });
+    accessNodeList.push(anchor);
+    const subAnchors = [anchor];
+    roadAnchors.push({ uc, node: anchor, subAnchors });
     // 最寄り IC（25km以内）へ一般国道を接続
     let bestIc = null;
     let bestD2 = Infinity;
@@ -239,6 +255,41 @@ export function populateModernJapan(game, region, { sampleTerrain = false } = {}
         });
       }
     }
+
+    // 広域都市圏の郊外アクセスを担保する放射幹線（海側方位は除外、既存駅・IC近傍は重複生成しない）
+    const rKmMax = uc.rLow * 0.25;
+    if (rKmMax > 3.2) {
+      const rings = rKmMax > 7.4
+        ? [Math.min(4.6, rKmMax * 0.48), Math.min(8.4, rKmMax * 0.80)]
+        : [Math.min(4.4, rKmMax * 0.64)];
+      const spokes = rKmMax > 6.5 ? 8 : 6;
+      const ring1BySpoke = new Array(spokes).fill(null);
+      for (let ri = 0; ri < rings.length; ri++) {
+        const ringKm = rings[ri];
+        for (let si = 0; si < spokes; si++) {
+          const degRaw = (si * 360) / spokes;
+          const deg = degRaw > 180 ? degRaw - 360 : degRaw;
+          if (uc.sea && inAngleRange(deg, uc.sea)) continue;
+          const rad = (deg * Math.PI) / 180;
+          const xy = [anchor.xy[0] + Math.cos(rad) * ringKm, anchor.xy[1] + Math.sin(rad) * ringKm];
+          const ll = toLL(xy);
+          if (!inBounds(ll[0], ll[1], b, 0.03)) continue;
+          if (hasNearbyAccess(xy, 2.75)) continue;
+          const dirLabel = DIRS[Math.round(((degRaw % 360) / 45)) % 8];
+          const sub = graph.addNode({ kind: 'junction', ll, name: `${uc.name}${dirLabel}${ri ? '外環' : '幹線'}` });
+          accessNodeList.push(sub);
+          subAnchors.push(sub);
+          if (ri === 0) ring1BySpoke[si] = sub;
+          const parent = (ri > 0 && ring1BySpoke[si]) ? ring1BySpoke[si] : anchor;
+          graph.addEdgePath([parent.ll, sub.ll], 'arterial', {
+            fromNodeId: parent.id,
+            toNodeId: sub.id,
+            tracks: uc.hub ? 4 : 2,
+            snapKm: 0,
+          });
+        }
+      }
+    }
   }
   // 空港・港湾も最寄り都市アンカーまたはIC（35km以内）へ国道接続
   for (const n of graph.nodes.values()) {
@@ -265,7 +316,7 @@ export function populateModernJapan(game, region, { sampleTerrain = false } = {}
     }
   }
 
-  // 7. 47都道府県・主要都市圏の 250m 市街地メッシュ生成
+  // 7. 47都道府県・主要都市圏の 250m 市街地メッシュ生成（職住比 ~0.52 で需要バランスを安定化）
   const setCellPreset = (gx, gy, zone, dev, blv, popMult = 1) => {
     const zDef = MESH_ZONES[zone];
     if (!zDef) return null;
@@ -282,7 +333,7 @@ export function populateModernJapan(game, region, { sampleTerrain = false } = {}
       return null;
     }
     cell.zone = zone;
-    cell.dev = Math.max(0.15, Math.min(0.98, dev));
+    cell.dev = Math.max(0.15, Math.min(0.95, dev));
     cell.blv = blv;
     cell.streetReach = zone === 'A' ? 0.5 : 1.0;
     cell.pop = Math.round(zDef.maxPop * cell.dev * popMult);
@@ -297,10 +348,11 @@ export function populateModernJapan(game, region, { sampleTerrain = false } = {}
   for (const uc of MODERN_URBAN_CENTERS) {
     if (!inBounds(uc.lon, uc.lat, b)) continue;
     const [gx0, gy0] = llToGrid(uc.lon, uc.lat);
-    const rMax = uc.rLow;
+    const rMax = Math.round(uc.rLow * 1.04);
     const rCore = uc.rCore;
-    const rHigh = uc.rHigh;
-    const baseDev = uc.dev || 0.85;
+    const rHigh = Math.round(uc.rHigh * 1.04);
+    // 初期開発度は平衡点付近に抑えて開始直後の急減を防ぐ
+    const baseDev = Math.min(0.90, (uc.dev || 0.86) * 0.96);
 
     for (let dx = -rMax; dx <= rMax; dx++) {
       for (let dy = -rMax; dy <= rMax; dy++) {
@@ -316,52 +368,55 @@ export function populateModernJapan(game, region, { sampleTerrain = false } = {}
           if (inAngleRange(deg, uc.sea)) continue;
         }
         // 外縁を自然な有機的シルエットにする
-        if (d > rMax * (0.86 + 0.16 * h)) continue;
+        if (d > rMax * (0.89 + 0.13 * h)) continue;
 
         let zone;
         let dev;
         let blv;
-        if (d <= rCore * 0.62) {
-          zone = h < 0.65 ? 'O_HIGH' : 'C_HIGH';
-          dev = baseDev * (0.94 + 0.06 * h);
+        if (d <= rCore * 0.80) {
+          zone = h < 0.88 ? 'O_HIGH' : 'C_HIGH';
+          dev = baseDev * (0.93 + 0.07 * h);
           blv = uc.hub ? 5 : 4;
-        } else if (d <= rCore) {
-          zone = h < 0.48 ? 'C_HIGH' : (h < 0.78 ? 'O_HIGH' : 'R_HIGH');
-          dev = baseDev * (0.88 + 0.09 * h);
+        } else if (d <= rCore * 1.32) {
+          zone = h < 0.68 ? 'O_HIGH' : (h < 0.84 ? 'C_HIGH' : 'R_HIGH');
+          dev = baseDev * (0.89 + 0.09 * h);
           blv = uc.hub ? 4 : 3;
         } else if (d <= rHigh) {
-          // 工業帯の方角に臨海/内陸工業を混ぜる
-          const deg = Math.atan2(dy, dx) * (180 / Math.PI);
-          const nearInd = uc.ind !== undefined && angleDiffDeg(deg, uc.ind) < 30 && d > rHigh * 0.52;
-          if (nearInd && h < 0.55) {
-            zone = h < 0.25 ? 'I_HEAVY' : 'I_LIGHT';
-            dev = baseDev * (0.82 + 0.12 * h);
-            blv = 3;
-          } else if (h < 0.14) {
+          // 中核市街地：中高層住宅を中心に副都心オフィス・駅前商業を織り交ぜる
+          if (h < 0.11) {
+            // 副都心・主要駅前の業務集積（丸の内・新宿・渋谷・新大阪・名駅・博多・みなとみらい相当）
+            zone = 'O_HIGH';
+            dev = baseDev * (0.85 + 0.10 * h);
+            blv = 4;
+          } else if (h < 0.145) {
             zone = 'C_HIGH';
             dev = baseDev * (0.82 + 0.10 * h);
             blv = 3;
           } else {
             zone = 'R_HIGH';
-            const falloff = 1 - 0.16 * ((d - rCore) / Math.max(1, rHigh - rCore));
+            const falloff = 1 - 0.12 * ((d - rCore) / Math.max(1, rHigh - rCore));
             dev = baseDev * falloff * (0.90 + 0.10 * h);
             blv = uc.hub ? 4 : 3;
           }
         } else {
+          // 外縁部：地価が落ち着く郊外リングに準工業・物流・臨海工業と低層住宅を配置
           const deg = Math.atan2(dy, dx) * (180 / Math.PI);
-          const nearInd = uc.ind !== undefined && angleDiffDeg(deg, uc.ind) < 35;
-          if (nearInd && h < 0.35) {
-            zone = 'I_LIGHT';
-            dev = baseDev * (0.72 + 0.15 * h);
+          const nearInd = uc.ind !== undefined && (
+            angleDiffDeg(deg, uc.ind) < 48
+            || (uc.sea && (angleDiffDeg(deg, uc.sea[0]) < 26 || angleDiffDeg(deg, uc.sea[1]) < 26))
+          );
+          if ((nearInd && h < 0.58) || h < 0.28) {
+            zone = (nearInd && h < 0.24) ? 'I_HEAVY' : 'I_LIGHT';
+            dev = baseDev * (0.76 + 0.14 * h);
             blv = 2;
-          } else if (h < 0.12) {
+          } else if (h < 0.35) {
             zone = 'C_LOW';
-            dev = baseDev * (0.72 + 0.15 * h);
+            dev = baseDev * (0.74 + 0.14 * h);
             blv = 2;
           } else {
             zone = 'R_LOW';
-            const falloff = 1 - 0.25 * ((d - rHigh) / Math.max(1, rMax - rHigh));
-            dev = baseDev * falloff * (0.82 + 0.14 * h);
+            const falloff = 1 - 0.18 * ((d - rHigh) / Math.max(1, rMax - rHigh));
+            dev = baseDev * falloff * (0.82 + 0.12 * h);
             blv = 2;
           }
         }
@@ -397,22 +452,25 @@ export function populateModernJapan(game, region, { sampleTerrain = false } = {}
     });
   };
 
-  // 8. 主要都市のランドマーク＆広域公共サービス（大都市圏の1億人規模を安定カバー）
+  // 8. 主要都市のランドマーク＆広域公共サービス（副都心幹線ノードへ分散配置し1億人規模を安定カバー）
   for (const r of roadAnchors) {
     const uc = r.uc;
     const [lon, lat] = r.node.ll;
-    // 大都市ハブは複数配置、地方都市・県庁所在地も最低1組の広域サービスを配置して全国47都道府県を安定カバー
+    const subs = r.subAnchors || [r.node];
+    // 大都市ハブは複数配置し、郊外幹線アンカーにも分散して外縁部のサービス不足を防ぐ
     const copies = uc.rHigh >= 34 ? 4 : uc.rHigh >= 22 ? 2 : 1;
     if (uc.hub) {
       addSnappedBuilding('city_hall', [lon + 0.002, lat + 0.001], `${uc.name}庁舎`);
     }
     for (let k = 0; k < copies; k++) {
-      const ox = (k % 2) * 0.004;
-      const oy = Math.floor(k / 2) * 0.004;
-      addSnappedBuilding('regional_hospital', [lon - 0.003 - ox, lat + 0.002 + oy], `${uc.name}医療センター${copies > 1 ? k + 1 : ''}`);
-      addSnappedBuilding('regional_edu', [lon + 0.004 + ox, lat - 0.002 - oy], `${uc.name}学園都市${copies > 1 ? k + 1 : ''}`);
-      addSnappedBuilding('regional_fire', [lon - 0.002 - ox, lat - 0.003 - oy], `${uc.name}防災センター${copies > 1 ? k + 1 : ''}`);
-      addSnappedBuilding('regional_police', [lon + 0.001 + ox, lat + 0.003 + oy], `${uc.name}警察本部${copies > 1 ? k + 1 : ''}`);
+      const baseNode = subs[(k * Math.max(1, Math.floor(subs.length / copies))) % subs.length] || r.node;
+      const [blon, blat] = baseNode.ll;
+      const ox = k === 0 ? 0 : ((k % 2) * 0.003);
+      const oy = k === 0 ? 0 : (Math.floor(k / 2) * 0.003);
+      addSnappedBuilding('regional_hospital', [blon - 0.003 - ox, blat + 0.002 + oy], `${uc.name}医療センター${copies > 1 ? k + 1 : ''}`);
+      addSnappedBuilding('regional_edu', [blon + 0.004 + ox, blat - 0.002 - oy], `${uc.name}学園都市${copies > 1 ? k + 1 : ''}`);
+      addSnappedBuilding('regional_fire', [blon - 0.002 - ox, blat - 0.003 - oy], `${uc.name}防災センター${copies > 1 ? k + 1 : ''}`);
+      addSnappedBuilding('regional_police', [blon + 0.001 + ox, blat + 0.003 + oy], `${uc.name}警察本部${copies > 1 ? k + 1 : ''}`);
     }
   }
 

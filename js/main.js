@@ -216,7 +216,7 @@ async function createNewGame(region = ACTIVE_REGION, difficulty = DEFAULT_DIFFIC
     populateModernJapan(g, region, { sampleTerrain: true });
     g.world.mesh.refreshAllTerrain();
     g.world.mesh.pruneUnbuildable();
-    recomputeDerivedState(g);
+    recomputeDerivedState(g, { calibrateEquilibrium: true });
     recordSnapshot(g, { force: true });
     g.ready = true;
     log(`🗾 現代の日本（2026年再現・${region.name}）で開始しました（人口 ${people(g.stats.pop)}・${g.world.transit.size}系統）`);

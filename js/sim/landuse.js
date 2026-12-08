@@ -169,7 +169,7 @@ function zoneSuitability(cell, zDef, landValue, pollution) {
   }
 }
 
-export function stepLandUse(world, accessInfo, { freezeDev = false, satisfaction = null, policy = null } = {}) {
+export function stepLandUse(world, accessInfo, { freezeDev = false, calibrateEquilibrium = false, satisfaction = null, policy = null } = {}) {
   const { mesh } = world;
   const tazCtx = computeTazContext(accessInfo.tazMap);
   const tazTag = tazCtx._tag;
@@ -274,13 +274,14 @@ export function stepLandUse(world, accessInfo, { freezeDev = false, satisfaction
     );
 
     // 2. セル連続成長（dev: 0..1）
-    if (!freezeDev) {
+    if (!freezeDev || calibrateEquilibrium) {
       const d = clamp((demand[group] ?? 0) - (dp?.tax || 0) * 0.035, -1, 1);
       const suit = zoneSuitability(cell, zDef, cell.landValue, isPollSensitive ? effPollution : 0);
-      // 自律街路が届いたセルほど素早く開発され、未到達の奥地は緩やかにしか育たない
+      // 自律街路が届いたセル（または既に市街化され生活道路密度が育っているセル）ほど素早く維持・開発される
+      const effectiveStreet = Math.max(cell.streetReach || 0, Math.min(1, (cell.localRoadDensity || 0) * 1.15));
       const streetFactor = (!hasStreets || group === 'A')
         ? 1.0
-        : (0.32 + 0.68 * (cell.streetReach || 0));
+        : (0.32 + 0.68 * effectiveStreet);
       const bldGrowthMult = 1 + (bFx ? bFx.growthBoost : 0);
       // 住宅は満足度の低い地区ほど育ちにくい
       const happyMult = group === 'R' ? 0.78 + 0.4 * cell.happy : 1;
@@ -291,30 +292,38 @@ export function stepLandUse(world, accessInfo, { freezeDev = false, satisfaction
       if (group === 'I') svcCap *= (dp?.noTrucks ? 0.8 : 1) * (dp?.pollution ? 0.9 : 1);
       const targetDev = clamp(suit * (0.55 + 0.45 * (d > 0 ? d : 0)) * (0.65 + 0.35 * streetFactor) * bldGrowthMult * happyMult, 0, svcCap);
 
-      // 建物の段階と衰退（税が高すぎる・サービス不足で 警告 → 空き家 → 廃墟）
-      const taxRate = (policyTax?.[group] ?? 10) + (dp?.tax || 0);
-      const bst = stepBuildingLevel(cell, group, taxRate);
-
-      if (bst >= 3) {
-        // 廃墟：誰も住まず、建物は少しずつ朽ちる
-        cell.dev = clamp(cell.dev * 0.99, 0, 1);
-      } else if (d >= -0.25) {
-        if (targetDev > cell.dev && bst < 2) {
-          // ライフラインが足りないと新規開発が止まる（全国モードはエリア別の需給を適用）
-          const cellUtilGrowth = utilByArea && cell._areaId
-            ? (utilByArea[cell._areaId]?.growthMult ?? utilGrowth)
-            : utilGrowth;
-          // 産業チェーン（D3）：原料が集まる工場・加工先のある農林水産業ほど育ちやすい
-          const chainGrowth = group === 'I' ? chainIndustryMult(chain, cell)
-            : group === 'A' ? chainPrimaryMult(chain, cell) : 1;
-          const rate = (0.045 + 0.085 * (d > 0 ? d : 0)) * streetFactor * (1 + (bFx ? bFx.growthBoost * 0.5 : 0)) * cellUtilGrowth * chainGrowth;
-          cell.dev = clamp(cell.dev + (targetDev - cell.dev) * rate, 0, 1);
-        } else {
-          // 目標が現在開発度より低い場合は緩やかに調整
-          cell.dev = clamp(cell.dev + (targetDev - cell.dev) * 0.02, 0, 1);
-        }
+      if (calibrateEquilibrium) {
+        // プリセット初期状態の平衡キャリブレーション：実地形・到達度に応じた持続可能上限へ揃える
+        const cap = targetDev > 0.08 ? Math.max(0.12, targetDev * 0.96) : targetDev;
+        if (cell.dev > cap) cell.dev = cap;
+        cell.distress = 0;
+        cell.bst = 0;
       } else {
-        cell.dev = clamp(cell.dev * 0.985, 0, 1);
+        // 建物の段階と衰退（税が高すぎる・サービス不足で 警告 → 空き家 → 廃墟）
+        const taxRate = (policyTax?.[group] ?? 10) + (dp?.tax || 0);
+        const bst = stepBuildingLevel(cell, group, taxRate);
+
+        if (bst >= 3) {
+          // 廃墟：誰も住まず、建物は少しずつ朽ちる
+          cell.dev = clamp(cell.dev * 0.99, 0, 1);
+        } else if (d >= -0.25) {
+          if (targetDev > cell.dev && bst < 2) {
+            // ライフラインが足りないと新規開発が止まる（全国モードはエリア別の需給を適用）
+            const cellUtilGrowth = utilByArea && cell._areaId
+              ? (utilByArea[cell._areaId]?.growthMult ?? utilGrowth)
+              : utilGrowth;
+            // 産業チェーン（D3）：原料が集まる工場・加工先のある農林水産業ほど育ちやすい
+            const chainGrowth = group === 'I' ? chainIndustryMult(chain, cell)
+              : group === 'A' ? chainPrimaryMult(chain, cell) : 1;
+            const rate = (0.045 + 0.085 * (d > 0 ? d : 0)) * streetFactor * (1 + (bFx ? bFx.growthBoost * 0.5 : 0)) * cellUtilGrowth * chainGrowth;
+            cell.dev = clamp(cell.dev + (targetDev - cell.dev) * rate, 0, 1);
+          } else {
+            // 目標が現在開発度より低い場合は緩やかに調整
+            cell.dev = clamp(cell.dev + (targetDev - cell.dev) * 0.02, 0, 1);
+          }
+        } else {
+          cell.dev = clamp(cell.dev * 0.985, 0, 1);
+        }
       }
     }
 
