@@ -158,11 +158,13 @@
       <div id="overlayBar" role="tablist" aria-label="GISオーバーレイ"></div>
     </div>
     <div class="overlay-row">
+      <button id="layerFilterBtn" class="tilt-btn" type="button" aria-expanded="false" title="表示する要素（高速・国道・鉄道・系統・用途地域など）を切り替え・凡例（L）">🗂 表示</button>
       <button id="vehicleBtn" class="tilt-btn on" type="button" title="路線上を走る列車・車の表示 ON/OFF">🚆 車両</button>
       <button id="audioBtn" class="tilt-btn on" type="button" title="サウンドの音量・ミュート（M）">🔊 音</button>
       <button id="demandBtn" class="tilt-btn" type="button" title="需要マップ：人が行きたい場所（希望線）と鉄道のカバー状況">📊 需要</button>
       <button id="timelapseBtn" class="tilt-btn" type="button" title="年ごとの街の成長を再生・比較">⏳ タイムラプス</button>
     </div>
+    <div id="layerFilterPanel" class="layer-filter-panel" hidden></div>
     <div id="regionJumpBar" class="region-jump-bar" role="navigation" aria-label="全国エリアジャンプ" hidden></div>
     <div id="overlayLegend" hidden></div>
     <div id="demandLegend" class="demand-legend" hidden></div>

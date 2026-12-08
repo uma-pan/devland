@@ -1421,3 +1421,216 @@ ol.od-list li:hover span { color: #2b2fb3; text-decoration: underline; }
 :root[data-theme="dark"] .maplibregl-ctrl-attrib { background: rgba(23, 28, 44, 0.85); color: var(--sub); }
 :root[data-theme="dark"] .maplibregl-ctrl-attrib a { color: #93c5fd; }
 
+/* ---------- マップ表示要素（レイヤー）フィルタ＆凡例 ---------- */
+.layer-filter-panel {
+  pointer-events: auto;
+  width: 308px;
+  max-width: calc(100vw - 24px);
+  max-height: min(74vh, 560px);
+  overflow-y: auto;
+  background: rgba(255, 255, 255, 0.96);
+  backdrop-filter: blur(8px);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  box-shadow: 0 8px 24px rgba(15, 23, 42, 0.16);
+  padding: 9px 10px;
+  color: var(--ink);
+  font-size: 12px;
+}
+.layer-filter-panel[hidden] { display: none; }
+.lf-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 7px;
+}
+.lf-head strong { font-size: 12.5px; }
+.lf-close {
+  border: 0;
+  background: transparent;
+  color: var(--sub);
+  cursor: pointer;
+  font-size: 14px;
+  line-height: 1;
+  padding: 2px 5px;
+  border-radius: 4px;
+}
+.lf-close:hover { background: rgba(148, 163, 184, 0.18); color: var(--ink); }
+.lf-presets {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin-bottom: 7px;
+  padding-bottom: 7px;
+  border-bottom: 1px solid var(--line);
+}
+.lf-preset {
+  border: 1px solid var(--line);
+  background: var(--bg);
+  color: var(--ink);
+  font-size: 11px;
+  font-weight: 600;
+  padding: 3px 7px;
+  border-radius: 999px;
+  cursor: pointer;
+}
+.lf-preset:hover { border-color: #6366f1; }
+.lf-preset.on {
+  background: #23202e;
+  color: #ffffff;
+  border-color: #23202e;
+}
+.lf-list {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.lf-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 3px 6px;
+  border-radius: 6px;
+  cursor: pointer;
+  user-select: none;
+  transition: background 0.12s;
+}
+.lf-row:hover { background: rgba(148, 163, 184, 0.14); }
+.lf-row:not(.on) { opacity: 0.56; }
+.lf-row input[type="checkbox"] {
+  margin: 0;
+  width: 14px;
+  height: 14px;
+  accent-color: #2563eb;
+  cursor: pointer;
+  flex-shrink: 0;
+}
+.lf-txt {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  line-height: 1.25;
+}
+.lf-txt b { font-size: 12px; font-weight: 600; }
+.lf-txt small { font-size: 10.5px; color: var(--sub); }
+
+.lf-swatch {
+  position: relative;
+  display: inline-block;
+  width: 24px;
+  height: 14px;
+  flex-shrink: 0;
+  border-radius: 3px;
+}
+.lf-swatch.sw-highway::after {
+  content: '';
+  position: absolute;
+  left: 1px; right: 1px; top: 4px; height: 6px;
+  border-radius: 3px;
+  background: #ff6b4a;
+  box-shadow: inset 0 0 0 1px #fff, 0 0 0 1px rgba(0,0,0,0.18);
+}
+.lf-swatch.sw-road::after {
+  content: '';
+  position: absolute;
+  left: 1px; right: 1px; top: 5px; height: 4px;
+  border-radius: 2px;
+  background: #525b72;
+  box-shadow: 0 0 0 1px rgba(255,255,255,0.85);
+}
+.lf-swatch.sw-shinkansen::after {
+  content: '';
+  position: absolute;
+  left: 1px; right: 1px; top: 4px; height: 6px;
+  border-radius: 3px;
+  background: repeating-linear-gradient(90deg, #d43b8f 0 5px, #ffffff 5px 7px);
+  box-shadow: 0 0 0 1px #d43b8f;
+}
+.lf-swatch.sw-rail::after {
+  content: '';
+  position: absolute;
+  left: 1px; right: 1px; top: 5px; height: 4px;
+  border-radius: 2px;
+  background: repeating-linear-gradient(90deg, #1d4ed8 0 4px, #ffffff 4px 6px);
+  box-shadow: 0 0 0 1px #2a2540;
+}
+.lf-swatch.sw-transit::after {
+  content: '';
+  position: absolute;
+  left: 1px; right: 1px; top: 3px; height: 8px;
+  border-radius: 2px;
+  background: linear-gradient(180deg, #ef4444 0 33%, #10b981 33% 66%, #3b82f6 66% 100%);
+}
+.lf-swatch.sw-hubs::after {
+  content: '';
+  position: absolute;
+  left: 7px; top: 2px; width: 10px; height: 10px;
+  border-radius: 50%;
+  background: #ffffff;
+  border: 2.5px solid #2a2540;
+  box-sizing: border-box;
+}
+.lf-swatch.sw-labels::after {
+  content: '駅';
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 10px;
+  font-weight: 700;
+  color: #1e3a8a;
+  background: rgba(219, 234, 254, 0.75);
+  border-radius: 3px;
+}
+.lf-swatch.sw-zoning {
+  background: linear-gradient(135deg, #39b56a 0 33%, #f2e35c 33% 66%, #f2668b 66% 100%);
+  border: 1px solid rgba(15, 23, 42, 0.15);
+}
+.lf-swatch.sw-buildings::after {
+  content: '';
+  position: absolute;
+  left: 4px; bottom: 1px; width: 7px; height: 11px;
+  background: #94a3b8;
+  box-shadow: 9px 3px 0 0 #64748b;
+  border-radius: 1px;
+}
+.lf-swatch.sw-warnings::after {
+  content: '';
+  position: absolute;
+  left: 2px; top: 2px; width: 10px; height: 10px;
+  border-radius: 50%;
+  background: #facc15;
+  border: 2px solid #18181b;
+  box-sizing: border-box;
+  box-shadow: 11px 0 0 -1px #dc2626;
+}
+.lf-swatch.sw-borders::after {
+  content: '';
+  position: absolute;
+  left: 1px; right: 1px; top: 6px;
+  border-top: 2px dashed #64748b;
+}
+
+:root[data-theme="dark"] .layer-filter-panel {
+  background: rgba(23, 28, 44, 0.96);
+  border-color: var(--line);
+  color: var(--ink);
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.5);
+}
+:root[data-theme="dark"] .lf-preset {
+  background: #1b2236;
+  border-color: var(--line);
+  color: var(--ink);
+}
+:root[data-theme="dark"] .lf-preset.on {
+  background: #edf1ff;
+  color: #111625;
+  border-color: #edf1ff;
+}
+:root[data-theme="dark"] .lf-swatch.sw-labels::after {
+  color: #93c5fd;
+  background: rgba(30, 58, 138, 0.45);
+}
+
+

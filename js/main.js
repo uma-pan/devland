@@ -66,6 +66,7 @@ import { createYearReport } from './view/yearReport.js';
 import { createFarePops } from './view/farePops.js';
 import { createTimelapseController } from './view/timelapse.js';
 import { createShareController } from './view/share.js';
+import { createLayerFilter } from './view/layerFilter.js';
 import { DIFFICULTIES, DIFFICULTY_KEYS, DEFAULT_DIFFICULTY, refillSandboxMoney } from './config/progression.js';
 import { lockedBy, currentMilestone, nextMilestone } from './sim/progress.js';
 import { recordSnapshot } from './sim/timelapse.js';
@@ -360,8 +361,14 @@ function labelClassFor(kind) {
   return 'st';
 }
 
+let layerFilter = null;
+
 function refreshLabels() {
   if (!game) return;
+  if (layerFilter && !layerFilter.isOn('labels')) {
+    for (const [id, entry] of labelMarkers) { entry.marker.remove(); labelMarkers.delete(id); }
+    return;
+  }
   const z = map.getZoom();
   const b = map.getBounds();
   const padLon = (b.getEast() - b.getWest()) * 0.12;
@@ -377,6 +384,7 @@ function refreshLabels() {
   const items = [];
   for (const nd of game.world.graph.nodes.values()) {
     if (!INFRA_NODES[nd.kind].isFacility || !nd.name) continue;
+    if (layerFilter && !layerFilter.allowsNodeLabel(nd)) continue;
     const isMajor = nd.kind === 'port' || nd.kind === 'airport' || nd.kind === 'shinkansen_station';
     if (!isMajor && !showMinor) continue;
     const [lon, lat] = nd.ll;
@@ -385,7 +393,7 @@ function refreshLabels() {
     const d2 = (lon - cLon) * (lon - cLon) + (lat - cLat) * (lat - cLat);
     items.push({ id: nd.id, ll: nd.ll, text: nd.name, cls: labelClassFor(nd.kind), prio, d2 });
   }
-  if (game.world.buildings && (showBuildings || z >= 8.2)) {
+  if (game.world.buildings && (!layerFilter || layerFilter.allowsBuildingLabel()) && (showBuildings || z >= 8.2)) {
     for (const bld of game.world.buildings.all()) {
       const isHall = bld.kind === 'city_hall';
       if (!showBuildings && !isHall) continue;
@@ -1604,6 +1612,7 @@ function selectOverlay(modeId) {
   document.querySelectorAll('#overlayBar button').forEach((b) => b.classList.toggle('on', b.dataset.overlay === modeId));
   renderOverlayLegend();
   setOverlayMode(map, modeId);
+  layerFilter?.apply();
   refreshToolUI();
 }
 initOverlayUI();
@@ -1733,6 +1742,12 @@ const farePops = createFarePops({ map, maplibregl, getGame: () => game, isActive
 farePops.start();
 const demandLayer = createDemandLayer(map, { legendEl: $('demandLegend'), formatPeople: people });
 stationOD = createStationODLayer(map);
+layerFilter = createLayerFilter({
+  map,
+  buttonEl: $('layerFilterBtn'),
+  panelEl: $('layerFilterPanel'),
+  onChange: () => refreshLabels(),
+});
 $('demandBtn')?.addEventListener('click', () => {
   demandLayer.setEnabled(!demandLayer.isEnabled(), game?.world);
   $('demandBtn').classList.toggle('on', demandLayer.isEnabled());
@@ -1889,6 +1904,7 @@ map.on('load', async () => {
   transitLayer.init();
   demandLayer.init();
   setOverlayMode(map, activeOverlay);
+  layerFilter?.apply();
   vehicles.init(() => game?.world?.graph, () => game?.world?.transit, () => isWasdPanning || tools.isPainting());
   const saved = await loadSaved();
   game = saved ? await restoreGame(saved) : null;
@@ -2113,8 +2129,12 @@ window.addEventListener('keydown', (e) => {
     log(audio.isMuted() ? '🔇 サウンドをミュートしました（M で戻す）' : '🔊 サウンドを戻しました');
   } else if (e.key === 'g' || e.key === 'G') {
     dashboard.toggle();
+  } else if (e.key === 'l' || e.key === 'L') {
+    layerFilter?.toggle();
   } else if (e.key === 'f' || e.key === 'F') {
     govPanel.toggle();
+  } else if (e.key === 'Escape' && layerFilter?.isOpen()) {
+    layerFilter.setOpen(false);
   } else if (e.key === 'Escape' && dashboard.isOpen()) {
     dashboard.setOpen(false);
   } else if (e.key === 'Escape' && govPanel.isOpen()) {
