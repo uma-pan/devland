@@ -118,6 +118,8 @@ export class InfraGraph {
     this.nextNodeNum = 1;
     this.nextEdgeNum = 1;
     this._version = 0;
+    this._railVer = 0;
+    this._roadShrinkVer = 0;
     this._transferCache = null;
     this._transferCacheVer = -1;
     this._crossings = [];
@@ -133,6 +135,8 @@ export class InfraGraph {
     this.nextEdgeNum = 1;
     this.passages = [];
     this._version++;
+    this._railVer++;
+    this._roadShrinkVer++;
     this._transferCache = null;
   }
 
@@ -227,6 +231,7 @@ export class InfraGraph {
     this.nodes.set(nid, node);
     if (!this.adj.has(nid)) this.adj.set(nid, new Set());
     this._version++;
+    if (node.mode === 'rail') this._railVer++;
     return node;
   }
 
@@ -236,14 +241,19 @@ export class InfraGraph {
     if (node.fixed && !force) return null;
     const incident = [...(this.adj.get(nodeId) || [])];
     const removedEdges = [];
+    let railTouched = node.mode === 'rail';
     for (const eid of incident) {
       const e = this.removeEdge(eid, { pruneOrphanJunctions: false });
-      if (e) removedEdges.push(e);
+      if (e) {
+        removedEdges.push(e);
+        if (e.mode === 'rail') railTouched = true;
+      }
     }
     this.nodes.delete(nodeId);
     this.adj.delete(nodeId);
     this.passages = this.passages.filter((p) => p.a !== nodeId && p.b !== nodeId);
     this._version++;
+    if (railTouched) this._railVer++;
     return { node, removedEdges };
   }
 
@@ -251,11 +261,17 @@ export class InfraGraph {
   findNearestNode(ll, radiusKm, filter = () => true) {
     const p = toXY(ll);
     let best = null;
+    let maxR = radiusKm;
     for (const node of this.nodes.values()) {
+      const dx = node.xy[0] - p[0];
+      if (dx > maxR || dx < -maxR) continue;
+      const dy = node.xy[1] - p[1];
+      if (dy > maxR || dy < -maxR) continue;
       if (!filter(node)) continue;
-      const d = Math.hypot(node.xy[0] - p[0], node.xy[1] - p[1]);
-      if (d <= radiusKm && (!best || d < best.distKm)) {
+      const d = Math.hypot(dx, dy);
+      if (d <= maxR && (!best || d < best.distKm)) {
         best = { node, distKm: d };
+        maxR = d;
       }
     }
     return best;
@@ -264,16 +280,21 @@ export class InfraGraph {
   // 指定半径内で既存エッジの折れ線上の最近点を探す
   findNearestEdgePoint(ll, radiusKm, filter = () => true) {
     const p = toXY(ll);
+    const px = p[0], py = p[1];
     const endTol = Number.isFinite(radiusKm)
       ? Math.min(0.02, Math.max(0.005, radiusKm * 0.45))
       : 0.015;
     let best = null;
+    let maxR = radiusKm;
     for (const edge of this.edges.values()) {
+      const bb = edge.bboxXY;
+      if (bb && maxR < Infinity && (px < bb[0] - maxR || px > bb[2] + maxR || py < bb[1] - maxR || py > bb[3] + maxR)) continue;
       if (!filter(edge)) continue;
       const xy = edge.xy;
       for (let i = 0; i < xy.length - 1; i++) {
         const res = segProject(p, xy[i], xy[i + 1]);
-        if (res.dist <= radiusKm && (!best || res.dist < best.distKm)) {
+        if (res.dist <= maxR && (!best || res.dist < best.distKm)) {
+          maxR = res.dist;
           const hitLL = toLL(res.proj);
           const fromNode = this.nodes.get(edge.from);
           const toNode = this.nodes.get(edge.to);
@@ -342,11 +363,12 @@ export class InfraGraph {
     this.adj.get(from).add(eid);
     this.adj.get(to).add(eid);
     this._version++;
+    if (ev.mode === 'rail') this._railVer++;
     return edge;
   }
 
   // 既存エッジを指定座標で2分割し、中間に共有ノードを生成して返す
-  splitEdgeAt(edgeId, splitLL, { nodeKind = null, nodeName = '' } = {}) {
+  splitEdgeAt(edgeId, splitLL, { nodeKind = null, nodeName = '', deferInteractions = false } = {}) {
     const edge = this.edges.get(edgeId);
     if (!edge) return null;
     const hit = this.findNearestEdgePoint(splitLL, Infinity, (e) => e.id === edgeId);
@@ -372,7 +394,7 @@ export class InfraGraph {
 
     const e1 = this._insertEdge({ kind: edge.kind, from: edge.from, to: midNode.id, path: pathA, tracks: edge.tracks, maxSpeedKmh: edge.targetSpeedKmh, grade: edge.grade, level: edge.lvl, costOverride: costA, oneway: edge.oneway, extras: edge.extras });
     const e2 = this._insertEdge({ kind: edge.kind, from: midNode.id, to: edge.to, path: pathB, tracks: edge.tracks, maxSpeedKmh: edge.targetSpeedKmh, grade: edge.grade, level: edge.lvl, costOverride: costB, oneway: edge.oneway, extras: edge.extras });
-    this.recomputeRoadRailInteractions();
+    if (!deferInteractions) this.recomputeRoadRailInteractions();
 
     return { node: midNode, split: true, removedEdge: edge, newEdges: [e1, e2] };
   }
@@ -400,6 +422,7 @@ export class InfraGraph {
 
     const cleanPath = path.map((p) => [p[0], p[1]]);
     const mode = INFRA_EDGES[kind].mode;
+    const wasInteractionsClean = this._interactionVer === this._version;
     const splitEvents = [];
     const createdNodes = [];
 
@@ -417,7 +440,7 @@ export class InfraGraph {
         // 端点に当たった場合、その分岐点につなげない組み合わせ（高速本線×一般道）なら新しいノードにする
         const endNode = nearEdge && (nearEdge.atStart ? this.nodes.get(nearEdge.edge.from) : nearEdge.atEnd ? this.nodes.get(nearEdge.edge.to) : null);
         if (nearEdge && !(endNode && !nodeAcceptsKind(this, endNode, kind))) {
-          const res = this.splitEdgeAt(nearEdge.edge.id, nearEdge.ll, { nodeKind: defaultNodeKindForEdge(kind) });
+          const res = this.splitEdgeAt(nearEdge.edge.id, nearEdge.ll, { nodeKind: defaultNodeKindForEdge(kind), deferInteractions: true });
           if (res.split) {
             splitEvents.push(res);
             createdNodes.push(res.node);
@@ -445,7 +468,16 @@ export class InfraGraph {
     }
 
     const edge = this._insertEdge({ kind, from: fromNode.id, to: toNode.id, path: cleanPath, tracks, maxSpeedKmh, grade, level, oneway });
-    if (!deferInteractions) this.recomputeRoadRailInteractions();
+    if (!deferInteractions) {
+      if (wasInteractionsClean) {
+        const removedEdges = splitEvents.map((s) => s.removedEdge).filter(Boolean);
+        const addedEdges = [edge];
+        for (const s of splitEvents) if (s.newEdges) addedEdges.push(...s.newEdges);
+        this._updateInteractionsForEdges(removedEdges, addedEdges);
+      } else {
+        this.recomputeRoadRailInteractions();
+      }
+    }
     return { edge, fromNode, toNode, createdNodes, splitEvents };
   }
 
@@ -482,6 +514,7 @@ export class InfraGraph {
       upgradeCandidate.cost = nodeDef.cost;
       upgradeCandidate.upkeep = nodeDef.upkeep * upgradeCandidate.level;
       this._version++;
+      if (nodeDef.mode === 'rail') this._railVer++;
       return { ok: true, node: upgradeCandidate, upgraded: true, splitEvent: null };
     }
 
@@ -493,6 +526,7 @@ export class InfraGraph {
   removeEdge(edgeId, { pruneOrphanJunctions = true } = {}) {
     const edge = this.edges.get(edgeId);
     if (!edge) return null;
+    const wasInteractionsClean = this._interactionVer === this._version;
     this.edges.delete(edgeId);
     this.adj.get(edge.from)?.delete(edgeId);
     this.adj.get(edge.to)?.delete(edgeId);
@@ -507,7 +541,10 @@ export class InfraGraph {
       }
     }
     this._version++;
-    this.recomputeRoadRailInteractions();
+    if (edge.mode === 'rail') this._railVer++;
+    else if (edge.mode === 'road') this._roadShrinkVer++;
+    if (wasInteractionsClean) this._updateInteractionsForEdges([edge], []);
+    else this.recomputeRoadRailInteractions();
     return edge;
   }
 
@@ -545,6 +582,8 @@ export class InfraGraph {
     // 車線を減らすとバス専用レーンが置けなくなることがある
     edge.extras = sanitizeExtras(edge, edge.extras);
     this._version++;
+    if (edge.mode === 'rail') this._railVer++;
+    else if (edge.mode === 'road') this._roadShrinkVer++;
     this.recomputeRoadRailInteractions();
     return { changed: true, cost: evRes.cost, edge };
   }
@@ -598,18 +637,36 @@ export class InfraGraph {
     }
 
     const crossings = [];
+    const crossGrid = new Map();
+    const C_INV = 10; // 0.1km バケット（重複閾値 30m に対し 3x3 探索で完全網羅）
+    const cKey = (cx, cy) => (cx + 1048576) * 2097152 + (cy + 1048576);
     const addCrossing = (pt, roadEdge, railEdge) => {
-      for (let i = 0; i < crossings.length; i++) {
-        const c = crossings[i];
-        if (Math.hypot(c.xy[0] - pt[0], c.xy[1] - pt[1]) < 0.03) return;
+      const px = pt[0], py = pt[1];
+      const cx = Math.floor(px * C_INV);
+      const cy = Math.floor(py * C_INV);
+      for (let dx = -1; dx <= 1; dx++) {
+        for (let dy = -1; dy <= 1; dy++) {
+          const arr = crossGrid.get(cKey(cx + dx, cy + dy));
+          if (!arr) continue;
+          for (let i = 0; i < arr.length; i++) {
+            const c = arr[i];
+            const ex = c.xy[0] - px, ey = c.xy[1] - py;
+            if (ex * ex + ey * ey < 0.0009) return; // 0.03km^2
+          }
+        }
       }
-      crossings.push({ xy: pt, ll: toLL(pt), roadEdgeId: roadEdge.id, railEdgeId: railEdge.id });
+      const entry = { xy: pt, ll: toLL(pt), roadEdgeId: roadEdge.id, railEdgeId: railEdge.id };
+      crossings.push(entry);
+      const ck = cKey(cx, cy);
+      let bucket = crossGrid.get(ck);
+      if (!bucket) { bucket = []; crossGrid.set(ck, bucket); }
+      bucket.push(entry);
       roadEdge.crossingCount++;
       railEdge.crossingCount++;
     };
 
-    // 1. 地上鉄道（一般在来線・ローカル線・複々線等）× 地上道路 → 踏切（5km 空間バケットで O(E) 化）
-    const GRID_KM = 5;
+    // 1. 地上鉄道（一般在来線・ローカル線・複々線等）× 地上道路 → 踏切（2km 空間バケットで O(E) 化）
+    const GRID_KM = 2;
     const INV_GRID = 1 / GRID_KM;
     const gKey = (gx, gy) => (gx + 65536) * 131072 + (gy + 65536);
     const indexEdges = (list, pad = 0) => {
@@ -653,9 +710,25 @@ export class InfraGraph {
               const t = surfaceRails[j];
               const tb = t.bboxXY;
               if (rb[2] < tb[0] || rb[0] > tb[2] || rb[3] < tb[1] || rb[1] > tb[3]) continue;
-              for (let a = 0; a < r.xy.length - 1; a++) {
-                for (let b = 0; b < t.xy.length - 1; b++) {
-                  const hit = segIntersect2D(r.xy[a], r.xy[a + 1], t.xy[b], t.xy[b + 1]);
+              const rxy = r.xy, txy = t.xy;
+              const rLen = rxy.length - 1, tLen = txy.length - 1;
+              for (let a = 0; a < rLen; a++) {
+                const a0 = rxy[a], a1 = rxy[a + 1];
+                const ax0 = a0[0] < a1[0] ? a0[0] : a1[0];
+                const ax1 = a0[0] > a1[0] ? a0[0] : a1[0];
+                if (ax1 < tb[0] || ax0 > tb[2]) continue;
+                const ay0 = a0[1] < a1[1] ? a0[1] : a1[1];
+                const ay1 = a0[1] > a1[1] ? a0[1] : a1[1];
+                if (ay1 < tb[1] || ay0 > tb[3]) continue;
+                for (let b = 0; b < tLen; b++) {
+                  const b0 = txy[b], b1 = txy[b + 1];
+                  const bx0 = b0[0] < b1[0] ? b0[0] : b1[0];
+                  const bx1 = b0[0] > b1[0] ? b0[0] : b1[0];
+                  if (ax1 < bx0 || ax0 > bx1) continue;
+                  const by0 = b0[1] < b1[1] ? b0[1] : b1[1];
+                  const by1 = b0[1] > b1[1] ? b0[1] : b1[1];
+                  if (ay1 < by0 || ay0 > by1) continue;
+                  const hit = segIntersect2D(a0, a1, b0, b1);
                   if (hit) addCrossing(hit, r, t);
                 }
               }
@@ -732,20 +805,161 @@ export class InfraGraph {
     }
 
     // 3. 踏切・併用軌道の影響を輸送容量および自由流所要時間へ反映
-    for (const e of this.edges.values()) {
-      const baseCap = e.baseCapacity ?? e.capacity;
-      const baseT0 = e.baseFreeFlowTimeMin ?? e.freeFlowTimeMin;
-      if (e.mode === 'road') {
-        const tramMult = e.tramShared ? Math.max(0.68, 1 - 0.28 * e.tramSharedFrac) : 1.0;
-        const crossMult = e.crossingCount > 0 ? Math.max(0.65, 1 - 0.06 * e.crossingCount) : 1.0;
-        e.capacity = Math.round(baseCap * tramMult * crossMult * extrasCapMult(e));
-        e.freeFlowTimeMin = baseT0 + e.crossingCount * 0.35;
-      } else if (e.mode === 'rail' && e.crossingCount > 0) {
-        e.freeFlowTimeMin = baseT0 + e.crossingCount * 0.08;
+    for (const e of this.edges.values()) this._applyEdgeInteractionStats(e);
+
+    this._crossings = crossings;
+    this._interactionVer = this._version;
+    return crossings;
+  }
+
+  _applyEdgeInteractionStats(e) {
+    const baseCap = e.baseCapacity ?? e.capacity;
+    const baseT0 = e.baseFreeFlowTimeMin ?? e.freeFlowTimeMin;
+    if (e.mode === 'road') {
+      const tramMult = e.tramShared ? Math.max(0.68, 1 - 0.28 * e.tramSharedFrac) : 1.0;
+      const crossMult = e.crossingCount > 0 ? Math.max(0.65, 1 - 0.06 * e.crossingCount) : 1.0;
+      e.capacity = Math.round(baseCap * tramMult * crossMult * extrasCapMult(e));
+      e.freeFlowTimeMin = baseT0 + e.crossingCount * 0.35;
+    } else if (e.mode === 'rail') {
+      e.capacity = baseCap;
+      e.freeFlowTimeMin = baseT0 + (e.crossingCount > 0 ? e.crossingCount * 0.08 : 0);
+    }
+  }
+
+  // 単一エッジの追加・分割・削除に伴う踏切・併用軌道の差分更新（全3,500本の再走査を回避・<1ms）
+  _updateInteractionsForEdges(removedEdges = [], addedEdges = []) {
+    // 地上路面電車の追加・削除は近傍道路の併用軌道割合に影響するため全再計算へフォールバック
+    for (let i = 0; i < removedEdges.length; i++) {
+      const e = removedEdges[i];
+      if (e && e.kind === 'tram' && e.grade === 'surface') return this.recomputeRoadRailInteractions();
+    }
+    for (let i = 0; i < addedEdges.length; i++) {
+      const e = addedEdges[i];
+      if (e && e.kind === 'tram' && e.grade === 'surface') return this.recomputeRoadRailInteractions();
+    }
+
+    const crossings = this._crossings;
+    const dirtyEdges = new Set();
+
+    // 1. 削除・分割されたエッジに紐づく踏切を除去
+    if (removedEdges.length > 0 && crossings.length > 0) {
+      const remIds = new Set();
+      for (let i = 0; i < removedEdges.length; i++) if (removedEdges[i]) remIds.add(removedEdges[i].id);
+      let w = 0;
+      for (let i = 0; i < crossings.length; i++) {
+        const c = crossings[i];
+        if (remIds.has(c.roadEdgeId) || remIds.has(c.railEdgeId)) {
+          const re = this.edges.get(c.roadEdgeId);
+          const te = this.edges.get(c.railEdgeId);
+          if (re && re.crossingCount > 0) { re.crossingCount--; dirtyEdges.add(re); }
+          if (te && te.crossingCount > 0) { te.crossingCount--; dirtyEdges.add(te); }
+        } else {
+          crossings[w++] = c;
+        }
+      }
+      crossings.length = w;
+    }
+
+    // 2. 新規・分割後エッジと交差する異モード地上エッジのみ判定
+    const TRAM_OVERLAP_KM = 0.035;
+    for (let ai = 0; ai < addedEdges.length; ai++) {
+      const e = addedEdges[ai];
+      if (!e || !this.edges.has(e.id)) continue;
+      e.crossingCount = 0;
+      e.tramShared = false;
+      e.tramSharedFrac = 0;
+      if (!e.bboxXY) e.bboxXY = polylineBBox(e.xy);
+      dirtyEdges.add(e);
+      if (e.grade !== 'surface') continue;
+      const isRoad = e.mode === 'road';
+      const isRail = e.mode === 'rail' && e.kind !== 'monorail' && e.kind !== 'tram';
+      if (!isRoad && !isRail) continue;
+
+      const eb = e.bboxXY;
+      const exy = e.xy;
+      const eLen = exy.length - 1;
+      const candTrams = isRoad ? [] : null;
+
+      for (const other of this.edges.values()) {
+        if (other.grade !== 'surface') continue;
+        if (isRoad) {
+          if (other.mode !== 'rail' || other.kind === 'monorail') continue;
+        } else {
+          if (other.mode !== 'road') continue;
+        }
+        const ob = other.bboxXY || (other.bboxXY = polylineBBox(other.xy));
+        if (isRoad && other.kind === 'tram') {
+          if (!(eb[2] + TRAM_OVERLAP_KM < ob[0] || eb[0] - TRAM_OVERLAP_KM > ob[2] ||
+                eb[3] + TRAM_OVERLAP_KM < ob[1] || eb[1] - TRAM_OVERLAP_KM > ob[3])) {
+            candTrams.push(other);
+          }
+          continue;
+        }
+        if (eb[2] < ob[0] || eb[0] > ob[2] || eb[3] < ob[1] || eb[1] > ob[3]) continue;
+        const oxy = other.xy;
+        const oLen = oxy.length - 1;
+        const roadEdge = isRoad ? e : other;
+        const railEdge = isRoad ? other : e;
+        for (let a = 0; a < eLen; a++) {
+          const a0 = exy[a], a1 = exy[a + 1];
+          const ax0 = a0[0] < a1[0] ? a0[0] : a1[0];
+          const ax1 = a0[0] > a1[0] ? a0[0] : a1[0];
+          if (ax1 < ob[0] || ax0 > ob[2]) continue;
+          const ay0 = a0[1] < a1[1] ? a0[1] : a1[1];
+          const ay1 = a0[1] > a1[1] ? a0[1] : a1[1];
+          if (ay1 < ob[1] || ay0 > ob[3]) continue;
+          for (let b = 0; b < oLen; b++) {
+            const b0 = oxy[b], b1 = oxy[b + 1];
+            const bx0 = b0[0] < b1[0] ? b0[0] : b1[0];
+            const bx1 = b0[0] > b1[0] ? b0[0] : b1[0];
+            if (ax1 < bx0 || ax0 > bx1) continue;
+            const by0 = b0[1] < b1[1] ? b0[1] : b1[1];
+            const by1 = b0[1] > b1[1] ? b0[1] : b1[1];
+            if (ay1 < by0 || ay0 > by1) continue;
+            const hit = segIntersect2D(a0, a1, b0, b1);
+            if (!hit) continue;
+            let dup = false;
+            for (let ci = 0; ci < crossings.length; ci++) {
+              const cx = crossings[ci].xy[0] - hit[0], cy = crossings[ci].xy[1] - hit[1];
+              if (cx * cx + cy * cy < 0.0009) { dup = true; break; }
+            }
+            if (!dup) {
+              crossings.push({ xy: hit, ll: toLL(hit), roadEdgeId: roadEdge.id, railEdgeId: railEdge.id });
+              roadEdge.crossingCount++;
+              railEdge.crossingCount++;
+              dirtyEdges.add(other);
+            }
+          }
+        }
+      }
+
+      if (isRoad && candTrams.length > 0) {
+        const steps = Math.max(4, Math.min(28, Math.ceil(e.lengthKm / 0.06)));
+        let totalSamples = 0, sharedSamples = 0;
+        for (let s = 0; s < eLen; s++) {
+          const p0 = exy[s], p1 = exy[s + 1];
+          const segLen = Math.hypot(p1[0] - p0[0], p1[1] - p0[1]);
+          const sub = Math.max(1, Math.round((segLen / Math.max(0.01, e.lengthKm)) * steps));
+          for (let k = 0; k < sub; k++) {
+            const u = (k + 0.5) / sub;
+            const pt = [p0[0] + (p1[0] - p0[0]) * u, p0[1] + (p1[1] - p0[1]) * u];
+            totalSamples++;
+            let near = false;
+            for (let ti = 0; ti < candTrams.length && !near; ti++) {
+              const txy = candTrams[ti].xy;
+              for (let m = 0; m < txy.length - 1; m++) {
+                if (segProject(pt, txy[m], txy[m + 1]).dist <= TRAM_OVERLAP_KM) { near = true; break; }
+              }
+            }
+            if (near) sharedSamples++;
+          }
+        }
+        const frac = totalSamples > 0 ? sharedSamples / totalSamples : 0;
+        if (frac >= 0.15) { e.tramShared = true; e.tramSharedFrac = frac; }
       }
     }
 
-    this._crossings = crossings;
+    for (const e of dirtyEdges) this._applyEdgeInteractionStats(e);
     this._interactionVer = this._version;
     return crossings;
   }
@@ -832,6 +1046,7 @@ export class InfraGraph {
     n.cost = def.cost;
     n.upkeep = def.upkeep * n.level;
     this._version++;
+    if (n.mode === 'rail') this._railVer++;
     return n;
   }
 
@@ -840,9 +1055,11 @@ export class InfraGraph {
     const src = this.nodes.get(srcId), dst = this.nodes.get(dstId);
     if (!src || !dst || srcId === dstId) return null;
     if (!this.adj.has(dstId)) this.adj.set(dstId, new Set());
+    let railTouched = src.mode === 'rail' || dst.mode === 'rail';
     for (const eid of [...(this.adj.get(srcId) || [])]) {
       const e = this.edges.get(eid);
       if (!e) continue;
+      if (e.mode === 'rail') railTouched = true;
       if (e.from === srcId) { e.from = dstId; e.path[0] = [...dst.ll]; e.xy[0] = [...dst.xy]; }
       if (e.to === srcId) { e.to = dstId; e.path[e.path.length - 1] = [...dst.ll]; e.xy[e.xy.length - 1] = [...dst.xy]; }
       e.bboxXY = polylineBBox(e.xy);
@@ -852,6 +1069,8 @@ export class InfraGraph {
     this.adj.delete(srcId);
     this.nodes.delete(srcId);
     this._version++;
+    if (railTouched) this._railVer++;
+    this._roadShrinkVer++;
     this.recomputeRoadRailInteractions();
     return dst;
   }
@@ -873,6 +1092,7 @@ export class InfraGraph {
     e.path.reverse();
     e.xy.reverse();
     this._version++;
+    if (e.mode === 'rail') this._railVer++;
     return e;
   }
 
@@ -900,6 +1120,7 @@ export class InfraGraph {
     if ((n.depot || 0) === lv) return null;
     n.depot = lv;
     this._version++;
+    this._railVer++;
     return n;
   }
 
@@ -913,6 +1134,7 @@ export class InfraGraph {
     n.modules = on ? [...(n.modules || []), moduleId] : n.modules.filter((x) => x !== moduleId);
     n.capacity = def.capacity * (n.level || 1) * moduleCapMult(n);
     this._version++;
+    if (n.mode === 'rail') this._railVer++;
     return n;
   }
 
@@ -922,6 +1144,7 @@ export class InfraGraph {
     if (!n || n.kind !== 'station' || !!n.freightYard === !!on) return null;
     n.freightYard = !!on;
     this._version++;
+    this._railVer++;
     return n;
   }
 
@@ -968,6 +1191,7 @@ export class InfraGraph {
     if (!n || n.mode !== 'rail' || !!n.flyover === !!on) return null;
     n.flyover = !!on;
     this._version++;
+    this._railVer++;
     return n;
   }
 
@@ -980,6 +1204,7 @@ export class InfraGraph {
     n.capacity = def.capacity * lv * moduleCapMult(n);
     n.upkeep = n.fixed ? 0 : def.upkeep * lv;
     this._version++;
+    if (n.mode === 'rail') this._railVer++;
     return n;
   }
 

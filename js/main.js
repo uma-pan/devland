@@ -14,7 +14,7 @@ import {
   deserializeGame,
 } from './model/world.js';
 import { parseCellKey } from './model/grid.js';
-import { stepSimulation, recomputeDerivedState, createSimRunner } from './sim/step.js';
+import { stepSimulation, recomputeDerivedState, recomputeLightDerivedState, createDerivedRecomputeStepper, createSimRunner } from './sim/step.js';
 import { populateModernJapan, modernTerrainTargets } from './model/modernPreset.js';
 import { loadModernJapanData } from './model/modernData.js';
 import { settleFleet } from './model/fleet.js';
@@ -171,10 +171,15 @@ async function saveNow() {
 function scheduleSave() {
   if (!game?.ready) return;
   if (saveTimer) clearTimeout(saveTimer);
+  const delay = (game.world?.mesh?.size || 0) >= 40000 ? 4500 : 1400;
   saveTimer = setTimeout(() => {
     saveTimer = null;
+    if (tools?.isPainting?.() || isWasdPanning || map?.isMoving?.()) {
+      scheduleSave();
+      return;
+    }
     saveNow();
-  }, 1400);
+  }, delay);
 }
 
 async function loadSaved() {
@@ -645,7 +650,7 @@ function airRouteEdit(nodeId, fn, msg = null) {
   // 変わらない操作は記録しない（取り消しの履歴を汚さない）
   if (Array.isArray(n.airRoutes) && JSON.stringify(sanitizeAirRoutes(next)) === JSON.stringify(n.airRoutes)) return;
   const res = tools.setAirRoutes(nodeId, next, msg);
-  if (res.ok) { recomputeDerivedState(game); refreshInfo({ force: true }); }
+  if (res.ok) { recomputeAfterEdit(game); refreshInfo({ force: true }); }
 }
 
 $('info').addEventListener('change', (e) => {
@@ -723,25 +728,25 @@ $('info').addEventListener('click', (e) => {
   const dep = e.target.closest('[data-depot-level]');
   if (dep && game) {
     const res = tools.setDepot(dep.dataset.nodeId, Number(dep.dataset.depotLevel));
-    if (res.ok) { recomputeDerivedState(game); refreshInfo({ force: true }); }
+    if (res.ok) { recomputeAfterEdit(game); refreshInfo({ force: true }); }
     return;
   }
   const mod = e.target.closest('[data-module]');
   if (mod && game) {
     const res = tools.setModule(mod.dataset.moduleHost, mod.dataset.moduleId, mod.dataset.module, mod.dataset.moduleOn === '1');
-    if (res.ok) { recomputeDerivedState(game); refreshInfo({ force: true }); }
+    if (res.ok) { recomputeAfterEdit(game); refreshInfo({ force: true }); }
     return;
   }
   const rx = e.target.closest('[data-road-extra]');
   if (rx && game) {
     const res = tools.setRoadExtra(rx.dataset.edgeId, rx.dataset.roadExtra, rx.dataset.on === '1');
-    if (res.ok) { recomputeDerivedState(game); refreshInfo({ force: true }); }
+    if (res.ok) { recomputeAfterEdit(game); refreshInfo({ force: true }); }
     return;
   }
   const jo = e.target.closest('[data-jopt]');
   if (jo && game) {
     const res = tools.setJunctionOption(jo.dataset.nodeId, jo.dataset.jopt, jo.dataset.on === '1');
-    if (res.ok) { recomputeDerivedState(game); refreshInfo({ force: true }); }
+    if (res.ok) { recomputeAfterEdit(game); refreshInfo({ force: true }); }
     return;
   }
   const airStart = e.target.closest('[data-air-start]');
@@ -752,7 +757,7 @@ $('info').addEventListener('click', (e) => {
   const airAuto = e.target.closest('[data-air-auto]');
   if (airAuto && game) {
     const res = tools.setAirRoutes(airAuto.dataset.nodeId, null, '✈️ 航空路線を自動に戻しました');
-    if (res.ok) { recomputeDerivedState(game); refreshInfo({ force: true }); }
+    if (res.ok) { recomputeAfterEdit(game); refreshInfo({ force: true }); }
     return;
   }
   const airFl = e.target.closest('[data-air-fl]');
@@ -775,13 +780,13 @@ $('info').addEventListener('click', (e) => {
   const fo = e.target.closest('[data-flyover]');
   if (fo && game) {
     const res = tools.setFlyover(fo.dataset.nodeId, fo.dataset.flyover === '1');
-    if (res.ok) { recomputeDerivedState(game); refreshInfo({ force: true }); }
+    if (res.ok) { recomputeAfterEdit(game); refreshInfo({ force: true }); }
     return;
   }
   const fy = e.target.closest('[data-freight-yard]');
   if (fy && game) {
     const res = tools.setFreightYard(fy.dataset.nodeId, fy.dataset.freightYard === '1');
-    if (res.ok) { recomputeDerivedState(game); refreshInfo({ force: true }); }
+    if (res.ok) { recomputeAfterEdit(game); refreshInfo({ force: true }); }
     return;
   }
   const psgB = e.target.closest('[data-passage-build]');
@@ -916,7 +921,7 @@ const tools = createToolController({
     }
     if (game?.world?.districts) updateDistrictLayer(map, game.world.districts);
     if (game?.world) updateLandModLayer(map, game.world);
-    if (game) recomputeDerivedState(game);
+    if (game) recomputeAfterEdit(game);
     if (mesh) refreshMesh();
     if (graph) refreshGraph();
     if (buildings) refreshBuildings();
@@ -1674,7 +1679,7 @@ const govPanelBase = createGovPanelController({
   formatPeople: people,
   log,
   onMoneyChanged: () => {
-    if (game) recomputeDerivedState(game);
+    if (game) recomputeAfterEdit(game);
     refreshTop();
     scheduleSave();
   },
@@ -1690,7 +1695,7 @@ const govPanelBase = createGovPanelController({
   onTransitChanged: () => onTransitChanged({}),
   onPolicyChanged: () => {
     if (!game) return;
-    recomputeDerivedState(game);
+    recomputeAfterEdit(game);
     refreshTop();
     scheduleSave();
   },
@@ -1787,7 +1792,7 @@ function logFleetEvents(evs) {
 
 function onTransitChanged({ created = null } = {}) {
   if (!game) return;
-  recomputeDerivedState(game);
+  recomputeAfterEdit(game);
   logFleetEvents(settleFleet(game));
   transitLayer.update(game.world, { force: true });
   demandLayer.refresh(game.world);
@@ -1872,7 +1877,7 @@ function flushPendingVisualSync({ force = false } = {}) {
 }
 
 function ensureLoop() {
-  if (!rafId && (speed > 0 || pendingSync.full || pendingSync.buildings || pendingSync.streets)) {
+  if (!rafId && (speed > 0 || derivedRecomputeStepper || pendingSync.full || pendingSync.buildings || pendingSync.streets)) {
     lastT = performance.now();
     rafId = requestAnimationFrame(animate);
   }
@@ -2080,6 +2085,7 @@ map.on('zoom', () => {
 let speed = 0;
 function setSpeed(s) {
   speed = s;
+  if (s > 0) cancelDerivedRecompute();
   vehicles.setPaused(s === 0);
   document.querySelectorAll('#speed button').forEach((b) => b.classList.toggle('on', Number(b.dataset.speed) === s));
   if (s === 0 && game?.ready) {
@@ -2156,6 +2162,35 @@ const SLICED_CELL_THRESHOLD = 4000;
 const simRunner = createSimRunner();
 let lastOverviewSync = 0;
 
+let derivedRecomputeStepper = null;
+let derivedRecomputeTimer = null;
+function cancelDerivedRecompute() {
+  if (derivedRecomputeTimer) { clearTimeout(derivedRecomputeTimer); derivedRecomputeTimer = null; }
+  derivedRecomputeStepper = null;
+}
+
+function recomputeAfterEdit(g = game) {
+  if (!g) return;
+  cancelDerivedRecompute();
+  const isLarge = g.world.mesh.size > 4000 || g.world.graph.nodes.size > 250;
+  if (!isLarge) {
+    recomputeDerivedState(g);
+    return;
+  }
+  // 大規模マップでは編集のたびに全セル同期再計算（数秒フリーズ）せず、
+  // 維持費・地方債・系統・建物道路接続だけ即時反映。再生中は通常 simRunner が処理し、
+  // 一時停止中は操作が落ち着いてから 12ms フレーム分割で非ブロッキング再計算する
+  recomputeLightDerivedState(g);
+  if (speed === 0) {
+    derivedRecomputeTimer = setTimeout(() => {
+      derivedRecomputeTimer = null;
+      if (!game || game !== g || speed > 0) return;
+      derivedRecomputeStepper = createDerivedRecomputeStepper(g);
+      ensureLoop();
+    }, 450);
+  }
+}
+
 function finishMonth(y0, res) {
   handleSimEvents(res?.events);
   logFleetEvents(res?.fleetEvents);
@@ -2174,6 +2209,20 @@ function animate(now) {
   rafId = 0;
   const dt = Math.min(200, Math.max(0, now - lastT));
   lastT = now;
+
+  if (speed === 0 && derivedRecomputeStepper && game?.ready && !tools.isPainting() && !isWasdPanning && !map.isMoving()) {
+    const r = derivedRecomputeStepper.stepBudget(12);
+    if (r.done) {
+      derivedRecomputeStepper = null;
+      if (!r.aborted) {
+        refreshTop();
+        refreshInfo();
+        if (dashboard.isOpen()) dashboard.render();
+        if (govPanel.isOpen() && !govPanel.isInteracting()) govPanel.render();
+        if (getOverlayMode() !== 'normal') pendingSync.full = true;
+      }
+    }
+  }
 
   if (speed && game?.ready && !tools.isPainting() && !isWasdPanning && !map.isMoving()) {
     // 1フレームにシミュレーションが溜まりすぎて画面が固まるのを防ぐ（大規模都市は協調的フレーム分割）
@@ -2242,7 +2291,7 @@ function animate(now) {
     flushPendingVisualSync();
   }
 
-  if (speed > 0 || simRunner.inProgress() || pendingSync.full || pendingSync.buildings || pendingSync.streets) {
+  if (speed > 0 || simRunner.inProgress() || derivedRecomputeStepper || pendingSync.full || pendingSync.buildings || pendingSync.streets) {
     rafId = requestAnimationFrame(animate);
   }
 }
@@ -2250,6 +2299,7 @@ function animate(now) {
 // ---------- リセット・ロード ----------
 // 盤面を差し替える前に、表示・ツール・パネルの状態を片付ける
 function resetViewState() {
+  cancelDerivedRecompute();
   setSpeed(0);
   simRunner.reset(null);
   pendingSync.full = false;

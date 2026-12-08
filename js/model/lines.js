@@ -298,16 +298,50 @@ export function serviceCapacityFor(kind, tph, consist = 1) {
 export function applyTransitService(world, { fareScale = 1 } = {}) {
   const { graph } = world;
   const transit = world.transit;
-  // トポロジー・系統・運賃倍率・駅設備（車庫・貨物ヤード・ホーム数・待避線等）に変化がなければ再計算を省略
   let nodeHash = 0;
   for (const n of graph.nodes.values()) {
+    if (n.mode !== 'rail') continue;
     if (n.depot || n.freightYard || n.platforms || n.passingLoop || n.level || n.turnback) {
       nodeHash = (Math.imul(nodeHash, 31) + (n.depot || 0) * 7 + (n.freightYard ? 13 : 0) + (n.platforms || 0) * 19 + (n.passingLoop ? 29 : 0) + (n.level || 0) * 37 + (n.turnback || 0) * 43) | 0;
     }
   }
-  const sig = `${graph._version ?? 0}:${transit?.version ?? -1}:${fareScale}:${nodeHash}`;
-  if (world._transitServiceSig === sig) return;
-  world._transitServiceSig = sig;
+  const railVer = graph._railVer ?? graph._version ?? 0;
+  const fullVer = graph._version ?? 0;
+  const railSig = `${railVer}:${transit?.version ?? -1}:${fareScale}:${nodeHash}`;
+  const fullSig = `${fullVer}:${transit?.version ?? -1}:${fareScale}`;
+  if (world._transitRailSig === railSig && world._transitFullSig === fullSig) return;
+
+  // 鉄道トポロジー不変（道路のみ編集時）は 279 本の鉄道系統再計算を丸ごとスキップし、バス・フェリーのみ更新
+  if (world._transitRailSig === railSig) {
+    world._transitFullSig = fullSig;
+    if (!transit) { graph.serviceLinks = []; return; }
+    const busLines = [];
+    for (const line of transit.all()) {
+      if (!isBusLine(line) && !isFerryLine(line)) continue;
+      const route = computeLineRoute(graph, line);
+      line.route = route;
+      line.valid = route.valid;
+      const m = line.mode;
+      line.trainKind = m;
+      line.loop = route.valid && !!route.loop;
+      line._ops = null;
+      line.stockOk = true;
+      line.stockId = line.stock && STOCKS[line.stock]?.groups.includes(m) ? line.stock : m;
+      line.turnFactor = 1; line.turnLimit = null; line.passDelayMin = 0; line.overtakes = [];
+      if (route.valid) {
+        line.effTph = Math.round(effectiveTph(line) * 100) / 100;
+        line.schedKmh = route.timeMin > 0 ? Math.round(route.lengthKm / (route.timeMin / 60)) : 0;
+        busLines.push(line);
+      }
+    }
+    graph.serviceLinks = busLines.length
+      ? busFeederLinks(graph, busLines.filter(isBusLine)).concat(ferryLinks(graph, busLines.filter(isFerryLine)))
+      : [];
+    return;
+  }
+
+  world._transitRailSig = railSig;
+  world._transitFullSig = fullSig;
   for (const e of graph.edges.values()) {
     if (INFRA_EDGES[e.kind]?.mode !== 'rail') continue;
     e.serviceTph = 0;

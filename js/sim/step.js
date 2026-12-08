@@ -5,7 +5,8 @@ import { stepLandUse, createLandUseStepper } from './landuse.js';
 import { stepTraffic, createTrafficStepper } from './traffic.js';
 import { stepEconomy, createEconomyStepper } from './economy.js';
 import { applyTransitService } from '../model/lines.js';
-import { serviceDebt } from './finance.js';
+import { serviceDebt, annualDebtService, totalDebt } from './finance.js';
+import { computeWorldUpkeep } from '../model/world.js';
 import { computeSatisfaction, checkProgress } from './progress.js';
 import { recordSnapshot, SNAPSHOT_INTERVAL } from './timelapse.js';
 import { settleFleet } from '../model/fleet.js';
@@ -450,3 +451,172 @@ export function recomputeDerivedState(game, { calibrateEquilibrium = false } = {
   }
   return { network, accessInfo, demand, tazCtx, traffic, stats };
 }
+
+// 道路・線路・建物・政策などの編集直後に同期で呼ぶ超軽量更新（<10ms）：
+// 維持費・地方債・系統サービス・建物道路接続だけ即時反映し、重い全セル再計算はフレーム分割へ委ねる
+export function recomputeLightDerivedState(game) {
+  if (!game?.world) return;
+  game._simResetNonce = (game._simResetNonce || 0) + 1;
+  const { world } = game;
+  const fareScale = game.policy?.flags?.pass ? 0.8 : 1;
+  if (world.transit) applyTransitService(world, { fareScale });
+  if (world.buildings?.size) world.buildings.updateRoadAccess(world);
+  const s = game.stats;
+  if (s) {
+    const nextUpkeep = Math.round(computeWorldUpkeep(world));
+    const nextDebtService = Math.round(annualDebtService(game));
+    const nextDebt = Math.round(totalDebt(game));
+    s.upkeep = nextUpkeep;
+    s.debtService = nextDebtService;
+    s.debt = nextDebt;
+    s.operatingIncome = (s.tax || 0) + (s.transitRevenue || 0) - (s.transitOpCost || 0) - nextUpkeep - (s.serviceCost || 0) - (s.policyCost || 0);
+    s.netIncome = s.operatingIncome - nextDebtService;
+  }
+}
+
+// 編集後（特に一時停止中）の派生状態再計算を 14ms 予算のフレーム分割で非ブロッキング実行するステッパー
+// monthIndex・所持金・月次履歴は変更しない。途中で再度編集された場合は即座に中断する
+export function createDerivedRecomputeStepper(game) {
+  const world = game.world;
+  const fareScale = game.policy?.flags?.pass ? 0.8 : 1;
+  const isNationwide = !!getRegion(game.regionId).nationwide;
+  const netSig = `${world.graph._version ?? 0}:${world.transit?.version ?? -1}:${fareScale}`;
+  const svcSig = `${world.buildings?._version ?? 0}:${world.graph._version}:${world.mesh.size}`;
+  const startSig = worldMutationSig(game);
+  const nowMs = () => (typeof performance !== 'undefined' ? performance.now() : Date.now());
+
+  let stage = 0; // 0: net, 1: access, 2: svc+util, 3: landuse(freezeDev), 4: traffic, 5: economy+sat
+  let network = null;
+  let accessInfo = null;
+  let demand = null;
+  let tazCtx = null;
+  let traffic = null;
+  let stepper = null;
+  let svcDone = false;
+  let done = false;
+
+  function stepBudget(budgetMs = 12) {
+    if (done) return { done: true, aborted: false };
+    if (worldMutationSig(game) !== startSig) {
+      done = true;
+      return { done: true, aborted: true };
+    }
+    const t0 = nowMs();
+    while (true) {
+      if (worldMutationSig(game) !== startSig) {
+        done = true;
+        return { done: true, aborted: true };
+      }
+      const rem = Math.max(4, budgetMs - (nowMs() - t0));
+
+      if (stage === 0) {
+        if (!stepper) {
+          if (world._cachedNetwork && world._netSig === netSig) {
+            network = world._cachedNetwork;
+            stage = 1;
+            continue;
+          }
+          stepper = createNetworkStepper(world.graph);
+        }
+        const r = stepper.stepChunk(rem);
+        if (!r.done) return { done: false, aborted: false };
+        network = r.result;
+        world._cachedNetwork = network;
+        world._netSig = netSig;
+        stepper = null;
+        stage = 1;
+        if (nowMs() - t0 >= budgetMs) return { done: false, aborted: false };
+        continue;
+      }
+
+      if (stage === 1) {
+        if (!stepper) stepper = createAccessibilityStepper(world, network);
+        const r = stepper.stepChunk(rem);
+        if (!r.done) return { done: false, aborted: false };
+        accessInfo = r.result;
+        stepper = null;
+        stage = 2;
+        if (nowMs() - t0 >= budgetMs) return { done: false, aborted: false };
+        continue;
+      }
+
+      if (stage === 2) {
+        if (!svcDone) {
+          if (!world.services || world._svcSig !== svcSig) {
+            if (!stepper) stepper = createServiceCoverageStepper(world, network);
+            const r = stepper.stepChunk(rem);
+            if (!r.done) return { done: false, aborted: false };
+            world.services = r.result;
+            world._svcSig = svcSig;
+            stepper = null;
+            svcDone = true;
+            if (nowMs() - t0 >= budgetMs * 0.6) return { done: false, aborted: false };
+          } else {
+            svcDone = true;
+            if (nowMs() - t0 >= budgetMs * 0.4) return { done: false, aborted: false };
+          }
+        }
+        applyRoadsideAmenity(world);
+        applyForest(world);
+        world.utilities = computeUtilities(world, { importPower: !!game.policy?.flags?.power_import, regional: isNationwide });
+        world.industryChain = computeIndustryChain(world);
+        stage = 3;
+        if (nowMs() - t0 >= budgetMs) return { done: false, aborted: false };
+        continue;
+      }
+
+      if (stage === 3) {
+        if (!stepper) {
+          stepper = createLandUseStepper(world, accessInfo, {
+            freezeDev: true,
+            satisfaction: game.satisfaction?.overall,
+            policy: game.policy,
+          });
+        }
+        const r = stepper.stepChunk(rem);
+        if (!r.done) return { done: false, aborted: false };
+        demand = r.result.demand;
+        tazCtx = r.result.tazCtx;
+        stepper = null;
+        stage = 4;
+        if (nowMs() - t0 >= budgetMs) return { done: false, aborted: false };
+        continue;
+      }
+
+      if (stage === 4) {
+        if (!stepper) {
+          stepper = createTrafficStepper(world, network, accessInfo, {
+            policy: game.policy,
+            regionId: game.regionId,
+          });
+        }
+        const r = stepper.stepChunk(rem);
+        if (!r.done) return { done: false, aborted: false };
+        traffic = r.result;
+        stepper = null;
+        stage = 5;
+        if (nowMs() - t0 >= budgetMs) return { done: false, aborted: false };
+        continue;
+      }
+
+      if (stage === 5) {
+        if (!stepper) stepper = createEconomyStepper(game, { demand, traffic, tazCtx });
+        const savedMoney = game.money;
+        const savedHistLen = (game.history || []).length;
+        const r = stepper.stepChunk(rem);
+        if (!r.done) return { done: false, aborted: false };
+        game.money = savedMoney;
+        if (Array.isArray(game.history) && game.history.length > savedHistLen) {
+          game.history.length = savedHistLen;
+        }
+        computeSatisfaction(game);
+        stepper = null;
+        done = true;
+        return { done: true, aborted: false };
+      }
+    }
+  }
+
+  return { stepBudget };
+}
+

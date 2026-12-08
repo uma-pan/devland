@@ -112,7 +112,9 @@ export function createTransitLayer(map) {
     ensure();
     const { graph, transit } = world || {};
     if (!graph || !transit) return;
-    const sig = `${graph._version}:${transit.version}`;
+    const hasBus = transit.all().some((l) => l.mode === 'bus');
+    const topoVer = hasBus ? graph._version : (graph._railVer ?? graph._version);
+    const sig = `${topoVer}:${transit.version}`;
     if (!force && sig === lastSig) return;
     lastSig = sig;
     const colorOf = new Map(transit.all().map((l) => [l.id, l.color]));
