@@ -184,7 +184,26 @@ function railAdjacency(graph) {
 export function railRoute(graph, fromId, toId) {
   if (!graph.getNode(fromId) || !graph.getNode(toId)) return null;
   if (fromId === toId) return { edgeIds: [], nodeIds: [fromId], timeMin: 0, lengthKm: 0 };
-  const { dist, prev } = runDijkstra(railAdjacency(graph), fromId, 100000);
+  const adj = railAdjacency(graph);
+  // 隣接駅どうしの直結エッジがある場合は Dijkstra を省略して O(deg) で即返却
+  const directList = adj.get(fromId);
+  if (directList) {
+    let bestDirect = null;
+    for (let i = 0; i < directList.length; i++) {
+      const nb = directList[i];
+      if (nb.to === toId && (!bestDirect || nb.timeMin < bestDirect.timeMin)) bestDirect = nb;
+    }
+    if (bestDirect) {
+      const e = graph.getEdge(bestDirect.edgeId);
+      return {
+        edgeIds: [bestDirect.edgeId],
+        nodeIds: [fromId, toId],
+        timeMin: bestDirect.timeMin,
+        lengthKm: e?.lengthKm || 0,
+      };
+    }
+  }
+  const { dist, prev } = runDijkstra(adj, fromId, 100000);
   if (!dist.has(toId)) return null;
   const edgeIds = [];
   const nodeIds = [toId];
@@ -279,6 +298,16 @@ export function serviceCapacityFor(kind, tph, consist = 1) {
 export function applyTransitService(world, { fareScale = 1 } = {}) {
   const { graph } = world;
   const transit = world.transit;
+  // トポロジー・系統・運賃倍率・駅設備（車庫・貨物ヤード・ホーム数・待避線等）に変化がなければ再計算を省略
+  let nodeHash = 0;
+  for (const n of graph.nodes.values()) {
+    if (n.depot || n.freightYard || n.platforms || n.passingLoop || n.level || n.turnback) {
+      nodeHash = (Math.imul(nodeHash, 31) + (n.depot || 0) * 7 + (n.freightYard ? 13 : 0) + (n.platforms || 0) * 19 + (n.passingLoop ? 29 : 0) + (n.level || 0) * 37 + (n.turnback || 0) * 43) | 0;
+    }
+  }
+  const sig = `${graph._version ?? 0}:${transit?.version ?? -1}:${fareScale}:${nodeHash}`;
+  if (world._transitServiceSig === sig) return;
+  world._transitServiceSig = sig;
   for (const e of graph.edges.values()) {
     if (INFRA_EDGES[e.kind]?.mode !== 'rail') continue;
     e.serviceTph = 0;

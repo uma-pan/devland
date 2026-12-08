@@ -392,6 +392,7 @@ export class InfraGraph {
       fromNodeId = null,
       toNodeId = null,
       oneway = null,
+      deferInteractions = false,
     } = {},
   ) {
     if (!INFRA_EDGES[kind]) throw new Error(`Unknown infra edge kind: ${kind}`);
@@ -444,7 +445,7 @@ export class InfraGraph {
     }
 
     const edge = this._insertEdge({ kind, from: fromNode.id, to: toNode.id, path: cleanPath, tracks, maxSpeedKmh, grade, level, oneway });
-    this.recomputeRoadRailInteractions();
+    if (!deferInteractions) this.recomputeRoadRailInteractions();
     return { edge, fromNode, toNode, createdNodes, splitEvents };
   }
 

@@ -1,5 +1,6 @@
 // 現代の日本（2026年再現）プリセットビルダー（DOM / MapLibre 非依存）
-// 日本全国・東京圏・関西圏・北海道のいずれのリージョンでも共通データから自動クリップして構築する
+// 国土数値情報の実データ（A16-20 DID・A29 全47都道府県用途地域・N02-25 鉄道・N06-25 高速道路・N10-24 1桁/2桁国道）
+// から日本全国・東京圏・関西圏・北海道のいずれのリージョンでも自動クリップして構築する
 import {
   MODERN_SHINKANSEN,
   MODERN_RAIL_LINES,
@@ -9,44 +10,21 @@ import {
   MODERN_URBAN_CENTERS,
   MODERN_AGRI_PLAINS,
 } from '../config/modernJapan.js';
-import { MESH_ZONES } from '../config/constants.js';
+import { CELL_KM, MESH_ZONES } from '../config/constants.js';
 import { JAPAN_AREAS, JAPAN_AREA_IDS } from '../config/regions.js';
 import { MILESTONES, DIFFICULTIES, SANDBOX_MONEY } from '../config/progression.js';
 import { SPECIAL_BUILDINGS } from '../config/buildings.js';
-import { toLL } from '../geo.js';
+import { toLL, toXY } from '../geo.js';
 import { llToGrid } from './grid.js';
-import { computeUtilities, UTILITY_IDS } from './utilities.js';
+import { computeUtilities } from './utilities.js';
 import { settleFleet } from './fleet.js';
 import { applyTransitService } from './lines.js';
 import { snapBuildingToRoad } from './roadSnap.js';
+import { LANDUSE_ZONES } from './modernData.js';
 
-function inBounds(lon, lat, b, margin = 0.04) {
+function inBounds(lon, lat, b, margin = 0.02) {
   if (!b) return true;
   return lon >= b.west + margin && lon <= b.east - margin && lat >= b.south + margin && lat <= b.north - margin;
-}
-
-// 方位角（-180..180度）が海側マスク [minDeg, maxDeg] に入るか
-function inAngleRange(deg, range) {
-  if (!range) return false;
-  let [a, b] = range;
-  let x = deg;
-  // 180度跨ぎ（例: [145, 225]）に対応
-  if (b > 180 && x < 0) x += 360;
-  if (a < -180 && x > 0) x -= 360;
-  return x >= a && x <= b;
-}
-
-// 角度差（度、0..180）
-function angleDiffDeg(a, b) {
-  let d = Math.abs(((a - b + 540) % 360) - 180);
-  return d;
-}
-
-// 決定論的な軽量ハッシュ（0..1）：市街地の輪郭に自然な凹凸と用途混在を与える
-function hash01(gx, gy) {
-  let h = (gx * 374761393 + gy * 668265263) ^ 0x5bf03635;
-  h = Math.imul(h ^ (h >>> 13), 1274126177);
-  return ((h ^ (h >>> 16)) >>> 0) / 4294967296;
 }
 
 // 標高タイル先読み用の主要地点リストを返す（ブラウザ起動時の水域除外用）
@@ -55,7 +33,6 @@ export function modernTerrainTargets(region) {
   const targets = [];
   for (const c of MODERN_URBAN_CENTERS) {
     if (!inBounds(c.lon, c.lat, b, 0.02)) continue;
-    // 主要都市は広めに、地方都市は中心周辺を先読み
     const km = c.hub ? 10 : 5;
     targets.push({ lon: c.lon, lat: c.lat, km, priority: c.rHigh });
   }
@@ -63,140 +40,208 @@ export function modernTerrainTargets(region) {
   return targets;
 }
 
-// 現代の日本（2026年再現）データを game.world へ構築する
-export function populateModernJapan(game, region, { sampleTerrain = false } = {}) {
+// 高速空間索引（近傍ノード検索 O(1)）
+function createNodeGrid(cellKm = 4.0) {
+  const inv = 1 / cellKm;
+  const buckets = new Map();
+  const keyOf = (bx, by) => (bx + 1048576) * 2097152 + (by + 1048576);
+  const add = (node) => {
+    const k = keyOf(Math.floor(node.xy[0] * inv), Math.floor(node.xy[1] * inv));
+    let arr = buckets.get(k);
+    if (!arr) { arr = []; buckets.set(k, arr); }
+    arr.push(node);
+  };
+  const nearest = (xy, maxKm, pred = null) => {
+    const r = Math.ceil(maxKm * inv);
+    const bx = Math.floor(xy[0] * inv);
+    const by = Math.floor(xy[1] * inv);
+    let best = null;
+    let bestD2 = maxKm * maxKm;
+    for (let dx = -r; dx <= r; dx++) {
+      for (let dy = -r; dy <= r; dy++) {
+        const arr = buckets.get(keyOf(bx + dx, by + dy));
+        if (!arr) continue;
+        for (let i = 0; i < arr.length; i++) {
+          const n = arr[i];
+          if (pred && !pred(n)) continue;
+          const ddx = n.xy[0] - xy[0], ddy = n.xy[1] - xy[1];
+          const d2 = ddx * ddx + ddy * ddy;
+          if (d2 < bestD2) { bestD2 = d2; best = n; }
+        }
+      }
+    }
+    return best;
+  };
+  return { add, nearest };
+}
+
+// 実データ版（国土数値情報 A16-20 / A29 / N02-25 / N06-25 / N10-24）の構築
+function populateFromRealData(game, region, realData, { sampleTerrain = false } = {}) {
   const { world } = game;
   const { graph, mesh, buildings, transit } = world;
+  const { landuse, infra } = realData;
   const b = region?.bounds;
   const isNationwide = !!region?.nationwide;
 
-  // 1. 共有ノードマップ（駅・新幹線駅・IC の重複生成を防ぎ、乗換・系統ルーティングを確実にする）
-  const nodeByKey = new Map();
-  const getOrAddNode = (key, kind, name, lon, lat, extra = {}) => {
-    let n = nodeByKey.get(key);
-    if (n) return n;
-    n = graph.addNode({ kind, ll: [lon, lat], name, ...extra });
-    nodeByKey.set(key, n);
-    return n;
-  };
+  const roadIndex = createNodeGrid(4.0);
+  const allAccessIndex = createNodeGrid(4.0);
 
-  // 2. 全国新幹線網（駅・高架複線・系統・車両基地）
-  const shinkStationNodes = [];
-  for (const line of MODERN_SHINKANSEN) {
-    const visibleStops = line.stops.filter(([, , lon, lat]) => inBounds(lon, lat, b));
-    if (visibleStops.length < 2) continue;
-    const stopIds = [];
-    for (const [key, name, lon, lat] of visibleStops) {
-      const n = getOrAddNode(key, 'shinkansen_station', name, lon, lat);
-      stopIds.push(n.id);
-      shinkStationNodes.push(n);
+  // 1. 実線形・新幹線駅＆在来線・私鉄・地下鉄・モノレール駅（N02-25）
+  const shinkIdMap = new Map();
+  for (let i = 0; i < infra.shinkNodes.length; i++) {
+    const [lon, lat, name] = infra.shinkNodes[i];
+    if (!inBounds(lon, lat, b, 0.015)) continue;
+    const n = graph.addNode({ kind: 'shinkansen_station', ll: [lon, lat], name: name || '新幹線駅' });
+    shinkIdMap.set(i, n);
+    allAccessIndex.add(n);
+  }
+  const railIdMap = new Map();
+  for (let i = 0; i < infra.railNodes.length; i++) {
+    const [lon, lat, name] = infra.railNodes[i];
+    if (!inBounds(lon, lat, b, 0.015)) continue;
+    const n = graph.addNode({ kind: 'station', ll: [lon, lat], name: name || '駅' });
+    railIdMap.set(i, n);
+    allAccessIndex.add(n);
+  }
+
+  // 実曲線アライメントの鉄道エッジを投入（交差・踏切再計算は最後に1回だけ実行）
+  const validRailPairs = new Set();
+  for (let i = 0; i < infra.railEdges.length; i++) {
+    const [shink, u, v, kind, grade, tracks, path] = infra.railEdges[i];
+    const mp = shink ? shinkIdMap : railIdMap;
+    const nu = mp.get(u);
+    const nv = mp.get(v);
+    if (!nu || !nv || nu.id === nv.id) continue;
+    const res = graph.addEdgePath(path, kind, {
+      fromNodeId: nu.id,
+      toNodeId: nv.id,
+      tracks: tracks || 2,
+      grade: grade || 'surface',
+      snapKm: 0,
+      deferInteractions: true,
+    });
+    if (res?.edge) {
+      validRailPairs.add(`${nu.id}|${nv.id}`);
+      validRailPairs.add(`${nv.id}|${nu.id}`);
     }
-    for (let i = 0; i < stopIds.length - 1; i++) {
-      const a = graph.getNode(stopIds[i]);
-      const c = graph.getNode(stopIds[i + 1]);
-      if (!a || !c || a.id === c.id) continue;
-      graph.addEdgePath([a.ll, c.ll], 'shinkansen', {
-        fromNodeId: a.id,
-        toNodeId: c.id,
+  }
+
+  // 運行系統（新幹線・JR幹線・都市圏私鉄・地下鉄・モノレール）
+  for (let i = 0; i < infra.transit.length; i++) {
+    const [name, shink, color, rawStops, tph, tphOff, consist, stock] = infra.transit[i];
+    const mp = shink ? shinkIdMap : railIdMap;
+    // リージョン内に収まる最長の連続区間を抽出する
+    let bestSeg = [];
+    let curSeg = [];
+    for (let k = 0; k < rawStops.length; k++) {
+      const n = mp.get(rawStops[k]);
+      if (!n) {
+        if (curSeg.length > bestSeg.length) bestSeg = curSeg;
+        curSeg = [];
+        continue;
+      }
+      if (curSeg.length > 0) {
+        const prev = curSeg[curSeg.length - 1];
+        if (prev === n.id) continue;
+        if (!validRailPairs.has(`${prev}|${n.id}`)) {
+          if (curSeg.length > bestSeg.length) bestSeg = curSeg;
+          curSeg = [n.id];
+          continue;
+        }
+      }
+      curSeg.push(n.id);
+    }
+    if (curSeg.length > bestSeg.length) bestSeg = curSeg;
+    if (bestSeg.length < 2) continue;
+
+    // 始点・終点に車両基地を配置
+    const firstN = graph.getNode(bestSeg[0]);
+    const lastN = graph.getNode(bestSeg[bestSeg.length - 1]);
+    const depotLv = shink ? 3 : 2;
+    if (firstN) firstN.depot = Math.max(firstN.depot || 0, depotLv);
+    if (lastN) lastN.depot = Math.max(lastN.depot || 0, depotLv);
+
+    transit.add({
+      name,
+      color,
+      stops: bestSeg,
+      tph,
+      tphOff,
+      consist,
+      stock,
+    });
+  }
+
+  // 2. 実線形・全国高速道路網（N06-25）
+  const hwIdMap = new Map();
+  for (let i = 0; i < infra.hwNodes.length; i++) {
+    const [lon, lat, name] = infra.hwNodes[i];
+    if (!inBounds(lon, lat, b, 0.015)) continue;
+    const n = graph.addNode({ kind: 'ic', ll: [lon, lat], name: name || '' });
+    hwIdMap.set(i, n);
+    roadIndex.add(n);
+    allAccessIndex.add(n);
+  }
+  for (let i = 0; i < infra.hwEdges.length; i++) {
+    const [u, v, tracks, path] = infra.hwEdges[i];
+    const nu = hwIdMap.get(u);
+    const nv = hwIdMap.get(v);
+    if (!nu || !nv || nu.id === nv.id) continue;
+    graph.addEdgePath(path, 'highway', {
+      fromNodeId: nu.id,
+      toNodeId: nv.id,
+      tracks: tracks || 4,
+      grade: 'elevated',
+      snapKm: 0,
+      deferInteractions: true,
+    });
+  }
+
+  // 3. 実線形・全国1桁・2桁国道（国道1号〜国道58号 全58路線・N10-24）
+  const nrIdMap = new Map();
+  for (let i = 0; i < infra.nrNodes.length; i++) {
+    const [lon, lat, name] = infra.nrNodes[i];
+    if (!inBounds(lon, lat, b, 0.015)) continue;
+    const n = graph.addNode({ kind: 'junction', ll: [lon, lat], name: name || '' });
+    nrIdMap.set(i, n);
+    roadIndex.add(n);
+    allAccessIndex.add(n);
+  }
+  for (let i = 0; i < infra.nrEdges.length; i++) {
+    const [u, v, tracks, _num, path] = infra.nrEdges[i];
+    const nu = nrIdMap.get(u);
+    const nv = nrIdMap.get(v);
+    if (!nu || !nv || nu.id === nv.id) continue;
+    graph.addEdgePath(path, 'arterial', {
+      fromNodeId: nu.id,
+      toNodeId: nv.id,
+      tracks: tracks || 2,
+      snapKm: 0,
+      deferInteractions: true,
+    });
+  }
+
+  // 高速道路 IC と近接する一般国道ジャンクション（3.5km以内）を国道ランプで自動接続
+  for (const ic of hwIdMap.values()) {
+    const nr = roadIndex.nearest(ic.xy, 3.5, (n) => n.kind === 'junction');
+    if (nr) {
+      graph.addEdgePath([ic.ll, nr.ll], 'arterial', {
+        fromNodeId: ic.id,
+        toNodeId: nr.id,
         tracks: 2,
-        grade: 'elevated',
         snapKm: 0,
-      });
-    }
-    // 始点・終点に大型新幹線車両基地を配置
-    const firstN = graph.getNode(stopIds[0]);
-    const lastN = graph.getNode(stopIds[stopIds.length - 1]);
-    if (firstN) firstN.depot = Math.max(firstN.depot || 0, 3);
-    if (lastN) lastN.depot = Math.max(lastN.depot || 0, 3);
-
-    transit.add({
-      name: line.name,
-      color: line.color,
-      stops: stopIds,
-      tph: line.tph,
-      tphOff: line.tphOff,
-      consist: line.consist,
-      stock: line.stock || 'shinkansen',
-    });
-  }
-
-  // 3. 主要都市圏の在来幹線・環状線・地下鉄・モノレール
-  for (const line of MODERN_RAIL_LINES) {
-    const visibleStops = line.stops.filter(([, , lon, lat]) => inBounds(lon, lat, b));
-    if (visibleStops.length < 2) continue;
-    const stopIds = [];
-    for (const [key, name, lon, lat] of visibleStops) {
-      const n = getOrAddNode(key, 'station', name, lon, lat);
-      stopIds.push(n.id);
-    }
-    const isFullLoop = !!line.loop && visibleStops.length === line.stops.length && stopIds.length >= 4;
-    const segCount = isFullLoop ? stopIds.length : stopIds.length - 1;
-    const tracks = line.kind === 'commuter_rail' ? 4 : line.kind === 'local_rail' ? 1 : 2;
-    const grade = line.kind === 'subway' ? 'underground' : line.kind === 'monorail' ? 'elevated' : 'surface';
-
-    for (let i = 0; i < segCount; i++) {
-      const a = graph.getNode(stopIds[i]);
-      const c = graph.getNode(stopIds[(i + 1) % stopIds.length]);
-      if (!a || !c || a.id === c.id) continue;
-      graph.addEdgePath([a.ll, c.ll], line.kind, {
-        fromNodeId: a.id,
-        toNodeId: c.id,
-        tracks,
-        grade,
-        snapKm: 0,
-      });
-    }
-    const depotNode = graph.getNode(stopIds[0]);
-    if (depotNode) depotNode.depot = Math.max(depotNode.depot || 0, line.kind === 'commuter_rail' ? 3 : 2);
-
-    const routeStops = isFullLoop ? [...stopIds, stopIds[0]] : stopIds;
-    transit.add({
-      name: line.name,
-      color: line.color,
-      stops: routeStops,
-      tph: line.tph,
-      tphOff: line.tphOff,
-      consist: line.consist,
-      stock: line.stock,
-    });
-  }
-
-  // 4. 全国の主要高速道路網（IC＋高速道路）
-  const icNodes = [];
-  for (const hw of MODERN_HIGHWAYS) {
-    const visibleNodes = hw.nodes.filter(([, , lon, lat]) => inBounds(lon, lat, b));
-    if (visibleNodes.length < 2) continue;
-    const ids = [];
-    for (const [key, name, lon, lat] of visibleNodes) {
-      const n = getOrAddNode(key, 'ic', name, lon, lat);
-      ids.push(n.id);
-      icNodes.push(n);
-    }
-    for (let i = 0; i < ids.length - 1; i++) {
-      const a = graph.getNode(ids[i]);
-      const c = graph.getNode(ids[i + 1]);
-      if (!a || !c || a.id === c.id) continue;
-      graph.addEdgePath([a.ll, c.ll], 'highway', {
-        fromNodeId: a.id,
-        toNodeId: c.id,
-        tracks: hw.tracks || 4,
-        grade: 'elevated',
-        snapKm: 0,
+        deferInteractions: true,
       });
     }
   }
 
-  // 5. 主要空港＋国内幹線航空路線
+  // 4. 主要空港（20空港）＋国内幹線航空路線＋空港・港湾の国道接続
   const airportById = new Map();
   for (const ap of MODERN_AIRPORTS) {
     if (!inBounds(ap.lon, ap.lat, b)) continue;
-    const n = graph.addNode({
-      id: ap.id,
-      kind: 'airport',
-      ll: [ap.lon, ap.lat],
-      name: ap.name,
-    });
+    const n = graph.addNode({ id: ap.id, kind: 'airport', ll: [ap.lon, ap.lat], name: ap.name });
     airportById.set(ap.id, n);
+    allAccessIndex.add(n);
   }
   for (const [fromId, toId, flights, fare] of MODERN_DOMESTIC_AIR_LINKS) {
     const a = airportById.get(fromId);
@@ -205,245 +250,91 @@ export function populateModernJapan(game, region, { sampleTerrain = false } = {}
     if (!Array.isArray(a.airRoutes)) a.airRoutes = [];
     a.airRoutes.push({ to: `node:${c.id}`, flights, fare });
   }
-
-  // 6. 主要都市の中心交差点＋郊外放射幹線網＋最寄り高速IC / 港 / 空港を結ぶ一般国道アクセス網
-  // MAX_FEEDER_KM (4km) 以内に全市街地が収まるよう、半径3km超の都市圏には放射・副都心幹線ノードを配置する
-  const accessNodeList = [...graph.nodes.values()];
-  const hasNearbyAccess = (xy, minKm) => {
-    const minD2 = minKm * minKm;
-    for (let i = 0; i < accessNodeList.length; i++) {
-      const n = accessNodeList[i];
-      const dx = n.xy[0] - xy[0], dy = n.xy[1] - xy[1];
-      if (dx * dx + dy * dy < minD2) return true;
-    }
-    return false;
-  };
-  const DIRS = ['東', '北東', '北', '北西', '西', '南西', '南', '南東'];
-
-  const roadAnchors = [];
-  for (const uc of MODERN_URBAN_CENTERS) {
-    if (!inBounds(uc.lon, uc.lat, b)) continue;
-    const anchor = graph.addNode({ kind: 'junction', ll: [uc.lon, uc.lat], name: `${uc.name}中央` });
-    accessNodeList.push(anchor);
-    const subAnchors = [anchor];
-    roadAnchors.push({ uc, node: anchor, subAnchors });
-    // 最寄り IC（25km以内）へ一般国道を接続
-    let bestIc = null;
-    let bestD2 = Infinity;
-    for (let i = 0; i < icNodes.length; i++) {
-      const ic = icNodes[i];
-      const dx = (ic.xy[0] - anchor.xy[0]);
-      const dy = (ic.xy[1] - anchor.xy[1]);
-      const d2 = dx * dx + dy * dy;
-      if (d2 < bestD2 && d2 <= 25 * 25) { bestD2 = d2; bestIc = ic; }
-    }
-    if (bestIc) {
-      graph.addEdgePath([anchor.ll, bestIc.ll], 'arterial', {
-        fromNodeId: anchor.id,
-        toNodeId: bestIc.id,
-        tracks: uc.hub ? 4 : 2,
+  for (const n of graph.nodes.values()) {
+    if (n.kind !== 'port' && n.kind !== 'airport') continue;
+    const nearRoad = roadIndex.nearest(n.xy, 35);
+    if (nearRoad) {
+      graph.addEdgePath([n.ll, nearRoad.ll], 'arterial', {
+        fromNodeId: n.id,
+        toNodeId: nearRoad.id,
+        tracks: 4,
         snapKm: 0,
+        deferInteractions: true,
       });
-    } else {
-      // 近くに高速ICがない地方都市も、中心部を貫く一般国道を敷いて道路接続 100% を保証する
-      const endPt = [uc.lon + 0.015, uc.lat + 0.008];
-      if (inBounds(endPt[0], endPt[1], b, 0.01)) {
-        graph.addEdgePath([anchor.ll, endPt], 'arterial', {
-          fromNodeId: anchor.id,
-          tracks: 2,
-          snapKm: 0,
-        });
-      }
     }
+  }
 
-    // 広域都市圏の郊外アクセスを担保する放射幹線（海側方位は除外、既存駅・IC近傍は重複生成しない）
-    const rKmMax = uc.rLow * 0.25;
-    if (rKmMax > 3.2) {
-      const rings = rKmMax > 7.4
-        ? [Math.min(4.6, rKmMax * 0.48), Math.min(8.4, rKmMax * 0.80)]
-        : [Math.min(4.4, rKmMax * 0.64)];
-      const spokes = rKmMax > 6.5 ? 8 : 6;
-      const ring1BySpoke = new Array(spokes).fill(null);
-      for (let ri = 0; ri < rings.length; ri++) {
-        const ringKm = rings[ri];
-        for (let si = 0; si < spokes; si++) {
-          const degRaw = (si * 360) / spokes;
-          const deg = degRaw > 180 ? degRaw - 360 : degRaw;
-          if (uc.sea && inAngleRange(deg, uc.sea)) continue;
-          const rad = (deg * Math.PI) / 180;
-          const xy = [anchor.xy[0] + Math.cos(rad) * ringKm, anchor.xy[1] + Math.sin(rad) * ringKm];
-          const ll = toLL(xy);
-          if (!inBounds(ll[0], ll[1], b, 0.03)) continue;
-          if (hasNearbyAccess(xy, 2.75)) continue;
-          const dirLabel = DIRS[Math.round(((degRaw % 360) / 45)) % 8];
-          const sub = graph.addNode({ kind: 'junction', ll, name: `${uc.name}${dirLabel}${ri ? '外環' : '幹線'}` });
-          accessNodeList.push(sub);
-          subAnchors.push(sub);
-          if (ri === 0) ring1BySpoke[si] = sub;
-          const parent = (ri > 0 && ring1BySpoke[si]) ? ring1BySpoke[si] : anchor;
-          graph.addEdgePath([parent.ll, sub.ll], 'arterial', {
-            fromNodeId: parent.id,
-            toNodeId: sub.id,
-            tracks: uc.hub ? 4 : 2,
+  // 5. 全国969市区町村の DID 都市アクセス補完（国道・駅から3.5km超の市中心へ一般国道アクセスを接続）
+  const visibleDidCities = [];
+  for (let i = 0; i < infra.didCities.length; i++) {
+    const [name, lon, lat, pop, rKm] = infra.didCities[i];
+    if (!inBounds(lon, lat, b, 0.02)) continue;
+    const xy = toXY([lon, lat]);
+    visibleDidCities.push({ name, lon, lat, pop, rKm, xy });
+    const nearAny = allAccessIndex.nearest(xy, 3.6);
+    if (!nearAny) {
+      const anchor = graph.addNode({ kind: 'junction', ll: [lon, lat], name: `${name}中央` });
+      roadIndex.add(anchor);
+      allAccessIndex.add(anchor);
+      const nearRoad = roadIndex.nearest(anchor.xy, 28, (n) => n.id !== anchor.id);
+      if (nearRoad) {
+        graph.addEdgePath([anchor.ll, nearRoad.ll], 'arterial', {
+          fromNodeId: anchor.id,
+          toNodeId: nearRoad.id,
+          tracks: pop >= 100000 ? 4 : 2,
+          snapKm: 0,
+          deferInteractions: true,
+        });
+      } else {
+        const endPt = [lon + 0.015, lat + 0.008];
+        if (inBounds(endPt[0], endPt[1], b, 0.01)) {
+          graph.addEdgePath([anchor.ll, endPt], 'arterial', {
+            fromNodeId: anchor.id,
+            tracks: 2,
             snapKm: 0,
+            deferInteractions: true,
           });
         }
       }
     }
   }
-  // 空港・港湾も最寄り都市アンカーまたはIC（35km以内）へ国道接続
-  for (const n of graph.nodes.values()) {
-    if (n.kind !== 'port' && n.kind !== 'airport') continue;
-    let best = null;
-    let bestD2 = 35 * 35;
-    for (const r of roadAnchors) {
-      const dx = r.node.xy[0] - n.xy[0], dy = r.node.xy[1] - n.xy[1];
-      const d2 = dx * dx + dy * dy;
-      if (d2 < bestD2) { bestD2 = d2; best = r.node; }
-    }
-    for (const ic of icNodes) {
-      const dx = ic.xy[0] - n.xy[0], dy = ic.xy[1] - n.xy[1];
-      const d2 = dx * dx + dy * dy;
-      if (d2 < bestD2) { bestD2 = d2; best = ic; }
-    }
-    if (best) {
-      graph.addEdgePath([n.ll, best.ll], 'arterial', {
-        fromNodeId: n.id,
-        toNodeId: best.id,
-        tracks: 4,
-        snapKm: 0,
-      });
-    }
-  }
 
-  // 7. 47都道府県・主要都市圏の 250m 市街地メッシュ生成（職住比 ~0.52 で需要バランスを安定化）
-  const setCellPreset = (gx, gy, zone, dev, blv, popMult = 1) => {
-    const zDef = MESH_ZONES[zone];
-    if (!zDef) return null;
-    const existing = mesh.get(gx, gy);
-    if (existing) {
-      // 既に高密度なセル（都心や他都市の高密度域）を低密度で上書きしない
-      const curRank = existing.zone === 'O_HIGH' ? 5 : existing.zone === 'C_HIGH' ? 4 : existing.zone === 'R_HIGH' ? 3 : existing.zone === 'I_HEAVY' || existing.zone === 'I_LIGHT' ? 2 : 1;
-      const nextRank = zone === 'O_HIGH' ? 5 : zone === 'C_HIGH' ? 4 : zone === 'R_HIGH' ? 3 : zone === 'I_HEAVY' || zone === 'I_LIGHT' ? 2 : 1;
-      if (curRank > nextRank || (curRank === nextRank && existing.dev >= dev)) return existing;
+  // 全エッジ投入後に踏切・交差判定を1回だけ一括実行
+  graph.recomputeRoadRailInteractions();
+
+  // 6. 実データ 250m 土地利用メッシュ（A16-20 DID ＋ 全47都道府県 A29 実用途地域 ＋ 主要平野農地）
+  const { count, gx: gxArr, gy: gyArr, packed } = landuse;
+  for (let i = 0; i < count; i++) {
+    const gx = gxArr[i];
+    const gy = gyArr[i];
+    if (b) {
+      const [lon, lat] = toLL([(gx + 0.5) * CELL_KM, (gy + 0.5) * CELL_KM]);
+      if (lon < b.west + 0.01 || lon > b.east - 0.01 || lat < b.south + 0.01 || lat > b.north - 0.01) continue;
     }
+    const pk = packed[i];
+    const zone = LANDUSE_ZONES[pk & 7];
+    const zDef = MESH_ZONES[zone];
+    if (!zDef) continue;
+    const dev = 0.20 + ((pk >> 3) / 31) * 0.72;
     const cell = mesh.getOrCreate(gx, gy, { sample: sampleTerrain });
     if (sampleTerrain && cell.terrain && (cell.terrain.isWater || cell.terrain.buildable <= 0)) {
       mesh.setZone(gx, gy, null);
-      return null;
+      continue;
     }
     cell.zone = zone;
-    cell.dev = Math.max(0.15, Math.min(0.95, dev));
-    cell.blv = blv;
+    cell.dev = dev;
+    cell.blv = zone === 'O_HIGH' ? 5 : zone === 'C_HIGH' ? 4 : zone === 'R_HIGH' ? 3 : zone === 'A' ? 1 : 2;
     cell.streetReach = zone === 'A' ? 0.5 : 1.0;
-    cell.pop = Math.round(zDef.maxPop * cell.dev * popMult);
-    cell.jobs.commercial = Math.round(zDef.maxJobs.commercial * cell.dev);
-    cell.jobs.office = Math.round(zDef.maxJobs.office * cell.dev);
-    cell.jobs.industry = Math.round(zDef.maxJobs.industry * cell.dev);
-    cell.jobs.agriculture = Math.round(zDef.maxJobs.agriculture * cell.dev);
-    cell.localRoadDensity = zone === 'A' ? cell.dev * 0.25 : Math.pow(cell.dev, 0.72);
-    return cell;
-  };
-
-  for (const uc of MODERN_URBAN_CENTERS) {
-    if (!inBounds(uc.lon, uc.lat, b)) continue;
-    const [gx0, gy0] = llToGrid(uc.lon, uc.lat);
-    const rMax = Math.round(uc.rLow * 1.04);
-    const rCore = uc.rCore;
-    const rHigh = Math.round(uc.rHigh * 1.04);
-    // 初期開発度は平衡点付近に抑えて開始直後の急減を防ぐ
-    const baseDev = Math.min(0.90, (uc.dev || 0.86) * 0.96);
-
-    for (let dx = -rMax; dx <= rMax; dx++) {
-      for (let dy = -rMax; dy <= rMax; dy++) {
-        const d = Math.hypot(dx, dy);
-        if (d > rMax) continue;
-        const gx = gx0 + dx;
-        const gy = gy0 + dy;
-        const h = hash01(gx, gy);
-
-        // 海側の方位角マスク（中心2セル以外を除外して東京湾・大阪湾・伊勢湾・瀬戸内海・博多湾等を守る）
-        if (d > 2.2 && uc.sea) {
-          const deg = Math.atan2(dy, dx) * (180 / Math.PI);
-          if (inAngleRange(deg, uc.sea)) continue;
-        }
-        // 外縁を自然な有機的シルエットにする
-        if (d > rMax * (0.89 + 0.13 * h)) continue;
-
-        let zone;
-        let dev;
-        let blv;
-        if (d <= rCore * 0.80) {
-          zone = h < 0.88 ? 'O_HIGH' : 'C_HIGH';
-          dev = baseDev * (0.93 + 0.07 * h);
-          blv = uc.hub ? 5 : 4;
-        } else if (d <= rCore * 1.32) {
-          zone = h < 0.68 ? 'O_HIGH' : (h < 0.84 ? 'C_HIGH' : 'R_HIGH');
-          dev = baseDev * (0.89 + 0.09 * h);
-          blv = uc.hub ? 4 : 3;
-        } else if (d <= rHigh) {
-          // 中核市街地：中高層住宅を中心に副都心オフィス・駅前商業を織り交ぜる
-          if (h < 0.11) {
-            // 副都心・主要駅前の業務集積（丸の内・新宿・渋谷・新大阪・名駅・博多・みなとみらい相当）
-            zone = 'O_HIGH';
-            dev = baseDev * (0.85 + 0.10 * h);
-            blv = 4;
-          } else if (h < 0.145) {
-            zone = 'C_HIGH';
-            dev = baseDev * (0.82 + 0.10 * h);
-            blv = 3;
-          } else {
-            zone = 'R_HIGH';
-            const falloff = 1 - 0.12 * ((d - rCore) / Math.max(1, rHigh - rCore));
-            dev = baseDev * falloff * (0.90 + 0.10 * h);
-            blv = uc.hub ? 4 : 3;
-          }
-        } else {
-          // 外縁部：地価が落ち着く郊外リングに準工業・物流・臨海工業と低層住宅を配置
-          const deg = Math.atan2(dy, dx) * (180 / Math.PI);
-          const nearInd = uc.ind !== undefined && (
-            angleDiffDeg(deg, uc.ind) < 48
-            || (uc.sea && (angleDiffDeg(deg, uc.sea[0]) < 26 || angleDiffDeg(deg, uc.sea[1]) < 26))
-          );
-          if ((nearInd && h < 0.58) || h < 0.28) {
-            zone = (nearInd && h < 0.24) ? 'I_HEAVY' : 'I_LIGHT';
-            dev = baseDev * (0.76 + 0.14 * h);
-            blv = 2;
-          } else if (h < 0.35) {
-            zone = 'C_LOW';
-            dev = baseDev * (0.74 + 0.14 * h);
-            blv = 2;
-          } else {
-            zone = 'R_LOW';
-            const falloff = 1 - 0.18 * ((d - rHigh) / Math.max(1, rMax - rHigh));
-            dev = baseDev * falloff * (0.82 + 0.12 * h);
-            blv = 2;
-          }
-        }
-        setCellPreset(gx, gy, zone, dev, blv);
-      }
-    }
-  }
-
-  // 主要平野の農業地帯
-  for (const ag of MODERN_AGRI_PLAINS) {
-    if (!inBounds(ag.lon, ag.lat, b)) continue;
-    const [gx0, gy0] = llToGrid(ag.lon, ag.lat);
-    for (let dx = -ag.r; dx <= ag.r; dx++) {
-      for (let dy = -ag.r; dy <= ag.r; dy++) {
-        const d = Math.hypot(dx, dy);
-        if (d > ag.r) continue;
-        const gx = gx0 + dx, gy = gy0 + dy;
-        if (mesh.has(gx, gy)) continue;
-        const h = hash01(gx, gy);
-        if (h < 0.22) continue;
-        setCellPreset(gx, gy, 'A', 0.68 + 0.22 * h, 1);
-      }
-    }
+    cell.pop = zDef.maxPop ? Math.round(zDef.maxPop * dev) : 0;
+    cell.jobs.commercial = zDef.maxJobs.commercial ? Math.round(zDef.maxJobs.commercial * dev) : 0;
+    cell.jobs.office = zDef.maxJobs.office ? Math.round(zDef.maxJobs.office * dev) : 0;
+    cell.jobs.industry = zDef.maxJobs.industry ? Math.round(zDef.maxJobs.industry * dev) : 0;
+    cell.jobs.agriculture = zDef.maxJobs.agriculture ? Math.round(zDef.maxJobs.agriculture * dev) : 0;
+    cell.localRoadDensity = zone === 'A' ? dev * 0.25 : Math.pow(dev, 0.72);
   }
 
   const addSnappedBuilding = (kind, ll, name) => {
-    const sn = snapBuildingToRoad(world, ll, kind, { searchKm: 2.5 });
+    const sn = snapBuildingToRoad(world, ll, kind, { searchKm: 3.5 });
     return buildings.add({
       kind,
       ll: sn ? sn.ll : ll,
@@ -452,44 +343,61 @@ export function populateModernJapan(game, region, { sampleTerrain = false } = {}
     });
   };
 
-  // 8. 主要都市のランドマーク＆広域公共サービス（副都心幹線ノードへ分散配置し1億人規模を安定カバー）
-  for (const r of roadAnchors) {
-    const uc = r.uc;
-    const [lon, lat] = r.node.ll;
-    const subs = r.subAnchors || [r.node];
-    // 大都市ハブは複数配置し、郊外幹線アンカーにも分散して外縁部のサービス不足を防ぐ
-    const copies = uc.rHigh >= 34 ? 4 : uc.rHigh >= 22 ? 2 : 1;
-    if (uc.hub) {
-      addSnappedBuilding('city_hall', [lon + 0.002, lat + 0.001], `${uc.name}庁舎`);
+  // 7. 全国47都道府県・主要都市圏の広域公共サービス配置（近傍クラスター人口に応じて定員を配分し高カバー率を維持）
+  const placedSvc = []; // { xy, lon, lat, name, clusterPop }
+  for (let i = 0; i < visibleDidCities.length; i++) {
+    const c = visibleDidCities[i];
+    const minDist = c.pop >= 400000 ? 10 : c.pop >= 150000 ? 16 : c.pop >= 50000 ? 22 : 30;
+    const r2 = minDist * minDist;
+    let host = null;
+    let bestD2 = r2;
+    for (let j = 0; j < placedSvc.length; j++) {
+      const dx = placedSvc[j].xy[0] - c.xy[0], dy = placedSvc[j].xy[1] - c.xy[1];
+      const d2 = dx * dx + dy * dy;
+      if (d2 < bestD2) { bestD2 = d2; host = placedSvc[j]; }
     }
-    for (let k = 0; k < copies; k++) {
-      const baseNode = subs[(k * Math.max(1, Math.floor(subs.length / copies))) % subs.length] || r.node;
-      const [blon, blat] = baseNode.ll;
-      const ox = k === 0 ? 0 : ((k % 2) * 0.003);
-      const oy = k === 0 ? 0 : (Math.floor(k / 2) * 0.003);
-      addSnappedBuilding('regional_hospital', [blon - 0.003 - ox, blat + 0.002 + oy], `${uc.name}医療センター${copies > 1 ? k + 1 : ''}`);
-      addSnappedBuilding('regional_edu', [blon + 0.004 + ox, blat - 0.002 - oy], `${uc.name}学園都市${copies > 1 ? k + 1 : ''}`);
-      addSnappedBuilding('regional_fire', [blon - 0.002 - ox, blat - 0.003 - oy], `${uc.name}防災センター${copies > 1 ? k + 1 : ''}`);
-      addSnappedBuilding('regional_police', [blon + 0.001 + ox, blat + 0.003 + oy], `${uc.name}警察本部${copies > 1 ? k + 1 : ''}`);
+    if (host) {
+      host.clusterPop += c.pop;
+    } else {
+      placedSvc.push({ xy: c.xy, lon: c.lon, lat: c.lat, name: c.name, pop: c.pop, clusterPop: c.pop });
     }
   }
 
-  // 9. エリア別の初期ライフラインを需要に対して約 118% 充足するよう道路沿いへ自動配置
+  for (let i = 0; i < placedSvc.length; i++) {
+    const c = placedSvc[i];
+    // 広域サービス1施設あたり定員350万人：クラスター実人口の約1.3倍を確保（1〜4基）
+    const copies = Math.max(1, Math.min(4, Math.ceil((c.clusterPop * 1.35) / 3_500_000)));
+    if (c.clusterPop >= 600000) {
+      addSnappedBuilding('city_hall', [c.lon + 0.002, c.lat + 0.001], `${c.name}庁舎`);
+    }
+    for (let k = 0; k < copies; k++) {
+      const ox = (k % 2) * 0.006;
+      const oy = Math.floor(k / 2) * 0.006;
+      addSnappedBuilding('regional_hospital', [c.lon - 0.003 - ox, c.lat + 0.002 + oy], `${c.name}医療センター${copies > 1 ? k + 1 : ''}`);
+      addSnappedBuilding('regional_edu', [c.lon + 0.004 + ox, c.lat - 0.002 - oy], `${c.name}学園都市${copies > 1 ? k + 1 : ''}`);
+      addSnappedBuilding('regional_fire', [c.lon - 0.002 - ox, c.lat - 0.003 - oy], `${c.name}防災センター${copies > 1 ? k + 1 : ''}`);
+      addSnappedBuilding('regional_police', [c.lon + 0.001 + ox, c.lat + 0.003 + oy], `${c.name}警察本部${copies > 1 ? k + 1 : ''}`);
+    }
+  }
+
+  // 8. エリア別ライフラインを需要の約 120% 充足するよう道路沿いへ自動配置
   const utilCheck = computeUtilities(world, { regional: isNationwide });
   const anchorsByArea = new Map();
-  for (const r of roadAnchors) {
-    const [lon, lat] = r.node.ll;
-    const cell = mesh.get(...llToGrid(lon, lat));
+  for (const c of visibleDidCities) {
+    const cell = mesh.get(...llToGrid(c.lon, c.lat));
     const aid = cell?._areaId;
     if (!aid) continue;
     let list = anchorsByArea.get(aid);
     if (!list) { list = []; anchorsByArea.set(aid, list); }
-    list.push(r.node.ll);
+    if (list.length < 16) list.push([c.lon, c.lat]);
   }
+  const fallbackPool = visibleDidCities.length
+    ? visibleDidCities.slice(0, 12).map((c) => [c.lon, c.lat])
+    : [region.initialCamera.center];
 
   const placeAreaUtilities = (areaId, demandObj, fallbackLL) => {
     const anchors = anchorsByArea.get(areaId);
-    const pool = anchors?.length ? anchors : (roadAnchors.length ? roadAnchors.map((r) => r.node.ll) : [fallbackLL]);
+    const pool = anchors?.length ? anchors : (fallbackPool.length ? fallbackPool : [fallbackLL]);
     const specs = [
       { type: 'power', mega: 'mega_power_plant', std: 'power_plant', off: [0.004, -0.002] },
       { type: 'water', mega: 'regional_water', std: 'water_plant', off: [-0.004, 0.002] },
@@ -497,18 +405,18 @@ export function populateModernJapan(game, region, { sampleTerrain = false } = {}
       { type: 'garbage', mega: 'regional_waste', std: 'incinerator', off: [-0.003, -0.003] },
     ];
     for (const sp of specs) {
-      const target = (demandObj[sp.type]?.demand || 0) * 1.18;
+      const target = (demandObj[sp.type]?.demand || 0) * 1.22;
       let cur = demandObj[sp.type]?.supply || 0;
       const megaSup = SPECIAL_BUILDINGS[sp.mega].utility.supply;
       const stdSup = SPECIAL_BUILDINGS[sp.std].utility.supply;
       let idx = 0;
-      while (cur < target && idx < 24) {
+      while (cur < target && idx < 36) {
         const deficit = target - cur;
         const useMega = deficit >= stdSup * 2.2;
         const kind = useMega ? sp.mega : sp.std;
         const base = pool[idx % pool.length];
         const ring = Math.floor(idx / pool.length);
-        const ll = [base[0] + sp.off[0] + ring * 0.003, base[1] + sp.off[1] - ring * 0.002];
+        const ll = [base[0] + sp.off[0] + ring * 0.004, base[1] + sp.off[1] - ring * 0.003];
         const areaName = JAPAN_AREAS[areaId]?.name || region.name;
         addSnappedBuilding(kind, ll, `${areaName}${SPECIAL_BUILDINGS[kind].short}${idx + 1}`);
         cur += useMega ? megaSup : stdSup;
@@ -527,14 +435,13 @@ export function populateModernJapan(game, region, { sampleTerrain = false } = {}
     placeAreaUtilities(region.id, utilCheck, region.initialCamera.center);
   }
 
-  // 10. 運行系統を線路網へ反映し、初期車両を無償配備（初月赤字を防ぐ）
+  // 9. 運行系統反映・初期車両の無償配備・称号＆初期資金
   applyTransitService(world, { fareScale: 1 });
   game.fleetReady = true;
   const savedMoneyBeforeFleet = game.money;
   settleFleet(game, { advanceMonth: false });
   game.money = savedMoneyBeforeFleet;
 
-  // 11. 初期人口に応じて称号（milestoneIdx）と現代スタート資金を設定
   let totalPop = 0;
   for (const c of mesh.cells.values()) totalPop += c.pop || 0;
   let mIdx = 0;
@@ -560,5 +467,65 @@ export function populateModernJapan(game, region, { sampleTerrain = false } = {}
     edges: graph.edges.size,
     lines: transit.size,
     buildings: buildings.size,
+    source: 'mlit-real',
   };
+}
+
+// 現代の日本（2026年再現）データを game.world へ構築する
+// realData（loadModernJapanData() の戻り値）を渡すと実国土数値情報データから構築する
+export function populateModernJapan(game, region, { sampleTerrain = false, realData = null } = {}) {
+  if (realData?.landuse && realData?.infra) {
+    return populateFromRealData(game, region, realData, { sampleTerrain });
+  }
+  // フォールバック：realData 未ロード時は軽量プリセットで構築
+  const { world } = game;
+  const { graph, mesh, buildings, transit } = world;
+  const b = region?.bounds;
+  const isNationwide = !!region?.nationwide;
+  const nodeByKey = new Map();
+  const getOrAddNode = (key, kind, name, lon, lat, extra = {}) => {
+    let n = nodeByKey.get(key);
+    if (n) return n;
+    n = graph.addNode({ kind, ll: [lon, lat], name, ...extra });
+    nodeByKey.set(key, n);
+    return n;
+  };
+  for (const line of MODERN_SHINKANSEN) {
+    const vs = line.stops.filter(([, , lon, lat]) => inBounds(lon, lat, b));
+    if (vs.length < 2) continue;
+    const ids = vs.map(([k, nm, lon, lat]) => getOrAddNode(k, 'shinkansen_station', nm, lon, lat).id);
+    for (let i = 0; i < ids.length - 1; i++) {
+      const a = graph.getNode(ids[i]), c = graph.getNode(ids[i + 1]);
+      if (a && c && a.id !== c.id) graph.addEdgePath([a.ll, c.ll], 'shinkansen', { fromNodeId: a.id, toNodeId: c.id, tracks: 2, grade: 'elevated', snapKm: 0, deferInteractions: true });
+    }
+    graph.getNode(ids[0]).depot = 3;
+    graph.getNode(ids[ids.length - 1]).depot = 3;
+    transit.add({ name: line.name, color: line.color, stops: ids, tph: line.tph, tphOff: line.tphOff, consist: line.consist, stock: line.stock || 'shinkansen' });
+  }
+  for (const line of MODERN_RAIL_LINES) {
+    const vs = line.stops.filter(([, , lon, lat]) => inBounds(lon, lat, b));
+    if (vs.length < 2) continue;
+    const ids = vs.map(([k, nm, lon, lat]) => getOrAddNode(k, 'station', nm, lon, lat).id);
+    const loop = !!line.loop && vs.length === line.stops.length && ids.length >= 4;
+    for (let i = 0; i < (loop ? ids.length : ids.length - 1); i++) {
+      const a = graph.getNode(ids[i]), c = graph.getNode(ids[(i + 1) % ids.length]);
+      if (a && c && a.id !== c.id) graph.addEdgePath([a.ll, c.ll], line.kind, { fromNodeId: a.id, toNodeId: c.id, tracks: 2, grade: line.kind === 'subway' ? 'underground' : 'surface', snapKm: 0, deferInteractions: true });
+    }
+    graph.getNode(ids[0]).depot = 2;
+    transit.add({ name: line.name, color: line.color, stops: loop ? [...ids, ids[0]] : ids, tph: line.tph, tphOff: line.tphOff, consist: line.consist, stock: line.stock });
+  }
+  for (const hw of MODERN_HIGHWAYS) {
+    const vn = hw.nodes.filter(([, , lon, lat]) => inBounds(lon, lat, b));
+    if (vn.length < 2) continue;
+    const ids = vn.map(([k, nm, lon, lat]) => getOrAddNode(k, 'ic', nm, lon, lat).id);
+    for (let i = 0; i < ids.length - 1; i++) {
+      const a = graph.getNode(ids[i]), c = graph.getNode(ids[i + 1]);
+      if (a && c && a.id !== c.id) graph.addEdgePath([a.ll, c.ll], 'highway', { fromNodeId: a.id, toNodeId: c.id, tracks: hw.tracks || 4, grade: 'elevated', snapKm: 0, deferInteractions: true });
+    }
+  }
+  graph.recomputeRoadRailInteractions();
+  applyTransitService(world, { fareScale: 1 });
+  game.fleetReady = true;
+  game.startMode = 'modern';
+  return { pop: 0, cells: mesh.size, nodes: graph.nodes.size, edges: graph.edges.size, lines: transit.size, buildings: buildings.size, source: 'fallback' };
 }

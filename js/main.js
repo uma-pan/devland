@@ -16,6 +16,7 @@ import {
 import { parseCellKey } from './model/grid.js';
 import { stepSimulation, recomputeDerivedState, createSimRunner } from './sim/step.js';
 import { populateModernJapan, modernTerrainTargets } from './model/modernPreset.js';
+import { loadModernJapanData } from './model/modernData.js';
 import { settleFleet } from './model/fleet.js';
 import { UTILITY_TYPES } from './model/utilities.js';
 import { STOCKS } from './config/rollingStock.js';
@@ -206,14 +207,15 @@ async function createNewGame(region = ACTIVE_REGION, difficulty = DEFAULT_DIFFIC
   applyRegion(region, { moveCamera: true });
   const g = createGameState(region, { difficulty });
   if (startMode === 'modern') {
-    setLoading('現代の日本（2026年再現）の地形・インフラを構築しています…');
+    setLoading('現代の日本（実土地利用・鉄道・高速・1〜2桁国道）を読み込んでいます…');
     const targets = modernTerrainTargets(region).slice(0, region.nationwide ? 16 : 12);
-    await Promise.all([
+    const [realData] = await Promise.all([
+      loadModernJapanData().catch((e) => { console.warn('modernData load failed, using fallback', e); return null; }),
       ...region.gateways.map((gw) => ensureAround(gw.lon, gw.lat, 3)),
       ...targets.map((t) => ensureAround(t.lon, t.lat, t.km)),
     ]);
-    setLoading('全国の新幹線・高速道路・市街地・ライフラインを配置しています…');
-    populateModernJapan(g, region, { sampleTerrain: true });
+    setLoading('全国の新幹線・在来線・高速道路・1〜2桁国道・全市街地を構築しています…');
+    populateModernJapan(g, region, { sampleTerrain: true, realData });
     g.world.mesh.refreshAllTerrain();
     g.world.mesh.pruneUnbuildable();
     recomputeDerivedState(g, { calibrateEquilibrium: true });
@@ -253,7 +255,7 @@ function chooseDifficulty() {
       </button>
       <button type="button" class="region-card${startMode === 'modern' ? ' on' : ''}" data-start="modern">
         <b>🗾 現代の日本（2026年再現）</b>
-        <small>新幹線・高速道路・都市圏の鉄道網・主要空港・約1億人の市街地が揃った状態から再開発・延伸します。</small>
+        <small>国土数値情報ベースで全国の全市街地（実用途地域・DID）・新幹線・在来線・私鉄・高速道路・1〜2桁国道の実線形を再現した状態から再開発します。</small>
       </button>
     </div>
     <h3 class="newgame-h">地域</h3>
