@@ -2098,12 +2098,31 @@ map.on('zoom', () => {
 });
 
 // ---------- 時間進行 ----------
+const MONTH_MS = 6000;
 let speed = 0;
+let acc = 0;
+let lastT = performance.now();
+let lastMonthProgQ = -1;
+function syncMonthProgress() {
+  const el = $('date');
+  if (!el) return;
+  el.classList.toggle('paused', speed === 0);
+  const p = Math.max(0, Math.min(1, acc / MONTH_MS));
+  const q = Math.round(p * 50);
+  if (q !== lastMonthProgQ) {
+    lastMonthProgQ = q;
+    el.style.setProperty('--month-prog', (q / 50).toFixed(2));
+  }
+}
 function setSpeed(s) {
   speed = s;
-  if (s > 0) cancelDerivedRecompute();
+  if (s > 0) {
+    cancelDerivedRecompute();
+    lastT = performance.now();
+  }
   vehicles.setPaused(s === 0);
   document.querySelectorAll('#speed button').forEach((b) => b.classList.toggle('on', Number(b.dataset.speed) === s));
+  syncMonthProgress();
   if (s === 0 && game?.ready) {
     if ((pendingSync.full || pendingSync.buildings || pendingSync.streets) && !isWasdPanning && !map.isMoving() && !tools.isPainting()) {
       flushPendingVisualSync({ force: true });
@@ -2143,10 +2162,6 @@ window.addEventListener('keydown', (e) => {
     share.setOpen(false);
   }
 });
-
-const MONTH_MS = 1500;
-let acc = 0;
-let lastT = performance.now();
 
 function handleSimEvents(events) {
   chirper.onMonth(events);
@@ -2304,6 +2319,7 @@ function animate(now) {
         pendingSync.streets = true;
       }
     }
+    syncMonthProgress();
   }
 
   // カメラ操作・アニメーション中は重たい GeoJSON 再送信を保留し、操作終了後に反映してカクつきを防ぐ
@@ -2320,6 +2336,7 @@ function animate(now) {
 // 盤面を差し替える前に、表示・ツール・パネルの状態を片付ける
 function resetViewState() {
   cancelDerivedRecompute();
+  acc = 0;
   setSpeed(0);
   simRunner.reset(null);
   pendingSync.full = false;

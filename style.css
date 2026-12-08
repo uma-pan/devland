@@ -22,7 +22,17 @@ kbd { font: 11px ui-monospace, monospace; color: var(--sub); margin-left: 6px; }
   position: fixed; inset: 0 0 auto 0; height: var(--top); display: flex; align-items: center; gap: 22px;
   padding: 0 16px; background: var(--panel); border-bottom: 1px solid var(--line); z-index: 5;
 }
-#top .date { font-size: 16px; font-weight: 700; min-width: 108px; font-variant-numeric: tabular-nums; }
+#top .date {
+  position: relative; font-size: 16px; font-weight: 700; min-width: 108px;
+  font-variant-numeric: tabular-nums; padding-bottom: 3px;
+}
+#top .date::after {
+  content: ''; position: absolute; left: 0; right: 0; bottom: 0; height: 2px;
+  border-radius: 2px; background: #2563eb; opacity: 0.7;
+  transform-origin: left center; transform: scaleX(var(--month-prog, 0));
+  pointer-events: none;
+}
+#top .date.paused::after { opacity: 0.25; }
 #top .money { display: flex; flex-direction: column; line-height: 1.15; min-width: 120px; }
 #top .money span { font-size: 16px; font-weight: 700; font-variant-numeric: tabular-nums; }
 #top .money small { color: var(--sub); font-size: 11px; }

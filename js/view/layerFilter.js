@@ -203,10 +203,12 @@ export function createLayerFilter({ map, buttonEl, panelEl, onChange = () => {},
   function renderPanel() {
     if (!panelEl) return;
     const curPreset = activePresetId();
+    const allOn = LAYER_ITEMS.every((it) => !!state[it.key]);
     if (!panelEl.firstElementChild) {
-      const presetsHtml = LAYER_PRESETS.map((p) =>
-        `<button type="button" class="lf-preset${curPreset === p.id ? ' on' : ''}" data-lf-preset="${p.id}">${p.label}</button>`
-      ).join('');
+      const presetsHtml = LAYER_PRESETS.map((p) => {
+        const tip = p.id === 'all' ? (allOn ? ' title="もう一度押すとすべて非表示"' : ' title="押すとすべて表示"') : '';
+        return `<button type="button" class="lf-preset${curPreset === p.id ? ' on' : ''}" data-lf-preset="${p.id}"${tip}>${p.label}</button>`;
+      }).join('');
       const rowsHtml = LAYER_ITEMS.map((it) => {
         const on = !!state[it.key];
         return `<label class="lf-row${on ? ' on' : ''}">
@@ -224,7 +226,11 @@ export function createLayerFilter({ map, buttonEl, panelEl, onChange = () => {},
       return;
     }
     panelEl.querySelectorAll('[data-lf-preset]').forEach((b) => {
-      b.classList.toggle('on', b.dataset.lfPreset === curPreset);
+      const id = b.dataset.lfPreset;
+      b.classList.toggle('on', id === curPreset);
+      if (id === 'all') {
+        b.title = allOn ? 'もう一度押すとすべて非表示' : '押すとすべて表示';
+      }
     });
     panelEl.querySelectorAll('input[data-lf-key]').forEach((cb) => {
       const on = !!state[cb.dataset.lfKey];
@@ -256,7 +262,18 @@ export function createLayerFilter({ map, buttonEl, panelEl, onChange = () => {},
     commit();
   }
 
+  function setAll(val) {
+    const on = !!val;
+    for (const it of LAYER_ITEMS) state[it.key] = on;
+    commit();
+  }
+
   function applyPreset(presetId) {
+    if (presetId === 'all') {
+      const allOn = LAYER_ITEMS.every((it) => !!state[it.key]);
+      setAll(!allOn);
+      return;
+    }
     const p = LAYER_PRESETS.find((x) => x.id === presetId);
     if (!p) return;
     for (const it of LAYER_ITEMS) state[it.key] = !!p.state[it.key];
@@ -308,6 +325,7 @@ export function createLayerFilter({ map, buttonEl, panelEl, onChange = () => {},
   return {
     apply,
     set,
+    setAll,
     applyPreset,
     setOpen,
     toggle: () => setOpen(!open),

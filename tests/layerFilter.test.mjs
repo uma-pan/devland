@@ -91,10 +91,27 @@ test('layerFilter presets and individual toggles update MapLibre filters, visibi
   lf.set('labels', false);
   assert.equal(lf.allowsNodeLabel({ kind: 'airport' }), false);
 
-  // 「すべて」で全復元
+  // 「すべて」で全復元（一部 OFF の状態から → 全 ON）
   lf.applyPreset('all');
+  assert.equal(LAYER_ITEMS.every((it) => lf.isOn(it.key)), true);
   assert.equal(map.layers.get('mesh-fill').visibility, 'visible');
   assert.equal(map.layers.get('infra-edges').visibility, 'visible');
   assert.equal(map.layers.get('infra-nodes').visibility, 'visible');
   assert.equal(lf.allowsBuildingLabel(), true);
+
+  // 全 ON の状態で「すべて」をもう一度押すと全非表示にトグル
+  lf.applyPreset('all');
+  assert.equal(LAYER_ITEMS.every((it) => !lf.isOn(it.key)), true);
+  assert.equal(map.layers.get('mesh-fill').visibility, 'none');
+  assert.equal(map.layers.get('infra-edges').visibility, 'none');
+  assert.equal(map.layers.get('infra-nodes').visibility, 'none');
+  assert.equal(map.layers.get('admin-pref-border').visibility, 'none');
+  assert.equal(lf.allowsNodeLabel({ kind: 'station' }), false);
+  assert.equal(lf.allowsBuildingLabel(), false);
+
+  // 全 OFF の状態で「すべて」を押すと再び全表示にトグル
+  lf.applyPreset('all');
+  assert.equal(LAYER_ITEMS.every((it) => lf.isOn(it.key)), true);
+  assert.equal(map.layers.get('mesh-fill').visibility, 'visible');
+  assert.equal(map.layers.get('infra-edges').visibility, 'visible');
 });
