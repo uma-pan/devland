@@ -4,10 +4,13 @@
 // モード：cycle（時刻が進む）・day（常に昼）・night（常に夜）・real（端末の現在時刻）
 
 export const DAY_REAL_SEC = 240;
+export const THEME_MODES = ['light', 'dark'];
+export const THEME_LABEL = { light: 'ライト', dark: 'ダーク' };
+export const THEME_ICON = { light: '☀️', dark: '🌙' };
 export const DAYNIGHT_MODES = ['cycle', 'day', 'night', 'real'];
-export const DAYNIGHT_MODE_LABEL = { cycle: '時刻が進む', day: '常に昼', night: '常に夜', real: '現在時刻' };
-const MODE_ICON = { cycle: '🕐', day: '☀️', night: '🌙', real: '⌚' };
-const FIXED_HOUR = { day: 13, night: 22 };
+export const DAYNIGHT_MODE_LABEL = { light: 'ライトモード', dark: 'ダークモード', cycle: '時刻が進む', day: 'ライトモード', night: 'ダークモード', real: '現在時刻' };
+const MODE_ICON = { light: '☀️', dark: '🌙', cycle: '🕐', day: '☀️', night: '🌙', real: '⌚' };
+const FIXED_HOUR = { light: 13, dark: 22, day: 13, night: 22 };
 
 const clamp = (x, a, b) => Math.max(a, Math.min(b, x));
 
@@ -24,7 +27,7 @@ export function advanceHour(hour, dtMs, speed) {
 }
 
 export function hourForMode(mode, cycleHour, now = new Date()) {
-  if (mode === 'day' || mode === 'night') return FIXED_HOUR[mode];
+  if (mode === 'light' || mode === 'dark' || mode === 'day' || mode === 'night') return FIXED_HOUR[mode];
   if (mode === 'real') return now.getHours() + now.getMinutes() / 60;
   return cycleHour;
 }
@@ -162,46 +165,57 @@ export function applyDayNight(map, p, { overlayNormal = true, zoningHighlight = 
   }
 }
 
-// 時計と反映をまとめたコントローラ（main.js から使う）
-export function createDayNight({ map, getSpeed, getOverlay, getZoning, onTick = () => {} }) {
-  let mode = 'cycle';
-  let hour = 9;
+// ライト / ダークモード切替コントローラ（昼夜サイクル廃止・見た目のみ切替）
+export function createDayNight({ map, getOverlay, getZoning, onTick = () => {} }) {
+  let mode = 'light';
   let lastKey = '';
-  let last = performance.now();
-  try { const m = localStorage.getItem('devland.daynight'); if (DAYNIGHT_MODES.includes(m)) mode = m; } catch { /* ignore */ }
+  try {
+    const saved = localStorage.getItem('devland.theme');
+    if (saved === 'dark' || saved === 'light') {
+      mode = saved;
+    } else if (localStorage.getItem('devland.daynight') === 'night') {
+      mode = 'dark';
+    }
+  } catch { /* ignore */ }
 
-  function current() { return phaseFor(hourForMode(mode, hour)); }
+  function applyDomTheme() {
+    if (typeof document === 'undefined') return;
+    document.documentElement.dataset.theme = mode;
+    const meta = document.querySelector('meta[name="theme-color"]');
+    if (meta) meta.setAttribute('content', mode === 'dark' ? '#131622' : '#ffffff');
+  }
+
+  function current() { return phaseFor(hourForMode(mode, 13)); }
   function refresh(force = false) {
+    applyDomTheme();
     const p = current();
     const overlayNormal = getOverlay() === 'normal';
-    const key = `${phaseKey(p)}|${overlayNormal}|${getZoning() ? 1 : 0}`;
+    const key = `${mode}|${overlayNormal}|${getZoning() ? 1 : 0}`;
     let added = false;
     try { added = map.loaded?.() !== false && map.getLayer('mesh-fill') ? ensureNightLayers(map) : false; } catch { /* ignore */ }
     if (force || added || key !== lastKey) {
       lastKey = key;
-      try { applyDayNight(map, p, { overlayNormal, zoningHighlight: getZoning() }); } catch (e) { console.warn('daynight', e); }
+      try { applyDayNight(map, p, { overlayNormal, zoningHighlight: getZoning() }); } catch (e) { console.warn('theme', e); }
     }
-    onTick({ mode, hour: p.hour, label: formatHour(p.hour), icon: modeIcon(mode), phase: p });
+    onTick({ mode, hour: p.hour, label: THEME_LABEL[mode], icon: THEME_ICON[mode], phase: p });
   }
-  function tick() {
-    const now = performance.now();
-    if (mode === 'cycle') hour = advanceHour(hour, now - last, getSpeed());
-    last = now;
-    refresh();
-  }
-  const timer = setInterval(tick, 500);
+
+  applyDomTheme();
   return {
-    tick, refresh,
+    tick: () => refresh(false),
+    refresh,
     getMode: () => mode,
-    getHour: () => hourForMode(mode, hour),
+    getHour: () => hourForMode(mode, 13),
     setMode(m) {
-      if (!DAYNIGHT_MODES.includes(m)) return;
-      mode = m;
-      try { localStorage.setItem('devland.daynight', m); } catch { /* ignore */ }
+      const next = (m === 'dark' || m === 'night') ? 'dark' : 'light';
+      mode = next;
+      try { localStorage.setItem('devland.theme', mode); } catch { /* ignore */ }
       refresh(true);
     },
-    cycleMode() { this.setMode(nextMode(mode)); return mode; },
-    setHour(h) { hour = ((h % 24) + 24) % 24; refresh(true); },
-    stop: () => clearInterval(timer),
+    cycleMode() {
+      this.setMode(mode === 'dark' ? 'light' : 'dark');
+      return mode;
+    },
+    stop: () => {},
   };
 }

@@ -7,34 +7,44 @@ function esc(s) {
   return String(s ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
 }
 
-export function createChirper({ buttonEl, panelEl, getGame, startYear }) {
+export function createChirper({ buttonEl, panelEl, slotEl, getGame, startYear }) {
   let items = [];
   let unread = 0;
   let open = false;
-  // 💬 ボタンから出る吹き出し（最新のつぶやきを順番に数秒ずつ表示）
+  const hostSlot = slotEl || (typeof document !== 'undefined' ? document.getElementById('chirpSlot') : null);
+  // ヘッダー余白（#chirpSlot）内に収まる住民の吹き出し（タブに被らない）
   const bubble = document.createElement('div');
   bubble.className = 'chirp-bubble';
   bubble.hidden = true;
-  document.body.appendChild(bubble);
+  (hostSlot || document.body).appendChild(bubble);
   let queue = [];
   let bubbleTimer = 0;
 
   function placeBubble() {
-    if (!buttonEl) return;
-    const r = buttonEl.getBoundingClientRect();
-    const w = Math.min(320, window.innerWidth - 16);
-    const left = Math.max(8, Math.min(window.innerWidth - w - 8, r.left + r.width / 2 - 28));
-    bubble.style.width = `${w}px`;
-    bubble.style.left = `${left}px`;
-    bubble.style.top = `${r.bottom + 10}px`;
-    bubble.style.setProperty('--tail-x', `${Math.max(14, r.left + r.width / 2 - left - 7)}px`);
+    const canInline = !!(hostSlot && hostSlot.clientWidth >= 115 && hostSlot.offsetParent !== null);
+    if (canInline) {
+      if (bubble.parentNode !== hostSlot) hostSlot.appendChild(bubble);
+      bubble.classList.add('inline');
+      bubble.classList.remove('fallback');
+      bubble.style.width = '';
+      bubble.style.left = '';
+      bubble.style.top = '';
+      return;
+    }
+    if (bubble.parentNode !== document.body) document.body.appendChild(bubble);
+    bubble.classList.remove('inline');
+    bubble.classList.add('fallback');
+    bubble.style.width = '';
+    bubble.style.left = '';
+    bubble.style.top = '';
   }
 
   function showNext() {
     bubbleTimer = 0;
     if (open || !queue.length) { bubble.classList.remove('show'); setTimeout(() => { if (!bubble.classList.contains('show')) bubble.hidden = true; }, 250); return; }
     const c = queue.shift();
-    bubble.innerHTML = `<span class="chirp-av">${c.avatar}</span><div><b>@${esc(c.handle)}</b><p>${esc(c.text)}</p></div>`;
+    bubble.innerHTML = `<span class="chirp-av">${c.avatar}</span><div class="chirp-btext"><b>@${esc(c.handle)}</b><p>${esc(c.text)}</p></div>`;
+    bubble.title = `@${c.handle}: ${c.text}（クリックで一覧を開く）`;
     placeBubble();
     bubble.hidden = false;
     requestAnimationFrame(() => bubble.classList.add('show'));

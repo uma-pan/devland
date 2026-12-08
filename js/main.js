@@ -1705,6 +1705,7 @@ $('demandBtn')?.addEventListener('click', () => {
 const chirper = createChirper({
   buttonEl: $('chirpBtn'),
   panelEl: $('chirpPanel'),
+  slotEl: $('chirpSlot'),
   getGame: () => game,
   startYear: START_YEAR,
 });
@@ -1874,26 +1875,26 @@ map.on('load', async () => {
   tutorial.resume();
 });
 
-// ---------- 昼夜の見た目（D8：見た目だけ） ----------
+// ---------- ライト / ダークモード切替（見た目だけ・昼夜サイクルなし） ----------
 let dayNight = null;
 function initDayNight() {
   const btn = document.getElementById('dayNightBtn');
   dayNight = createDayNight({
     map,
-    getSpeed: () => speed,
     getOverlay: getOverlayMode,
     getZoning: isZoningHighlight,
     onTick: (s) => {
       if (!btn) return;
       const text = `${s.icon} ${s.label}`;
       if (btn.textContent !== text) btn.textContent = text;
-      btn.title = `昼夜の見た目：${DAYNIGHT_MODE_LABEL[s.mode]}（クリックで切替：時刻が進む → 常に昼 → 常に夜 → 現在時刻）。シミュレーションには影響しません`;
+      btn.classList.toggle('on', s.mode === 'dark');
+      btn.title = `表示テーマ：${DAYNIGHT_MODE_LABEL[s.mode]}（クリックでライト / ダーク切替）`;
     },
   });
   setPaintHook(() => dayNight?.refresh(true));
   btn?.addEventListener('click', () => {
     const m = dayNight.cycleMode();
-    log(`昼夜の見た目：${DAYNIGHT_MODE_LABEL[m]}`);
+    log(`表示テーマ：${DAYNIGHT_MODE_LABEL[m]}`);
   });
   window.__dayNight = dayNight;
   dayNight.refresh(true);
