@@ -371,7 +371,8 @@ export function createVehicleLayer(map) {
       if (!g) continue;
       // 編成数 = 1 往復の所要時間 ÷ 運転間隔（ラッシュ時の本数）
       const cycle = g.profile.T;
-      const n = Math.max(1, Math.min(28, Math.round((cycle * (line.tph || 1)) / 3600)));
+      const perLineCap = transit.size > 80 ? 6 : 28;
+      const n = Math.max(1, Math.min(perLineCap, Math.round((cycle * (line.tph || 1)) / 3600)));
       const have = prev.get(line.id) || [];
       const kind = line.trainKind || 'rail';
       const cars = lineCars({ ...line, stock: line.stockId || line.stock });
@@ -434,7 +435,8 @@ export function createVehicleLayer(map) {
     const zoom = map.getZoom();
     const carMode = zoom >= CAR_ZOOM && !!carSrc;
     if (!carMode && carSrc && !carsEmpty) { carSrc.setData(EMPTY); carsEmpty = true; }
-    if (zoom < MIN_ZOOM) {
+    const effMinZoom = !follow && graph.edges.size > 1000 ? Math.max(MIN_ZOOM, 8.4) : MIN_ZOOM;
+    if (zoom < effMinZoom) {
       if (vehicles.length || trains.length) { vehicles = []; trains = []; }
       setSourceEmpty(src);
       return;
@@ -506,22 +508,26 @@ export function createVehicleLayer(map) {
     }
     let followed = null;
     const carFeats = [];
+    let visibleTrains = 0;
+    const maxVisibleTrains = trains.length > 200 ? 140 : 400;
     for (let i = 0; i < trains.length; i++) {
       const t = trains[i];
       const g = lineGeom.get(t.lid);
       if (!g) continue;
       // 運行パターン上の時刻を進める（画面上の見かけの速さに合わせて時間を圧縮）
       t.p = (t.p + timeScale * dt) % t.cycle;
+      const isF = follow && t.id === follow.tid;
+      // 路線全体が画面外なら profile.sample / pointAt を丸ごとスキップ
+      if (!isF && (visibleTrains >= maxVisibleTrains || g.maxLon < w || g.minLon > ea || g.maxLat < so || g.minLat > no)) continue;
       let cur = t.rev && g.profileRev ? g.profileRev.sample(t.p) : g.profile.sample(t.p);
       if (t.rev && g.profileRev) cur = { ...cur, s: g.len - cur.s, fwd: !cur.fwd };
       t.cur = cur;
-      const isF = follow && t.id === follow.tid;
-      if (!isF && (g.maxLon < w || g.minLon > ea || g.maxLat < so || g.minLat > no)) continue;
       const fwd = cur.fwd;
       const s = cur.s;
       const ll = pointAt(g, s, side * (fwd ? 1 : -1));
       if (isF) followed = { t, g, s, fwd, ll };
       if (!isF && (ll[0] < w || ll[0] > ea || ll[1] < so || ll[1] > no)) continue;
+      visibleTrains++;
       // 点はクリック判定用に常に置く（編成表示中は透明）
       features.push({ type: 'Feature', properties: { m: t.m, c: t.c, tid: t.id, lid: t.lid, f: isF ? 1 : 0, h: carMode ? 1 : 0 }, geometry: { type: 'Point', coordinates: ll } });
       if (carMode) pushCars(carFeats, t, g, s, fwd, side * (fwd ? 1 : -1), isF);

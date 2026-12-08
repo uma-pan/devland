@@ -107,7 +107,7 @@ const AIR_ACCESS_TAU_MIN = 80; // アクセス時間による減衰（80分で�
 // OD の裾切り：発ノードの全トリップの 0.15% 未満しか行かない着地は省く
 export const OD_MIN_SHARE = 0.0015;
 
-export function stepTraffic(world, network, accessInfo, { policy = null, regionId = 'hokkaido' } = {}) {
+export function createTrafficStepper(world, network, accessInfo, { policy = null, regionId = 'hokkaido' } = {}) {
   const flags = policy?.flags || {};
   const accessMult = flags.parkride ? 0.4 : 1;
   const roadPenalty = flags.nocar ? 0.6 : 0;
@@ -383,109 +383,137 @@ export function stepTraffic(world, network, accessInfo, { policy = null, regionI
   const candBestT = new Float32Array(activeCount);
   const candW = new Float64Array(activeCount);
   let curCandStamp = 0;
+  let phase = 0; // 0: OD loop, 1: air+freight+flush+edges, 2: cell congestion writeback
+  let odCursor = 0;
+  let parkShort = 0;
+  let parkWorst = null;
+  let freightTotal = 0;
+  let freightRail = 0;
+  let freightNetLen = 0;
+  let nodeAreaCongArr = null;
+  let nodeAreaCong = null;
+  let cellIter = null;
+  let result = null;
 
-  for (let i = 0; i < activeCount; i++) {
-    const O = activeNodes[i];
-    if (O.originTrips <= 1) continue;
-    const treeMulti = matMulti.get(O.idx);
-    const ox = O.x, oy = O.y;
+  function stepChunk(budgetMs = Infinity) {
+    if (result) return { done: true, result };
+    const t0 = budgetMs < Infinity && typeof performance !== 'undefined' ? performance.now() : 0;
 
-    curCandStamp++;
-    let candLen = 0;
+    if (phase === 0) {
+      let processed = 0;
+      while (odCursor < activeCount) {
+        const i = odCursor++;
+        const O = activeNodes[i];
+        if (O.originTrips <= 1) continue;
+        const treeMulti = matMulti.get(O.idx);
+        const ox = O.x, oy = O.y;
 
-    // 自身（同一勢圏内の徒歩トリップ）
-    if (O.destAttr > 0) {
-      candStamp[i] = curCandStamp;
-      candBestT[i] = 8;
-      candIds[candLen++] = i;
-    }
+        curCandStamp++;
+        let candLen = 0;
 
-    // (a) ネットワーク経由で到達可能な着地ノードのみ列挙
-    if (treeMulti) {
-      const { order, orderLen, dists } = treeMulti;
-      for (let k = 0; k < orderLen; k++) {
-        const tNet = dists[k];
-        if (tNet > 180) break;
-        const j = activeByNodeIdx[order[k]];
-        if (j < 0 || j === i) continue;
-        if (activeNodes[j].destAttr <= 0) continue;
-        if (candStamp[j] !== curCandStamp) {
-          candStamp[j] = curCandStamp;
-          candBestT[j] = tNet;
-          candIds[candLen++] = j;
-        } else if (tNet < candBestT[j]) {
-          candBestT[j] = tNet;
+        // 自身（同一勢圏内の徒歩トリップ）
+        if (O.destAttr > 0) {
+          candStamp[i] = curCandStamp;
+          candBestT[i] = 8;
+          candIds[candLen++] = i;
         }
-      }
-    }
 
-    // (b) 15km 以内の一般生活道路フォールバック候補
-    const obx = Math.floor(ox * INV_LOCAL_BK);
-    const oby = Math.floor(oy * INV_LOCAL_BK);
-    for (let dx = -1; dx <= 1; dx++) {
-      for (let dy = -1; dy <= 1; dy++) {
-        const arr = activeBuckets.get(localBkKey(obx + dx, oby + dy));
-        if (!arr) continue;
-        for (let m = 0; m < arr.length; m++) {
-          const j = arr[m];
-          if (j === i) continue;
-          const D = activeNodes[j];
-          if (D.destAttr <= 0) continue;
-          const ddx = ox - D.x, ddy = oy - D.y;
-          const d2 = ddx * ddx + ddy * ddy;
-          if (d2 > 225) continue;
-          const tLocal = (Math.sqrt(d2) / 24) * 60 + 5;
-          if (candStamp[j] !== curCandStamp) {
-            candStamp[j] = curCandStamp;
-            candBestT[j] = tLocal;
-            candIds[candLen++] = j;
-          } else if (tLocal < candBestT[j]) {
-            candBestT[j] = tLocal;
+        // (a) ネットワーク経由で到達可能な着地ノードのみ列挙
+        if (treeMulti) {
+          const { order, orderLen, dists } = treeMulti;
+          for (let k = 0; k < orderLen; k++) {
+            const tNet = dists[k];
+            if (tNet > 180) break;
+            const j = activeByNodeIdx[order[k]];
+            if (j < 0 || j === i) continue;
+            if (activeNodes[j].destAttr <= 0) continue;
+            if (candStamp[j] !== curCandStamp) {
+              candStamp[j] = curCandStamp;
+              candBestT[j] = tNet;
+              candIds[candLen++] = j;
+            } else if (tNet < candBestT[j]) {
+              candBestT[j] = tNet;
+            }
           }
         }
+
+        // (b) 15km 以内の一般生活道路フォールバック候補
+        const obx = Math.floor(ox * INV_LOCAL_BK);
+        const oby = Math.floor(oy * INV_LOCAL_BK);
+        for (let dx = -1; dx <= 1; dx++) {
+          for (let dy = -1; dy <= 1; dy++) {
+            const arr = activeBuckets.get(localBkKey(obx + dx, oby + dy));
+            if (!arr) continue;
+            for (let m = 0; m < arr.length; m++) {
+              const j = arr[m];
+              if (j === i) continue;
+              const D = activeNodes[j];
+              if (D.destAttr <= 0) continue;
+              const ddx = ox - D.x, ddy = oy - D.y;
+              const d2 = ddx * ddx + ddy * ddy;
+              if (d2 > 225) continue;
+              const tLocal = (Math.sqrt(d2) / 24) * 60 + 5;
+              if (candStamp[j] !== curCandStamp) {
+                candStamp[j] = curCandStamp;
+                candBestT[j] = tLocal;
+                candIds[candLen++] = j;
+              } else if (tLocal < candBestT[j]) {
+                candBestT[j] = tLocal;
+              }
+            }
+          }
+        }
+
+        let wSum = 0;
+        for (let c = 0; c < candLen; c++) {
+          const j = candIds[c];
+          const w = activeNodes[j].destAttr * Math.exp(-0.042 * candBestT[j]);
+          candW[c] = w;
+          wSum += w;
+        }
+
+        if (wSum <= 0) continue;
+        // 長い裾（全体の OD_MIN_SHARE 未満の着地）は切り捨てて残りに配り直す
+        const cut = wSum * OD_MIN_SHARE;
+        let kept = 0;
+        for (let c = 0; c < candLen; c++) {
+          if (candW[c] > 0 && candW[c] < cut) candW[c] = 0;
+          else kept += candW[c];
+        }
+        if (kept <= 0) continue;
+        nodeOutflow.set(O.node.id, (nodeOutflow.get(O.node.id) || 0) + O.originTrips);
+        const scale = O.originTrips / kept;
+
+        for (let c = 0; c < candLen; c++) {
+          const wj = candW[c];
+          if (wj <= 0) continue;
+          const trips = wj * scale;
+          if (trips < 0.5) continue;
+          const j = candIds[c];
+          const D = activeNodes[j];
+
+          nodeInflow.set(D.node.id, (nodeInflow.get(D.node.id) || 0) + trips);
+
+          if (i === j) {
+            addOrigin(O.node.id, 'walk', trips);
+            tripsByMode.walk += trips;
+            pkmByMode.walk += trips * 0.8;
+            continue;
+          }
+
+          assignModes(O, D, trips);
+        }
+
+        processed++;
+        if (budgetMs < Infinity && (processed & 31) === 0 && performance.now() - t0 >= budgetMs) {
+          return { done: false, result: null };
+        }
       }
+      phase = 1;
+      if (budgetMs < Infinity && performance.now() - t0 >= budgetMs) return { done: false, result: null };
     }
 
-    let wSum = 0;
-    for (let c = 0; c < candLen; c++) {
-      const j = candIds[c];
-      const w = activeNodes[j].destAttr * Math.exp(-0.042 * candBestT[j]);
-      candW[c] = w;
-      wSum += w;
-    }
-
-    if (wSum <= 0) continue;
-    // 長い裾（全体の OD_MIN_SHARE 未満の着地）は切り捨てて残りに配り直す
-    const cut = wSum * OD_MIN_SHARE;
-    let kept = 0;
-    for (let c = 0; c < candLen; c++) {
-      if (candW[c] > 0 && candW[c] < cut) candW[c] = 0;
-      else kept += candW[c];
-    }
-    if (kept <= 0) continue;
-    nodeOutflow.set(O.node.id, (nodeOutflow.get(O.node.id) || 0) + O.originTrips);
-    const scale = O.originTrips / kept;
-
-    for (let c = 0; c < candLen; c++) {
-      const wj = candW[c];
-      if (wj <= 0) continue;
-      const trips = wj * scale;
-      if (trips < 0.5) continue;
-      const j = candIds[c];
-      const D = activeNodes[j];
-
-      nodeInflow.set(D.node.id, (nodeInflow.get(D.node.id) || 0) + trips);
-
-      if (i === j) {
-        addOrigin(O.node.id, 'walk', trips);
-        tripsByMode.walk += trips;
-        pkmByMode.walk += trips * 0.8;
-        continue;
-      }
-
-      assignModes(O, D, trips);
-    }
-  }
+    if (phase === 1) {
 
   // 1b. 航空旅客：空港の勢力圏の住民・来訪者が飛行機を使う
   const airports = accessNodes.filter((n) => n.kind === 'airport');
@@ -556,7 +584,8 @@ export function stepTraffic(world, network, accessInfo, { policy = null, regionI
   const airFreight = new Map();
   const portFreight = new Map();
   const freightNet = buildFreightNetwork(world, nodeToIdx);
-  let freightTotal = 0, freightRail = 0;
+  freightNetLen = freightNet.length;
+  freightTotal = 0; freightRail = 0;
   if (freightHubs.length) {
     for (let i = 0; i < activeCount; i++) {
       const O = activeNodes[i];
@@ -629,7 +658,7 @@ export function stepTraffic(world, network, accessInfo, { policy = null, regionI
     }
     if (best) best.parkCap += sp * GARAGE_TURNOVER;
   }
-  let parkShort = 0, parkWorst = null;
+  parkShort = 0; parkWorst = null;
   for (let i = 0; i < activeCount; i++) {
     const A = activeNodes[i];
     const n = A.node;
@@ -702,8 +731,8 @@ export function stepTraffic(world, network, accessInfo, { policy = null, regionI
 
   // 4. ノード混雑率を 250m セルへ還元（O(N)、キャッシュ一致時は Map 検索ゼロ）
   const M = accessNodes.length;
-  const nodeAreaCongArr = new Float32Array(M);
-  const nodeAreaCong = new Map();
+  nodeAreaCongArr = new Float32Array(M);
+  nodeAreaCong = new Map();
   for (let i = 0; i < M; i++) {
     const n = accessNodes[i];
     let maxEdgeCong = n.congestion || 0;
@@ -714,61 +743,86 @@ export function stepTraffic(world, network, accessInfo, { policy = null, regionI
     nodeAreaCongArr[i] = c / 1.5;
     nodeAreaCong.set(n.id, c);
   }
-
-  const feederTag = accessInfo.feederTag || 0;
-  for (const cell of mesh.cells.values()) {
-    if (feederTag && cell._fTag === feederTag) {
-      const entry = cell._feeder;
-      if (!entry) {
-        cell.congestion = 0;
-        cell.parkRatio = 0;
-      } else {
-        cell.congestion = entry.congAi >= 0 ? nodeAreaCongArr[entry.congAi] : 0;
-        const pnode = entry.parkNode;
-        cell.parkRatio = pnode && pnode.carArrivals > 50 ? Math.round((pnode.parkRatio || 0) * 100) / 100 : 0;
-      }
-      continue;
-    }
-    const nid = cell.access.nearestRailNode || cell.access.nearestRoadNode || cell.access.nearestNodeId;
-    cell.congestion = nid ? clamp((nodeAreaCong.get(nid) || 0) / 1.5, 0, 1) : 0;
-    const pn = cell.access.nearestRoadNode || cell.access.nearestNodeId;
-    const pnode = pn ? graph.getNode(pn) : null;
-    cell.parkRatio = pnode && pnode.carArrivals > 50 ? Math.round((pnode.parkRatio || 0) * 100) / 100 : 0;
-  }
-
   // 4b. 運賃体系による収入の倍率（区間の距離比例の収入に掛ける）
   const scaleNow = fareNomDaily > 0 ? clamp(fareRevDaily / fareNomDaily, 0.2, 5) : 1;
   graph.fareScale = graph.fareScale ? graph.fareScale * (1 - ALPHA) + scaleNow * ALPHA : scaleNow;
-  const fares = { type: fareSys.type, trips: Math.round(fareTrips), avgFare: fareTrips > 0 ? Math.round(fareRevDaily / fareTrips) : 0, scale: graph.fareScale };
 
-  // 5. 輸送分担率の正規化（合計 = 1.0 を保証）
-  const totalTrips = tripsByMode.rail + tripsByMode.shinkansen + tripsByMode.road + tripsByMode.walk;
-  const modeShare = totalTrips > 0
-    ? {
-        rail: tripsByMode.rail / totalTrips,
-        shinkansen: tripsByMode.shinkansen / totalTrips,
-        road: tripsByMode.road / totalTrips,
-        walk: tripsByMode.walk / totalTrips,
+  cellIter = mesh.cells.values();
+  phase = 2;
+  if (budgetMs < Infinity && performance.now() - t0 >= budgetMs) return { done: false, result: null };
+    }
+
+    if (phase === 2) {
+      const feederTag = accessInfo.feederTag || 0;
+      let processed = 0;
+      while (true) {
+        const nxt = cellIter.next();
+        if (nxt.done) break;
+        const cell = nxt.value;
+        if (feederTag && cell._fTag === feederTag) {
+          const entry = cell._feeder;
+          if (!entry) {
+            cell.congestion = 0;
+            cell.parkRatio = 0;
+          } else {
+            cell.congestion = entry.congAi >= 0 ? nodeAreaCongArr[entry.congAi] : 0;
+            const pnode = entry.parkNode;
+            cell.parkRatio = pnode && pnode.carArrivals > 50 ? Math.round((pnode.parkRatio || 0) * 100) / 100 : 0;
+          }
+        } else {
+          const nid = cell.access.nearestRailNode || cell.access.nearestRoadNode || cell.access.nearestNodeId;
+          cell.congestion = nid ? clamp((nodeAreaCong.get(nid) || 0) / 1.5, 0, 1) : 0;
+          const pn = cell.access.nearestRoadNode || cell.access.nearestNodeId;
+          const pnode = pn ? graph.getNode(pn) : null;
+          cell.parkRatio = pnode && pnode.carArrivals > 50 ? Math.round((pnode.parkRatio || 0) * 100) / 100 : 0;
+        }
+        processed++;
+        if (budgetMs < Infinity && (processed & 4095) === 0 && performance.now() - t0 >= budgetMs) {
+          return { done: false, result: null };
+        }
       }
-    : { rail: 0, shinkansen: 0, road: 0, walk: 1 };
 
-  return {
-    totalTrips: Math.round(totalTrips),
-    tripsByMode,
-    modeShare,
-    passengerKm: {
-      rail: Math.round(pkmByMode.rail),
-      shinkansen: Math.round(pkmByMode.shinkansen),
-      road: Math.round(pkmByMode.road),
-      walk: Math.round(pkmByMode.walk),
-    },
-    nodeInflow,
-    nodeOutflow,
-    originMode,
-    fares,
-    parking: { short: parkShort, worstId: parkWorst?.id || null, worstRatio: parkWorst ? Math.round(parkWorst.parkRatio * 100) / 100 : 0 },
-    freight: { total: Math.round(freightTotal), rail: Math.round(freightRail), share: freightTotal > 0 ? freightRail / freightTotal : 0, lines: freightNet.length },
-  };
+      const fares = { type: fareSys.type, trips: Math.round(fareTrips), avgFare: fareTrips > 0 ? Math.round(fareRevDaily / fareTrips) : 0, scale: graph.fareScale };
+
+      // 5. 輸送分担率の正規化（合計 = 1.0 を保証）
+      const totalTrips = tripsByMode.rail + tripsByMode.shinkansen + tripsByMode.road + tripsByMode.walk;
+      const modeShare = totalTrips > 0
+        ? {
+            rail: tripsByMode.rail / totalTrips,
+            shinkansen: tripsByMode.shinkansen / totalTrips,
+            road: tripsByMode.road / totalTrips,
+            walk: tripsByMode.walk / totalTrips,
+          }
+        : { rail: 0, shinkansen: 0, road: 0, walk: 1 };
+
+      result = {
+        totalTrips: Math.round(totalTrips),
+        tripsByMode,
+        modeShare,
+        passengerKm: {
+          rail: Math.round(pkmByMode.rail),
+          shinkansen: Math.round(pkmByMode.shinkansen),
+          road: Math.round(pkmByMode.road),
+          walk: Math.round(pkmByMode.walk),
+        },
+        nodeInflow,
+        nodeOutflow,
+        originMode,
+        fares,
+        parking: { short: parkShort, worstId: parkWorst?.id || null, worstRatio: parkWorst ? Math.round(parkWorst.parkRatio * 100) / 100 : 0 },
+        freight: { total: Math.round(freightTotal), rail: Math.round(freightRail), share: freightTotal > 0 ? freightRail / freightTotal : 0, lines: freightNetLen },
+      };
+      return { done: true, result };
+    }
+
+    return { done: true, result };
+  }
+
+  return { stepChunk };
+}
+
+export function stepTraffic(world, network, accessInfo, opts = {}) {
+  return createTrafficStepper(world, network, accessInfo, opts).stepChunk(Infinity).result;
 }
 
 // 駅ごと：{ total, dest:[{id,trips}], orig:[{id,trips}], access:{walk,road,hub,transfer} }（人/日）

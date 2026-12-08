@@ -1,15 +1,15 @@
 // 月次シミュレーションの統合オーケストレータ（DOM/MapLibre 非依存）
-import { computeNetworkState } from './network.js';
-import { computeAccessibility } from './access.js';
-import { stepLandUse } from './landuse.js';
-import { stepTraffic } from './traffic.js';
-import { stepEconomy } from './economy.js';
+import { computeNetworkState, createNetworkStepper } from './network.js';
+import { computeAccessibility, createAccessibilityStepper } from './access.js';
+import { stepLandUse, createLandUseStepper } from './landuse.js';
+import { stepTraffic, createTrafficStepper } from './traffic.js';
+import { stepEconomy, createEconomyStepper } from './economy.js';
 import { applyTransitService } from '../model/lines.js';
 import { serviceDebt } from './finance.js';
 import { computeSatisfaction, checkProgress } from './progress.js';
 import { recordSnapshot, SNAPSHOT_INTERVAL } from './timelapse.js';
 import { settleFleet } from '../model/fleet.js';
-import { computeServiceCoverage } from '../model/services.js';
+import { computeServiceCoverage, createServiceCoverageStepper } from '../model/services.js';
 import { computeUtilities } from '../model/utilities.js';
 import { computeIndustryChain } from '../model/industryChain.js';
 import { ageCells, computeDemographics } from '../model/demographics.js';
@@ -25,6 +25,51 @@ function worldMutationSig(game) {
   return `${game._simResetNonce || 0}:${w.graph._version ?? 0}:${w.mesh._zoneVer ?? 0}:${w.buildings?._version ?? 0}:${w._landVer ?? 0}`;
 }
 
+function runDemographics(game) {
+  const { world } = game;
+  const hugeWorld = world.mesh.size > 60000;
+  if (!hugeWorld) {
+    ageCells(world.mesh, 1);
+    world.demographics = computeDemographics(world);
+  } else if (!world.demographics || game.monthIndex % 3 === 0) {
+    ageCells(world.mesh, world.demographics ? 3 : 1);
+    world.demographics = computeDemographics(world);
+  }
+}
+
+function finishStage2PostService(game, state) {
+  const { world } = game;
+  const isNationwide = !!getRegion(game.regionId).nationwide;
+  world.utilities = computeUtilities(world, { importPower: !!game.policy?.flags?.power_import, regional: isNationwide });
+  world.industryChain = computeIndustryChain(world);
+  state.streetsAdded = world.streets ? world.streets.step(world) : 0;
+  applyRoadsideAmenity(world);
+  applyForest(world);
+}
+
+function finishStage5PostEconomy(game, state) {
+  const fleetEvents = settleFleet(game, { advanceMonth: true });
+  const debt = serviceDebt(game);
+  game.interestPaidAnnual = Math.round(debt.interest * 12);
+  const stats = game.stats;
+  computeSatisfaction(game);
+  game.monthIndex++;
+  const events = checkProgress(game);
+  if (game.monthIndex % SNAPSHOT_INTERVAL === 0) recordSnapshot(game);
+  refillSandboxMoney(game);
+  state.result = {
+    network: state.network,
+    accessInfo: state.accessInfo,
+    demand: state.demand,
+    tazCtx: state.tazCtx,
+    traffic: state.traffic,
+    stats,
+    streetsAdded: state.streetsAdded || 0,
+    events,
+    fleetEvents,
+  };
+}
+
 function runStage(game, state, stage) {
   const { world } = game;
   switch (stage) {
@@ -33,7 +78,15 @@ function runStage(game, state, stage) {
       const fareScale = game.policy?.flags?.pass ? 0.8 : 1;
       if (world.transit) applyTransitService(world, { fareScale });
       if (world.buildings?.size) world.buildings.updateRoadAccess(world);
-      state.network = computeNetworkState(world.graph);
+      const netSig = `${world.graph._version ?? 0}:${world.transit?.version ?? -1}:${fareScale}`;
+      const isHugeNet = world.graph.nodes.size > 800;
+      if (isHugeNet && world._cachedNetwork && world._netSig === netSig && game.monthIndex % 3 !== 0) {
+        state.network = world._cachedNetwork;
+      } else {
+        state.network = computeNetworkState(world.graph);
+        world._cachedNetwork = state.network;
+        world._netSig = netSig;
+      }
       return;
     }
     case 1: {
@@ -43,17 +96,13 @@ function runStage(game, state, stage) {
     }
     case 2: {
       // Stage 2: 公共サービス・ライフライン・産業チェーン・自律街路・沿道設備・植林
-      const isNationwide = !!getRegion(game.regionId).nationwide;
       const svcSig = `${world.buildings?._version ?? 0}:${world.graph._version}:${world.mesh.size}`;
-      if (!world.services || world._svcSig !== svcSig || game.monthIndex % 3 === 0) {
+      const svcPeriod = world.mesh.size > 60000 ? 6 : 3;
+      if (!world.services || world._svcSig !== svcSig || game.monthIndex % svcPeriod === 0) {
         world.services = computeServiceCoverage(world, state.network);
         world._svcSig = svcSig;
       }
-      world.utilities = computeUtilities(world, { importPower: !!game.policy?.flags?.power_import, regional: isNationwide });
-      world.industryChain = computeIndustryChain(world);
-      state.streetsAdded = world.streets ? world.streets.step(world) : 0;
-      applyRoadsideAmenity(world);
-      applyForest(world);
+      finishStage2PostService(game, state);
       return;
     }
     case 3: {
@@ -61,8 +110,7 @@ function runStage(game, state, stage) {
       const { demand, tazCtx } = stepLandUse(world, state.accessInfo, { satisfaction: game.satisfaction?.overall, policy: game.policy });
       state.demand = demand;
       state.tazCtx = tazCtx;
-      ageCells(world.mesh);
-      world.demographics = computeDemographics(world);
+      runDemographics(game);
       return;
     }
     case 4: {
@@ -73,26 +121,7 @@ function runStage(game, state, stage) {
     case 5: {
       // Stage 5: 財政収支・車両・地方債・満足度・月次コミット
       stepEconomy(game, { demand: state.demand, traffic: state.traffic, tazCtx: state.tazCtx });
-      const fleetEvents = settleFleet(game, { advanceMonth: true });
-      const debt = serviceDebt(game);
-      game.interestPaidAnnual = Math.round(debt.interest * 12);
-      const stats = game.stats;
-      computeSatisfaction(game);
-      game.monthIndex++;
-      const events = checkProgress(game);
-      if (game.monthIndex % SNAPSHOT_INTERVAL === 0) recordSnapshot(game);
-      refillSandboxMoney(game);
-      state.result = {
-        network: state.network,
-        accessInfo: state.accessInfo,
-        demand: state.demand,
-        tazCtx: state.tazCtx,
-        traffic: state.traffic,
-        stats,
-        streetsAdded: state.streetsAdded || 0,
-        events,
-        fleetEvents,
-      };
+      finishStage5PostEconomy(game, state);
       return;
     }
   }
@@ -119,26 +148,72 @@ export function createSimRunner(initialGame = null) {
     startSig = '';
   };
 
+  const nowMs = () => (typeof performance !== 'undefined' ? performance.now() : Date.now());
+
+  const ensureValidState = () => {
+    if ((stage > 0 || state) && worldMutationSig(target) !== startSig) {
+      stage = 0;
+      state = null;
+    }
+  };
+
   return {
     reset,
     setGame(nextGame) {
       if (nextGame !== target) reset(nextGame);
     },
-    inProgress: () => stage > 0,
+    inProgress: () => stage > 0 || !!(state && (state._netStepper || state._accStepper || state._svcStepper || state._svcDone || state._luStepper || state._needDemo || state._trStepper || state._ecoStepper || state._ecoDone)),
     currentStage: () => stage,
     // 1ステージだけ進める（テスト・詳細制御用）
     stepStage(gameOverride = null) {
       if (gameOverride && gameOverride !== target) reset(gameOverride);
       if (!target) return { done: false, stage: 0, result: null };
-      if (stage > 0 && worldMutationSig(target) !== startSig) {
-        stage = 0;
-        state = null;
-      }
+      ensureValidState();
       if (stage === 0) {
-        state = {};
-        startSig = worldMutationSig(target);
+        if (state?._netStepper) {
+          const r = state._netStepper.stepChunk(Infinity);
+          state.network = r.result;
+          target.world._cachedNetwork = r.result;
+          target.world._netSig = state._netSig;
+          state._netStepper = null;
+        } else {
+          state = {};
+          startSig = worldMutationSig(target);
+          runStage(target, state, 0);
+        }
+      } else if (stage === 1 && state?._accStepper) {
+        state.accessInfo = state._accStepper.stepChunk(Infinity).result;
+        state._accStepper = null;
+      } else if (stage === 2 && (state?._svcStepper || state?._svcDone)) {
+        if (state._svcStepper) {
+          target.world.services = state._svcStepper.stepChunk(Infinity).result;
+          target.world._svcSig = state._svcSig;
+          state._svcStepper = null;
+        }
+        state._svcDone = false;
+        finishStage2PostService(target, state);
+      } else if (stage === 3 && (state?._luStepper || state?._needDemo)) {
+        if (state._luStepper) {
+          const r = state._luStepper.stepChunk(Infinity);
+          state.demand = r.result.demand;
+          state.tazCtx = r.result.tazCtx;
+          state._luStepper = null;
+        }
+        state._needDemo = false;
+        runDemographics(target);
+      } else if (stage === 4 && state?._trStepper) {
+        state.traffic = state._trStepper.stepChunk(Infinity).result;
+        state._trStepper = null;
+      } else if (stage === 5 && (state?._ecoStepper || state?._ecoDone)) {
+        if (state._ecoStepper) {
+          state._ecoStepper.stepChunk(Infinity);
+          state._ecoStepper = null;
+        }
+        state._ecoDone = false;
+        finishStage5PostEconomy(target, state);
+      } else {
+        runStage(target, state, stage);
       }
-      runStage(target, state, stage);
       stage++;
       if (stage >= SIM_STAGE_COUNT) {
         const result = state.result;
@@ -150,17 +225,177 @@ export function createSimRunner(initialGame = null) {
       startSig = worldMutationSig(target);
       return { done: false, stage, result: null };
     },
-    // 指定ミリ秒のフレーム予算内で進めるだけ進める（最低1ステージは前進）
+    // 指定ミリ秒のフレーム予算内で進めるだけ進める（全6ステージを大規模マップでサブスライス分割）
     stepBudget(budgetMs = 14, gameOverride = null) {
       if (gameOverride && gameOverride !== target) reset(gameOverride);
       if (!target) return { done: false, stage: 0, result: null };
-      const t0 = typeof performance !== 'undefined' ? performance.now() : Date.now();
-      let out = null;
+      const t0 = nowMs();
       while (true) {
-        out = this.stepStage();
+        ensureValidState();
+        const world = target.world;
+        const rem = Math.max(4, budgetMs - (nowMs() - t0));
+        const hugeMesh = world.mesh.size > 30000;
+
+        // Stage 0（大規模グラフでは Dijkstra を予算時間ごとにフレーム分割）
+        if (stage === 0 && world.graph.nodes.size > 400) {
+          if (!state) {
+            state = {};
+            const fareScale = target.policy?.flags?.pass ? 0.8 : 1;
+            if (world.transit) applyTransitService(world, { fareScale });
+            if (world.buildings?.size) world.buildings.updateRoadAccess(world);
+            const netSig = `${world.graph._version ?? 0}:${world.transit?.version ?? -1}:${fareScale}`;
+            const isHugeNet = world.graph.nodes.size > 800;
+            startSig = worldMutationSig(target);
+            if (isHugeNet && world._cachedNetwork && world._netSig === netSig && target.monthIndex % 3 !== 0) {
+              state.network = world._cachedNetwork;
+              stage = 1;
+              if (nowMs() - t0 >= budgetMs) return { done: false, stage, result: null };
+              continue;
+            }
+            state._netSig = netSig;
+            state._netStepper = createNetworkStepper(world.graph);
+          }
+          const r = state._netStepper.stepChunk(rem);
+          if (!r.done) return { done: false, stage: 0, result: null };
+          state.network = r.result;
+          world._cachedNetwork = r.result;
+          world._netSig = state._netSig;
+          state._netStepper = null;
+          stage = 1;
+          startSig = worldMutationSig(target);
+          if (nowMs() - t0 >= budgetMs) return { done: false, stage, result: null };
+          continue;
+        }
+
+        // Stage 1（大規模メッシュではアクセシビリティ計算をフレーム分割）
+        if (stage === 1 && hugeMesh) {
+          if (!state._accStepper) state._accStepper = createAccessibilityStepper(world, state.network);
+          const r = state._accStepper.stepChunk(rem);
+          if (!r.done) return { done: false, stage: 1, result: null };
+          state.accessInfo = r.result;
+          state._accStepper = null;
+          stage = 2;
+          startSig = worldMutationSig(target);
+          if (nowMs() - t0 >= budgetMs) return { done: false, stage, result: null };
+          continue;
+        }
+
+        // Stage 2（大規模メッシュでは公共サービス到達圏をフレーム分割）
+        if (stage === 2 && hugeMesh) {
+          if (!state._svcDone) {
+            const svcSig = `${world.buildings?._version ?? 0}:${world.graph._version}:${world.mesh.size}`;
+            const svcPeriod = world.mesh.size > 60000 ? 6 : 3;
+            const needSvc = !world.services || world._svcSig !== svcSig || target.monthIndex % svcPeriod === 0;
+            if (needSvc) {
+              if (!state._svcStepper) {
+                state._svcSig = svcSig;
+                state._svcStepper = createServiceCoverageStepper(world, state.network);
+              }
+              const r = state._svcStepper.stepChunk(rem);
+              if (!r.done) return { done: false, stage: 2, result: null };
+              world.services = r.result;
+              world._svcSig = state._svcSig;
+              state._svcStepper = null;
+              state._svcDone = true;
+              startSig = worldMutationSig(target);
+              if (nowMs() - t0 >= budgetMs * 0.7) return { done: false, stage: 2, result: null };
+            } else {
+              state._svcDone = true;
+              if (nowMs() - t0 >= budgetMs * 0.4) return { done: false, stage: 2, result: null };
+            }
+          }
+          state._svcDone = false;
+          finishStage2PostService(target, state);
+          stage = 3;
+          startSig = worldMutationSig(target);
+          if (nowMs() - t0 >= budgetMs) return { done: false, stage, result: null };
+          continue;
+        }
+
+        // Stage 3（大規模メッシュでは 250m セル更新をフレーム分割）
+        if (stage === 3 && hugeMesh) {
+          if (state._needDemo) {
+            state._needDemo = false;
+            runDemographics(target);
+            stage = 4;
+            startSig = worldMutationSig(target);
+            if (nowMs() - t0 >= budgetMs) return { done: false, stage, result: null };
+            continue;
+          }
+          if (!state._luStepper) {
+            state._luStepper = createLandUseStepper(world, state.accessInfo, {
+              satisfaction: target.satisfaction?.overall,
+              policy: target.policy,
+            });
+          }
+          const r = state._luStepper.stepChunk(rem);
+          if (!r.done) {
+            startSig = worldMutationSig(target);
+            return { done: false, stage: 3, result: null };
+          }
+          state.demand = r.result.demand;
+          state.tazCtx = r.result.tazCtx;
+          state._luStepper = null;
+          const needDemoNow = world.mesh.size <= 60000 || !world.demographics || target.monthIndex % 3 === 0;
+          if (needDemoNow && nowMs() - t0 >= budgetMs * 0.6) {
+            state._needDemo = true;
+            startSig = worldMutationSig(target);
+            return { done: false, stage: 3, result: null };
+          }
+          runDemographics(target);
+          stage = 4;
+          startSig = worldMutationSig(target);
+          if (nowMs() - t0 >= budgetMs) return { done: false, stage, result: null };
+          continue;
+        }
+
+        // Stage 4（大規模メッシュでは OD 推計・交通配分・混雑還元をフレーム分割）
+        if (stage === 4 && hugeMesh) {
+          if (!state._trStepper) {
+            state._trStepper = createTrafficStepper(world, state.network, state.accessInfo, {
+              policy: target.policy,
+              regionId: target.regionId,
+            });
+          }
+          const r = state._trStepper.stepChunk(rem);
+          if (!r.done) return { done: false, stage: 4, result: null };
+          state.traffic = r.result;
+          state._trStepper = null;
+          stage = 5;
+          startSig = worldMutationSig(target);
+          if (nowMs() - t0 >= budgetMs) return { done: false, stage, result: null };
+          continue;
+        }
+
+        // Stage 5（大規模メッシュでは財政集計ループをフレーム分割）
+        if (stage === 5 && hugeMesh) {
+          if (!state._ecoDone) {
+            if (!state._ecoStepper) {
+              state._ecoStepper = createEconomyStepper(target, {
+                demand: state.demand,
+                traffic: state.traffic,
+                tazCtx: state.tazCtx,
+              });
+            }
+            const r = state._ecoStepper.stepChunk(rem);
+            if (!r.done) return { done: false, stage: 5, result: null };
+            state._ecoStepper = null;
+            state._ecoDone = true;
+            startSig = worldMutationSig(target);
+            if (nowMs() - t0 >= budgetMs * 0.6) return { done: false, stage: 5, result: null };
+          }
+          state._ecoDone = false;
+          finishStage5PostEconomy(target, state);
+          const result = state.result;
+          stage = 0;
+          state = null;
+          startSig = '';
+          return { done: true, stage: SIM_STAGE_COUNT, result };
+        }
+
+        const out = this.stepStage();
         if (out.done) return out;
-        const now = typeof performance !== 'undefined' ? performance.now() : Date.now();
-        if (now - t0 >= budgetMs) return out;
+        if (nowMs() - t0 >= budgetMs) return out;
       }
     },
   };
@@ -179,9 +414,12 @@ export function recomputeDerivedState(game, { calibrateEquilibrium = false } = {
     game.world.streets.applyStreetReachToMesh(game.world.mesh, game.world.graph);
   }
 
-  if (game.world.transit) applyTransitService(game.world, { fareScale: game.policy?.flags?.pass ? 0.8 : 1 });
+  const fareScale = game.policy?.flags?.pass ? 0.8 : 1;
+  if (game.world.transit) applyTransitService(game.world, { fareScale });
   if (game.world.buildings?.size) game.world.buildings.updateRoadAccess(game.world);
   const network = computeNetworkState(game.world.graph);
+  game.world._cachedNetwork = network;
+  game.world._netSig = `${game.world.graph._version ?? 0}:${game.world.transit?.version ?? -1}:${fareScale}`;
   // 1パス目で保存済み dev から pop / jobs を復元し、2パス目でそれを踏まえたアクセシビリティ・地価・交通を算出
   let accessInfo = computeAccessibility(game.world, network);
   const sat = game.satisfaction?.overall;

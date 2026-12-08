@@ -5,13 +5,16 @@ export const LANDUSE_ZONES = ['R_LOW', 'R_HIGH', 'C_LOW', 'C_HIGH', 'O_HIGH', 'I
 let cachedPromise = null;
 
 async function gunzipBuffer(arrayBuffer) {
+  const bytes = new Uint8Array(arrayBuffer);
+  // CDN / リバースプロキシ / ブラウザにより既に展開済みの場合はそのまま返す
+  if (bytes.length < 2 || bytes[0] !== 0x1f || bytes[1] !== 0x8b) return bytes;
   // ブラウザ（DecompressionStream）優先、Node.js では node:zlib を使用
   if (typeof DecompressionStream !== 'undefined' && typeof Response !== 'undefined') {
-    const stream = new Blob([arrayBuffer]).stream().pipeThrough(new DecompressionStream('gzip'));
+    const stream = new Blob([bytes]).stream().pipeThrough(new DecompressionStream('gzip'));
     return new Uint8Array(await new Response(stream).arrayBuffer());
   }
   const { gunzipSync } = await import('node:zlib');
-  return new Uint8Array(gunzipSync(Buffer.from(arrayBuffer)));
+  return new Uint8Array(gunzipSync(Buffer.from(bytes)));
 }
 
 async function fetchAssetBytes(relPath) {
@@ -21,7 +24,7 @@ async function fetchAssetBytes(relPath) {
     const buf = await readFile(url);
     return buf.buffer.slice(buf.byteOffset, buf.byteOffset + buf.byteLength);
   }
-  const res = await fetch(url);
+  const res = await fetch(url.href);
   if (!res.ok) throw new Error(`Failed to load ${relPath}: HTTP ${res.status}`);
   return await res.arrayBuffer();
 }
@@ -57,7 +60,10 @@ export async function loadModernJapanData() {
       const landuse = decodeLanduseBinary(luRaw);
       const infra = JSON.parse(new TextDecoder('utf-8').decode(infRaw));
       return { landuse, infra };
-    })();
+    })().catch((err) => {
+      cachedPromise = null;
+      throw err;
+    });
   }
   return cachedPromise;
 }

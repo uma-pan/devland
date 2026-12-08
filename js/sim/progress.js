@@ -11,15 +11,27 @@ const clamp = (x, a, b) => Math.max(a, Math.min(b, x));
 export function computeSatisfaction(game) {
   const { mesh } = game.world;
   let wSum = 0;
-  const acc = { commute: 0, traffic: 0, environment: 0, services: 0, transit: 0 };
+  let sCommute = 0, sTraffic = 0, sEnv = 0, sSvc = 0, sTransit = 0;
   for (const cell of mesh.cells.values()) {
     const p = cell.pop || 0;
-    if (p <= 0 || !cell.happyParts) continue;
+    const hp = cell.happyParts;
+    if (p <= 0 || !hp) continue;
     wSum += p;
-    for (const k in acc) acc[k] += (cell.happyParts[k] || 0) * p;
+    sCommute += (hp.commute || 0) * p;
+    sTraffic += (hp.traffic || 0) * p;
+    sEnv += (hp.environment || 0) * p;
+    sSvc += (hp.services || 0) * p;
+    sTransit += (hp.transit || 0) * p;
   }
-  const parts = {};
-  for (const k in acc) parts[k] = wSum > 0 ? acc[k] / wSum : 0.6;
+  const parts = wSum > 0
+    ? {
+        commute: sCommute / wSum,
+        traffic: sTraffic / wSum,
+        environment: sEnv / wSum,
+        services: sSvc / wSum,
+        transit: sTransit / wSum,
+      }
+    : { commute: 0.6, traffic: 0.6, environment: 0.6, services: 0.6, transit: 0.6 };
 
   // 財政：赤字・資金ショートは行政サービス低下として満足度を押し下げる
   let fiscal = 0.7;

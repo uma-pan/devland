@@ -497,9 +497,9 @@ function selectBackboneHubs(accessNodes, limit = 180) {
   return hubs;
 }
 
-// 全アクセス拠点ノードを起点としたモード別最短所要時間木を算出する
-// 拠点数が 180 を超える広域・全国規模では 2 階層打ち切り（日常 115 分 / 広域ハブ 420 分）を自動適用し O(M^2) を回避
-export function computeNetworkState(graph, { maxTimeMin = 240 } = {}) {
+// 全アクセス拠点ノードを起点としたモード別最短所要時間木を算出する（フレーム分割対応ステッパー）
+// 拠点数が 180 を超える広域・全国規模では 2 階層打ち切りを自動適用し O(M^2) を回避
+export function createNetworkStepper(graph, { maxTimeMin = 240 } = {}) {
   updateEdgeEffectiveTimes(graph);
   const accessNodes = getAccessNodes(graph);
 
@@ -515,111 +515,136 @@ export function computeNetworkState(graph, { maxTimeMin = 240 } = {}) {
   }
   const N = idxToNode.length;
   const largeScale = accessNodes.length > 180;
-  const backboneHubs = largeScale ? selectBackboneHubs(accessNodes, 180) : null;
+  const ultraLarge = accessNodes.length > 1000;
+  const backboneHubs = largeScale ? selectBackboneHubs(accessNodes, ultraLarge ? 120 : 180) : null;
 
   const modes = ['multimodal', 'rail', 'road'];
   const byMode = { multimodal: new Map(), rail: new Map(), road: new Map() };
   const adjByMode = {};
+  let modeIdx = 0;
+  let nodeCursor = 0;
+  let result = null;
 
-  for (let m = 0; m < modes.length; m++) {
-    const mode = modes[m];
-    const { adjTo, adjTime, adjEdge, adjFlags } = buildIndexedAdjacency(graph, mode, idxToNode, nodeToIdx, idxToEdge);
-    adjByMode[mode] = { adjTo, adjTime, adjEdge, adjFlags };
-    const modeMap = byMode[mode];
-    for (let i = 0; i < accessNodes.length; i++) {
-      const node = accessNodes[i];
-      if (mode === 'rail' && node.mode !== 'rail') continue;
-      if (mode === 'road' && node.mode !== 'road' && node.kind !== 'port' && node.kind !== 'airport') continue;
-      const sIdx = nodeToIdx.get(node.id);
-      if (sIdx === undefined) continue;
-      let tLim = maxTimeMin;
-      let vLim = N;
-      if (largeScale) {
-        if (backboneHubs.has(node.id)) {
-          tLim = Math.max(maxTimeMin, 420);
-          vLim = Math.min(N, 1400);
-        } else {
-          tLim = Math.min(maxTimeMin, 115);
-          vLim = 260;
+  function buildResult() {
+    const indexed = { N, idxToNode, nodeToIdx, idxToEdge, byMode, largeScale };
+
+    function travelTime(mode, fromId, toId) {
+      if (fromId === toId) return 0;
+      const u = nodeToIdx.get(fromId);
+      const v = nodeToIdx.get(toId);
+      if (u === undefined || v === undefined) return Infinity;
+      const tree = byMode[mode]?.get(u);
+      if (!tree) return Infinity;
+      return tree.distOf(v);
+    }
+
+    // 最短経路のエッジID・通過ノードID列を復元する
+    function reconstructPath(mode, fromId, toId) {
+      if (fromId === toId) return { edgeIds: [], nodeIds: [fromId], transfers: 0, usesShinkansen: false };
+      const u = nodeToIdx.get(fromId);
+      const v = nodeToIdx.get(toId);
+      if (u === undefined || v === undefined) return null;
+      const tree = byMode[mode]?.get(u);
+      if (!tree) return null;
+      const targetPos = tree.posOf(v);
+      if (targetPos < 0) return null;
+
+      const edgeIds = [];
+      const nodeIds = [toId];
+      let curPos = targetPos;
+      let guard = 0;
+      while (curPos > 0 && guard++ < 500) {
+        const pPos = tree.prevPos[curPos];
+        if (pPos < 0) return null;
+        const pEdge = tree.prevEdge[curPos];
+        if (pEdge >= 0) edgeIds.push(idxToEdge[pEdge].id);
+        curPos = pPos;
+        nodeIds.push(idxToNode[tree.order[curPos]].id);
+      }
+      if (tree.order[curPos] !== u) return null;
+      edgeIds.reverse();
+      nodeIds.reverse();
+      return {
+        edgeIds,
+        nodeIds,
+        transfers: tree.transfers[targetPos],
+        usesShinkansen: tree.usesShinkansen[targetPos] !== 0,
+      };
+    }
+
+    // 任意のノードからのスパース最短時間木（公共サービスの到達圏など）
+    function sparseTreeFrom(mode, nodeId, maxMin = maxTimeMin) {
+      const s = nodeToIdx.get(nodeId);
+      if (s === undefined) return null;
+      const pre = byMode[mode]?.get(s);
+      if (pre) return pre;
+      const a = adjByMode[mode];
+      if (!a) return null;
+      return runIndexedDijkstra(N, a.adjTo, a.adjTime, a.adjEdge, a.adjFlags, s, maxMin);
+    }
+
+    // 互換 API：密配列 Float64Array(N) での所要時間取得
+    function treeFrom(mode, nodeId, maxMin = maxTimeMin) {
+      const st = sparseTreeFrom(mode, nodeId, maxMin);
+      if (!st) return null;
+      const dense = new Float64Array(N);
+      dense.fill(Infinity);
+      for (let k = 0; k < st.orderLen; k++) dense[st.order[k]] = st.dists[k];
+      return dense;
+    }
+
+    return { accessNodes, indexed, travelTime, reconstructPath, sparseTreeFrom, treeFrom };
+  }
+
+  function stepChunk(budgetMs = Infinity) {
+    if (result) return { done: true, result };
+    const t0 = budgetMs < Infinity && typeof performance !== 'undefined' ? performance.now() : 0;
+    let processed = 0;
+    while (modeIdx < modes.length) {
+      const mode = modes[modeIdx];
+      let adj = adjByMode[mode];
+      if (!adj) {
+        adj = buildIndexedAdjacency(graph, mode, idxToNode, nodeToIdx, idxToEdge);
+        adjByMode[mode] = adj;
+      }
+      const { adjTo, adjTime, adjEdge, adjFlags } = adj;
+      const modeMap = byMode[mode];
+      while (nodeCursor < accessNodes.length) {
+        const node = accessNodes[nodeCursor++];
+        if (mode === 'rail' && node.mode !== 'rail') continue;
+        if (mode === 'road' && node.mode !== 'road' && node.kind !== 'port' && node.kind !== 'airport') continue;
+        const sIdx = nodeToIdx.get(node.id);
+        if (sIdx === undefined) continue;
+        let tLim = maxTimeMin;
+        let vLim = N;
+        if (largeScale) {
+          if (backboneHubs.has(node.id)) {
+            tLim = Math.max(maxTimeMin, ultraLarge ? 360 : 420);
+            vLim = Math.min(N, ultraLarge ? 650 : 1400);
+          } else {
+            tLim = Math.min(maxTimeMin, ultraLarge ? 90 : 115);
+            vLim = ultraLarge ? 100 : 260;
+          }
+        }
+        modeMap.set(sIdx, runIndexedDijkstra(N, adjTo, adjTime, adjEdge, adjFlags, sIdx, tLim, vLim));
+        processed++;
+        if (budgetMs < Infinity && (processed & 15) === 0 && performance.now() - t0 >= budgetMs) {
+          return { done: false, result: null };
         }
       }
-      modeMap.set(sIdx, runIndexedDijkstra(N, adjTo, adjTime, adjEdge, adjFlags, sIdx, tLim, vLim));
+      modeIdx++;
+      nodeCursor = 0;
+      if (budgetMs < Infinity && processed > 0 && performance.now() - t0 >= budgetMs) {
+        return { done: false, result: null };
+      }
     }
+    result = buildResult();
+    return { done: true, result };
   }
 
-  const indexed = { N, idxToNode, nodeToIdx, idxToEdge, byMode, largeScale };
+  return { stepChunk };
+}
 
-  function travelTime(mode, fromId, toId) {
-    if (fromId === toId) return 0;
-    const u = nodeToIdx.get(fromId);
-    const v = nodeToIdx.get(toId);
-    if (u === undefined || v === undefined) return Infinity;
-    const tree = byMode[mode]?.get(u);
-    if (!tree) return Infinity;
-    return tree.distOf(v);
-  }
-
-  // 最短経路のエッジID・通過ノードID列を復元する
-  function reconstructPath(mode, fromId, toId) {
-    if (fromId === toId) return { edgeIds: [], nodeIds: [fromId], transfers: 0, usesShinkansen: false };
-    const u = nodeToIdx.get(fromId);
-    const v = nodeToIdx.get(toId);
-    if (u === undefined || v === undefined) return null;
-    const tree = byMode[mode]?.get(u);
-    if (!tree) return null;
-    const targetPos = tree.posOf(v);
-    if (targetPos < 0) return null;
-
-    const edgeIds = [];
-    const nodeIds = [toId];
-    let curPos = targetPos;
-    let guard = 0;
-    while (curPos > 0 && guard++ < 500) {
-      const pPos = tree.prevPos[curPos];
-      if (pPos < 0) return null;
-      const pEdge = tree.prevEdge[curPos];
-      if (pEdge >= 0) edgeIds.push(idxToEdge[pEdge].id);
-      curPos = pPos;
-      nodeIds.push(idxToNode[tree.order[curPos]].id);
-    }
-    if (tree.order[curPos] !== u) return null;
-    edgeIds.reverse();
-    nodeIds.reverse();
-    return {
-      edgeIds,
-      nodeIds,
-      transfers: tree.transfers[targetPos],
-      usesShinkansen: tree.usesShinkansen[targetPos] !== 0,
-    };
-  }
-
-  // 任意のノードからのスパース最短時間木（公共サービスの到達圏など）
-  function sparseTreeFrom(mode, nodeId, maxMin = maxTimeMin) {
-    const s = nodeToIdx.get(nodeId);
-    if (s === undefined) return null;
-    const pre = byMode[mode]?.get(s);
-    if (pre) return pre;
-    const a = adjByMode[mode];
-    if (!a) return null;
-    return runIndexedDijkstra(N, a.adjTo, a.adjTime, a.adjEdge, a.adjFlags, s, maxMin);
-  }
-
-  // 互換 API：密配列 Float64Array(N) での所要時間取得
-  function treeFrom(mode, nodeId, maxMin = maxTimeMin) {
-    const st = sparseTreeFrom(mode, nodeId, maxMin);
-    if (!st) return null;
-    const dense = new Float64Array(N);
-    dense.fill(Infinity);
-    for (let k = 0; k < st.orderLen; k++) dense[st.order[k]] = st.dists[k];
-    return dense;
-  }
-
-  return {
-    accessNodes,
-    indexed,
-    travelTime,
-    reconstructPath,
-    sparseTreeFrom,
-    treeFrom,
-  };
+export function computeNetworkState(graph, opts = {}) {
+  return createNetworkStepper(graph, opts).stepChunk(Infinity).result;
 }

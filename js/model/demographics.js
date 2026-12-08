@@ -34,13 +34,14 @@ export const educationDemandMult = (mix) => 0.4 + 3.5 * mix.child;
 // 大卒率 → オフィス需要の倍率（大卒率 25% で 1）
 export const officeDemandMult = (college) => clamp(0.7 + 1.2 * college, 0.7, 1.5);
 
-// 毎月：居住年数を 1 か月進め、転入者（増えた人口）は居住 0 年として平均に混ぜる
-export function ageCells(mesh) {
+// 毎月：居住年数を months か月進め、転入者（増えた人口）は居住 0 年として平均に混ぜる
+export function ageCells(mesh, months = 1) {
+  const dy = months / 12;
   for (const c of mesh.cells.values()) {
     const p = c.pop || 0;
     if (p <= 0) { c.resAge = 0; c._prevPop = 0; continue; }
     const prev = c._prevPop ?? p;
-    let a = (c.resAge || 0) + 1 / 12;
+    let a = (c.resAge || 0) + dy;
     if (p > prev && prev >= 0) a = (a * prev) / p;
     c.resAge = Math.min(80, a);
     c._prevPop = p;

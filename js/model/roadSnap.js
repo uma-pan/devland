@@ -19,19 +19,78 @@ export function isFrontageEdge(e) {
   return !!def && def.mode === 'road' && !!def.directAccess && (e.grade || 'surface') === 'surface';
 }
 
+const FRONTAGE_CELL_KM = 2;
+const frontageGridCache = new WeakMap();
+
+function getFrontageGrid(graph) {
+  const ver = graph._version ?? -1;
+  let cached = frontageGridCache.get(graph);
+  if (cached && cached.ver === ver) return cached;
+  const buckets = new Map();
+  for (const e of graph.edges.values()) {
+    if (!isFrontageEdge(e)) continue;
+    const bb = e.bboxXY;
+    let x0, y0, x1, y1;
+    if (bb) {
+      x0 = bb[0]; y0 = bb[1]; x1 = bb[2]; y1 = bb[3];
+    } else if (e.xy?.length) {
+      x0 = Infinity; y0 = Infinity; x1 = -Infinity; y1 = -Infinity;
+      for (let i = 0; i < e.xy.length; i++) {
+        const p = e.xy[i];
+        if (p[0] < x0) x0 = p[0];
+        if (p[1] < y0) y0 = p[1];
+        if (p[0] > x1) x1 = p[0];
+        if (p[1] > y1) y1 = p[1];
+      }
+    } else continue;
+    const gx0 = Math.floor(x0 / FRONTAGE_CELL_KM);
+    const gx1 = Math.floor(x1 / FRONTAGE_CELL_KM);
+    const gy0 = Math.floor(y0 / FRONTAGE_CELL_KM);
+    const gy1 = Math.floor(y1 / FRONTAGE_CELL_KM);
+    for (let gx = gx0; gx <= gx1; gx++) {
+      for (let gy = gy0; gy <= gy1; gy++) {
+        const k = gx * 65536 + gy;
+        let arr = buckets.get(k);
+        if (!arr) { arr = []; buckets.set(k, arr); }
+        arr.push(e);
+      }
+    }
+  }
+  cached = { ver, buckets };
+  frontageGridCache.set(graph, cached);
+  return cached;
+}
+
 // 点 xy（km）に最も近い道路の一点と向き
 export function nearestFrontage(world, xy, maxKm) {
   let best = null;
   const g = world?.graph;
-  if (g) {
-    for (const e of g.edges.values()) {
-      if (!isFrontageEdge(e)) continue;
-      const bb = e.bboxXY;
-      if (bb && (xy[0] < bb[0] - maxKm || xy[0] > bb[2] + maxKm || xy[1] < bb[1] - maxKm || xy[1] > bb[3] + maxKm)) continue;
-      const P = e.xy;
-      for (let i = 0; i < P.length - 1; i++) {
-        const r = project(xy, P[i][0], P[i][1], P[i + 1][0], P[i + 1][1]);
-        if (r.d <= maxKm && (!best || r.d < best.d)) best = { ...r, edgeId: e.id, name: e.name || INFRA_EDGES[e.kind]?.name || '道路' };
+  if (g && g.edges.size > 0) {
+    const { buckets } = getFrontageGrid(g);
+    const gx0 = Math.floor((xy[0] - maxKm) / FRONTAGE_CELL_KM);
+    const gx1 = Math.floor((xy[0] + maxKm) / FRONTAGE_CELL_KM);
+    const gy0 = Math.floor((xy[1] - maxKm) / FRONTAGE_CELL_KM);
+    const gy1 = Math.floor((xy[1] + maxKm) / FRONTAGE_CELL_KM);
+    const singleCell = gx0 === gx1 && gy0 === gy1;
+    const seen = singleCell ? null : new Set();
+    for (let gx = gx0; gx <= gx1; gx++) {
+      for (let gy = gy0; gy <= gy1; gy++) {
+        const arr = buckets.get(gx * 65536 + gy);
+        if (!arr) continue;
+        for (let a = 0; a < arr.length; a++) {
+          const e = arr[a];
+          if (seen) {
+            if (seen.has(e)) continue;
+            seen.add(e);
+          }
+          const bb = e.bboxXY;
+          if (bb && (xy[0] < bb[0] - maxKm || xy[0] > bb[2] + maxKm || xy[1] < bb[1] - maxKm || xy[1] > bb[3] + maxKm)) continue;
+          const P = e.xy;
+          for (let i = 0; i < P.length - 1; i++) {
+            const r = project(xy, P[i][0], P[i][1], P[i + 1][0], P[i + 1][1]);
+            if (r.d <= maxKm && (!best || r.d < best.d)) best = { ...r, edgeId: e.id, name: e.name || INFRA_EDGES[e.kind]?.name || '道路' };
+          }
+        }
       }
     }
   }

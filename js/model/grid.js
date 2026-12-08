@@ -205,9 +205,9 @@ export class MeshGrid {
     return cell.terrain;
   }
 
-  refreshAllTerrain() {
+  refreshAllTerrain(bbox = null) {
     let updated = 0;
-    for (const cell of this.cells.values()) {
+    const visit = (cell) => {
       if (!cell.terrain) {
         const t = sampleTerrain(cell.ll[0], cell.ll[1]);
         if (t) {
@@ -215,7 +215,9 @@ export class MeshGrid {
           updated++;
         }
       }
-    }
+    };
+    if (bbox) this._forEachInBounds(bbox, visit);
+    else for (const cell of this.cells.values()) visit(cell);
     return updated;
   }
 

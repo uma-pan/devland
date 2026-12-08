@@ -1174,7 +1174,7 @@ export function updateMeshCellsOnly(map, grid, { zoom = map.getZoom(), bounds = 
   const src = map.getSource('mesh-cells');
   if (!src || !grid) return;
   const lod = meshLodForZoom(zoom);
-  const useViewport = !lod.macro || lod.stride <= 4 || grid.size > 4000;
+  const useViewport = !lod.macro || lod.stride <= 4;
   if (!force && !bounds && layerState.meshLodId === lod.id) {
     if (!useViewport) return;
     if (layerState.meshBBox) {
@@ -1182,7 +1182,7 @@ export function updateMeshCellsOnly(map, grid, { zoom = map.getZoom(), bounds = 
       if (bboxContains(layerState.meshBBox, viewNow)) return;
     }
   }
-  const bbox = useViewport ? (bounds || clampBBoxToCamera(map, 0.35, zoom)) : null;
+  const bbox = useViewport ? (bounds || clampBBoxToCamera(map, 0.45, zoom)) : null;
   src.setData(grid.toGeoJSON({ macro: lod.macro, stride: lod.stride, bbox }));
   layerState.meshLodId = lod.id;
   layerState.meshBBox = bbox;
@@ -1421,10 +1421,11 @@ function ensureJunctionLayers(map) {
 export function updateGraphLayers(map, graph, { force = false } = {}) {
   if (!graph) return;
   ensureJunctionLayers(map);
-  const hubGeo = buildHubBuildingsGeoJSON(graph);
   const zoom = typeof map.getZoom === 'function' ? map.getZoom() : 10;
   const isHuge = graph.edges.size > 600;
   const trunkOnly = isHuge && zoom < 7.8;
+  const versionChanged = layerState.graphRef !== graph || layerState.graphTopoVer !== graph._version;
+  const hubGeo = versionChanged || !layerState.hubGeo ? buildHubBuildingsGeoJSON(graph) : layerState.hubGeo;
   let viewportMoved = false;
   if (isHuge && !trunkOnly && layerState.graphBBox) {
     const viewNow = clampBBoxToCamera(map, 0.04, zoom);
@@ -1432,13 +1433,12 @@ export function updateGraphLayers(map, graph, { force = false } = {}) {
   }
   const topoChanged = force
     || viewportMoved
-    || layerState.graphRef !== graph
-    || layerState.graphTopoVer !== graph._version
+    || versionChanged
     || layerState.graphTrunkOnly !== trunkOnly
     || layerState.hubGeo !== hubGeo;
 
   layerState.graphRef = graph;
-  const graphBBox = isHuge && !trunkOnly ? clampBBoxToCamera(map, 0.4, zoom) : null;
+  const graphBBox = isHuge && !trunkOnly ? clampBBoxToCamera(map, 0.45, zoom) : null;
 
   if (!topoChanged) {
     // トポロジー不変の月次更新：混雑率/収益/乗車率オーバーレイ時のみ infra-edges を再送信し、通常時は全ソースをスキップ
@@ -1453,16 +1453,20 @@ export function updateGraphLayers(map, graph, { force = false } = {}) {
   }
 
   const { edges, nodes, crossings } = graph.toGeoJSON({ bbox: graphBBox, trunkOnly });
-  const jf = junctionFeatures(graph);
-  map.getSource('junctions')?.setData(jf.points);
+  if (!isHuge || zoom >= 9.5) {
+    const jf = junctionFeatures(graph);
+    map.getSource('junctions')?.setData(jf.points);
+  }
   map.getSource('infra-edges')?.setData(edges);
   map.getSource('infra-nodes')?.setData(nodes);
   map.getSource('infra-crossings')?.setData(crossings);
-  map.getSource('passages')?.setData({ type: 'FeatureCollection', features: (graph.passages || []).map((p) => {
-    const a = graph.getNode(p.a), b = graph.getNode(p.b);
-    return a && b ? { type: 'Feature', properties: { id: p.id, kind: p.kind }, geometry: { type: 'LineString', coordinates: [a.ll, b.ll] } } : null;
-  }).filter(Boolean) });
-  map.getSource('hub-buildings-3d')?.setData(hubGeo);
+  if (versionChanged || force) {
+    map.getSource('passages')?.setData({ type: 'FeatureCollection', features: (graph.passages || []).map((p) => {
+      const a = graph.getNode(p.a), b = graph.getNode(p.b);
+      return a && b ? { type: 'Feature', properties: { id: p.id, kind: p.kind }, geometry: { type: 'LineString', coordinates: [a.ll, b.ll] } } : null;
+    }).filter(Boolean) });
+    map.getSource('hub-buildings-3d')?.setData(hubGeo);
+  }
   layerState.graphTopoVer = graph._version;
   layerState.graphBBox = graphBBox;
   layerState.graphTrunkOnly = trunkOnly;

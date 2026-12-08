@@ -169,33 +169,16 @@ function zoneSuitability(cell, zDef, landValue, pollution) {
   }
 }
 
-export function stepLandUse(world, accessInfo, { freezeDev = false, calibrateEquilibrium = false, satisfaction = null, policy = null } = {}) {
+export function createLandUseStepper(world, accessInfo, { freezeDev = false, calibrateEquilibrium = false, satisfaction = null, policy = null } = {}) {
   const { mesh } = world;
-  const tazCtx = computeTazContext(accessInfo.tazMap);
-  const tazTag = tazCtx._tag;
-  const demand = computeDemand(world);
-  // 住民満足度が高いほど転入（住宅需要）が増え、低いと転出超過になる
-  if (Number.isFinite(satisfaction)) {
-    demand.R = clamp(demand.R + (satisfaction - 0.6) * 0.45, -1, 1);
-  }
-  // 税率が高い用途ほど立地需要が落ち、減税すると呼び込める（CS2 風）
-  if (policy?.tax) {
-    for (const g of ['R', 'C', 'O', 'I']) {
-      const r = policy.tax[g];
-      if (Number.isFinite(r)) demand[g] = clamp(demand[g] - (r - 10) * 0.035, -1, 1);
-    }
-  }
   const budgetBoost = policy ? ((policy.budget ?? 100) - 100) / 100 : 0;
   const flags = policy?.flags || {};
-  if (flags.green) demand.I = clamp(demand.I - 0.08, -1, 1);
-  if (flags.nocar) demand.C = clamp(demand.C - 0.03, -1, 1);
   const pollMult = flags.green ? 0.6 : 1;
   const todOn = !!flags.tod;
 
   const BASE_LAND_VALUE = 15000; // 円/m²
   const utilGrowth = world.utilities ? world.utilities.growthMult : 1;
   const utilByArea = world.utilities?.byArea || null;
-  const ctxByInt = tazCtx._byInt;
   const hasBuildings = !!(world.buildings && world.buildings.size > 0);
   const hasDistricts = !!(world.districts && world.districts.cells?.size > 0);
   const hasStreets = !!world.streets;
@@ -203,20 +186,62 @@ export function stepLandUse(world, accessInfo, { freezeDev = false, calibrateEqu
   const policyTax = policy?.tax || null;
   const feederTag = accessInfo.feederTag || 0;
 
-  // 駅ビル（modules）を持つ駅があるか事前判定（無ければ 46k 回の graph.getNode を丸ごと省略）
+  let tazCtx = null;
+  let tazTag = 0;
+  let ctxByInt = null;
+  let demand = null;
   let hasRailModules = false;
-  if (world.graph) {
-    for (const n of world.graph.nodes.values()) {
-      if (n.modules?.length) { hasRailModules = true; break; }
-    }
-  }
+  let cellIter = null;
+  let phase = 0; // 0: tazCtx, 1: demand+setup, 2: cells
+  let finished = false;
+  let result = null;
 
-  for (const cell of mesh.cells.values()) {
-    const zone = cell.zone;
-    if (!zone) continue;
-    const zDef = MESH_ZONES[zone];
-    if (!zDef) continue;
-    const group = zDef.group;
+  function stepChunk(budgetMs = Infinity) {
+    if (finished) return { done: true, result };
+    const t0 = budgetMs < Infinity && typeof performance !== 'undefined' ? performance.now() : 0;
+    if (phase === 0) {
+      tazCtx = computeTazContext(accessInfo.tazMap);
+      tazTag = tazCtx._tag;
+      ctxByInt = tazCtx._byInt;
+      phase = 1;
+      if (budgetMs < Infinity && performance.now() - t0 >= budgetMs) return { done: false, result: null };
+    }
+    if (phase === 1) {
+      demand = computeDemand(world);
+      if (Number.isFinite(satisfaction)) {
+        demand.R = clamp(demand.R + (satisfaction - 0.6) * 0.45, -1, 1);
+      }
+      if (policy?.tax) {
+        for (const g of ['R', 'C', 'O', 'I']) {
+          const r = policy.tax[g];
+          if (Number.isFinite(r)) demand[g] = clamp(demand[g] - (r - 10) * 0.035, -1, 1);
+        }
+      }
+      if (flags.green) demand.I = clamp(demand.I - 0.08, -1, 1);
+      if (flags.nocar) demand.C = clamp(demand.C - 0.03, -1, 1);
+      if (world.graph) {
+        for (const n of world.graph.nodes.values()) {
+          if (n.modules?.length) { hasRailModules = true; break; }
+        }
+      }
+      cellIter = mesh.cells.values();
+      result = { demand, tazCtx };
+      phase = 2;
+      if (budgetMs < Infinity && performance.now() - t0 >= budgetMs) return { done: false, result: null };
+    }
+    let processed = 0;
+    while (true) {
+      const nxt = cellIter.next();
+      if (nxt.done) {
+        finished = true;
+        return { done: true, result };
+      }
+      const cell = nxt.value;
+      const zone = cell.zone;
+      if (!zone) continue;
+      const zDef = MESH_ZONES[zone];
+      if (!zDef) continue;
+      const group = zDef.group;
 
     const ctx = ctxByInt.get(tazIntKey(cell.gx >> 2, cell.gy >> 2)) || EMPTY_CTX;
     cell._tazCtx = ctx;
@@ -350,7 +375,16 @@ export function stepLandUse(world, accessInfo, { freezeDev = false, calibrateEqu
 
     // 暫定の昼間人口（#10 で交通・通勤モデルと統合して精緻化）
     cell.dayPop = Math.round(cell.pop * 0.45 + (jc + jo + ji + ja) * 1.15);
+    processed++;
+    if (budgetMs < Infinity && (processed & 1023) === 0 && performance.now() - t0 >= budgetMs) {
+      return { done: false, result: null };
+    }
+    }
   }
 
-  return { demand, tazCtx };
+  return { stepChunk };
+}
+
+export function stepLandUse(world, accessInfo, opts = {}) {
+  return createLandUseStepper(world, accessInfo, opts).stepChunk(Infinity).result;
 }

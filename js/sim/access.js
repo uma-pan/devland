@@ -75,7 +75,7 @@ const LAMBDA_FREIGHT = 0.028;
 const feederCacheByGraph = new WeakMap();
 let nextFeederTag = 1;
 
-export function computeAccessibility(world, network) {
+export function createAccessibilityStepper(world, network) {
   const { mesh, graph } = world;
   const accessNodes = network.accessNodes;
   const M = accessNodes.length;
@@ -97,249 +97,324 @@ export function computeAccessibility(world, network) {
   }
   const { nodeIndex, tag } = gCache;
 
-  // 1. 1km TAZ 集約（シミュレーション専用軽量パス：toLL・文字列生成ゼロ）
-  const tazMap = mesh.aggregateToMacro(TAZ_STRIDE, null, { simOnly: true });
-
-  // 2. 250m セル → 最寄り拠点ノードへの勢圏集計（O(N)、Map 検索ゼロ）
-  const nodeStatsArr = new Array(M);
-  /** @type {Map<string, { pop: number, jobs: number, commercial: number, office: number, industry: number, cellCount: number }>} */
-  const nodeStats = new Map();
-  for (let i = 0; i < M; i++) {
-    const st = { pop: 0, jobs: 0, commercial: 0, office: 0, industry: 0, agriculture: 0, parking: 0, cellCount: 0 };
-    nodeStatsArr[i] = st;
-    nodeStats.set(accessNodes[i].id, st);
-  }
-
-  for (const cell of mesh.cells.values()) {
-    let entry;
-    if (cell._fTag === tag) {
-      entry = cell._feeder;
-    } else {
-      const near = nodeIndex.near(cell.xy, MAX_FEEDER_KM);
-      if (!near.length) {
-        entry = null;
-      } else {
-        let primaryAi = -1;
-        let primaryDist = Infinity;
-        let nearestRail = null;
-        let nearestRailAi = -1;
-        let nearestRailObj = null;
-        let nearestRailD = Infinity;
-        let nearestRoad = null;
-        let nearestRoadAi = -1;
-        let nearestRoadObj = null;
-        let nearestRoadD = Infinity;
-        let nearestAny = null;
-        let nearestAnyAi = -1;
-        let nearestAnyObj = null;
-        let nearestAnyD = Infinity;
-        const len = near.length;
-        const linkAi = new Int32Array(len);
-        const linkJ = new Float32Array(len);
-        const linkM = new Float32Array(len);
-        const linkF = new Float32Array(len);
-
-        for (let i = 0; i < len; i++) {
-          const { node, ai, distKm } = near[i];
-          const catchKm = Math.max(0.8, INFRA_NODES[node.kind]?.catchmentKm || 0.8);
-          if (distKm <= catchKm && distKm < primaryDist) {
-            primaryDist = distKm;
-            primaryAi = ai;
-          }
-          const fTime = feederTimeMin(distKm, node.kind);
-          const extraPenalty = distKm > catchKm ? Math.exp(-(distKm - catchKm) * 0.7) : 1;
-          linkAi[i] = ai;
-          linkJ[i] = Math.exp(-LAMBDA_JOB * fTime) * extraPenalty;
-          linkM[i] = Math.exp(-LAMBDA_MARKET * fTime) * extraPenalty;
-          linkF[i] = Math.exp(-LAMBDA_FREIGHT * fTime) * extraPenalty;
-          if (distKm < nearestAnyD) { nearestAnyD = distKm; nearestAny = node.id; nearestAnyAi = ai; nearestAnyObj = node; }
-          if ((node.kind === 'station' || node.kind === 'shinkansen_station') && distKm < nearestRailD) {
-            nearestRailD = distKm;
-            nearestRail = node.id;
-            nearestRailAi = ai;
-            nearestRailObj = node;
-          }
-          if ((node.kind === 'junction' || node.kind === 'ic') && distKm < nearestRoadD) {
-            nearestRoadD = distKm;
-            nearestRoad = node.id;
-            nearestRoadAi = ai;
-            nearestRoadObj = node;
-          }
-        }
-        const congAi = nearestRailAi >= 0 ? nearestRailAi : (nearestRoadAi >= 0 ? nearestRoadAi : nearestAnyAi);
-        const parkNode = nearestRoadObj || nearestAnyObj;
-        entry = {
-          primaryAi,
-          congAi,
-          parkNode,
-          nearestRail,
-          nearestRailObj,
-          nearestRoad,
-          nearestAny,
-          len,
-          linkAi,
-          linkJ,
-          linkM,
-          linkF,
-        };
-      }
-      cell._fTag = tag;
-      cell._feeder = entry;
-    }
-
-    if (entry && entry.primaryAi >= 0) {
-      const st = nodeStatsArr[entry.primaryAi];
-      const j = cell.jobs;
-      const jc = j.commercial || 0;
-      const jo = j.office || 0;
-      const ji = j.industry || 0;
-      const ja = j.agriculture || 0;
-      st.pop += cell.pop || 0;
-      st.jobs += jc + jo + ji + ja;
-      st.commercial += jc;
-      st.office += jo;
-      st.industry += ji;
-      st.agriculture += ja;
-      st.parking += cellParkingSpaces(cell);
-      st.cellCount++;
-    }
-  }
-
-  // 3. 上位層：拠点 Node 単位で Hansen 型重力ポテンシャルを算出（SparseTree 訪問ノードのみ走査・O(M*k)）
-  const { N, nodeToIdx, byMode } = network.indexed;
-  const nodeIdxs = new Int32Array(M);
-  const jobsByNode = new Float64Array(N);
-  const popByNode = new Float64Array(N);
-  const freightByNode = new Float64Array(N);
-  for (let j = 0; j < M; j++) {
-    const v = accessNodes[j];
-    const vIdx = nodeToIdx.get(v.id) ?? -1;
-    nodeIdxs[j] = vIdx;
-    if (vIdx < 0) continue;
-    const st = nodeStatsArr[j];
-    const ext = externalHubWeights(v);
-    jobsByNode[vIdx] = st.jobs + ext.jobs;
-    popByNode[vIdx] = st.pop + ext.pop;
-    freightByNode[vIdx] = ext.freight;
-  }
-
-  const jobPotArr = new Float64Array(M);
-  const marketPotArr = new Float64Array(M);
-  const freightPotArr = new Float64Array(M);
-  /** @type {Map<string, { jobRaw: number, marketRaw: number, freightRaw: number }>} */
-  const nodePotentials = new Map();
-  const matMulti = byMode.multimodal;
-  const matRoad = byMode.road;
-  // 貨物ハブ（港・空港・IC・新幹線）のノードごとの最短時間を重複なく取るための軽量スクラッチ
-  const fSeenStamp = new Int32Array(N);
-  const fBestTime = new Float32Array(N);
-  const fTouched = new Int32Array(N);
+  let phase = 0; // 0: TAZ, 1: cell->nodeStats, 2: node potentials, 3: node->cell
+  let tazMap = null;
+  let nodeStatsArr = null;
+  let nodeStats = null;
+  let cellIter1 = null;
+  let N = 0;
+  let nodeIdxs = null;
+  let jobsByNode = null;
+  let popByNode = null;
+  let freightByNode = null;
+  let jobPotArr = null;
+  let marketPotArr = null;
+  let freightPotArr = null;
+  let nodePotentials = null;
+  let matMulti = null;
+  let matRoad = null;
+  let fSeenStamp = null;
+  let fBestTime = null;
+  let fTouched = null;
   let fStamp = 0;
+  let potCursor = 0;
+  let cellIter2 = null;
+  let result = null;
 
-  for (let i = 0; i < M; i++) {
-    const uIdx = nodeIdxs[i];
-    const treeMulti = matMulti.get(uIdx);
-    const treeRoad = matRoad.get(uIdx);
-    let jobRaw = 0;
-    let marketRaw = 0;
-    let freightRaw = 0;
-
-    fStamp++;
-    let fTouchedLen = 0;
-    if (treeMulti) {
-      const { order, orderLen, dists } = treeMulti;
-      for (let k = 0; k < orderLen; k++) {
-        const vIdx = order[k];
-        const t = dists[k];
-        const vj = jobsByNode[vIdx];
-        const vp = popByNode[vIdx];
-        if (vj > 0) jobRaw += vj * Math.exp(-LAMBDA_JOB * t);
-        if (vp > 0) marketRaw += vp * Math.exp(-LAMBDA_MARKET * t);
-        if (freightByNode[vIdx] > 0) {
-          fSeenStamp[vIdx] = fStamp;
-          fBestTime[vIdx] = t;
-          fTouched[fTouchedLen++] = vIdx;
-        }
-      }
-    }
-
-    if (treeRoad) {
-      const { order, orderLen, dists } = treeRoad;
-      for (let k = 0; k < orderLen; k++) {
-        const vIdx = order[k];
-        if (freightByNode[vIdx] <= 0) continue;
-        const t = dists[k];
-        if (fSeenStamp[vIdx] !== fStamp) {
-          fSeenStamp[vIdx] = fStamp;
-          fBestTime[vIdx] = t;
-          fTouched[fTouchedLen++] = vIdx;
-        } else if (t < fBestTime[vIdx]) {
-          fBestTime[vIdx] = t;
-        }
-      }
-    }
-
-    for (let k = 0; k < fTouchedLen; k++) {
-      const vIdx = fTouched[k];
-      freightRaw += freightByNode[vIdx] * Math.exp(-LAMBDA_FREIGHT * fBestTime[vIdx]);
-    }
-
-    jobPotArr[i] = jobRaw;
-    marketPotArr[i] = marketRaw;
-    freightPotArr[i] = freightRaw;
-    nodePotentials.set(accessNodes[i].id, { jobRaw, marketRaw, freightRaw });
-  }
-
-  // 4. 下位層：Node ポテンシャルを事前計算済みフィーダー係数で 250m セルへ還元（O(N)、型付き配列直参照）
   const INV_SCALE_JOB = -1 / 25000;
   const INV_SCALE_MARKET = -1 / 30000;
   const INV_SCALE_FREIGHT = -1 / 15000;
 
-  for (const cell of mesh.cells.values()) {
-    const entry = cell._feeder;
-    const acc = cell.access;
-    if (!entry) {
-      acc.job = 0;
-      acc.market = 0;
-      acc.freight = 0;
-      acc.nearestRailNode = null;
-      acc.nearestRoadNode = null;
-      acc.nearestNodeId = null;
-      continue;
+  function stepChunk(budgetMs = Infinity) {
+    if (result) return { done: true, result };
+    const t0 = budgetMs < Infinity && typeof performance !== 'undefined' ? performance.now() : 0;
+
+    if (phase === 0) {
+      // 1. 1km TAZ 集約（シミュレーション専用軽量パス：toLL・文字列生成ゼロ）
+      tazMap = mesh.aggregateToMacro(TAZ_STRIDE, null, { simOnly: true });
+      nodeStatsArr = new Array(M);
+      nodeStats = new Map();
+      for (let i = 0; i < M; i++) {
+        const st = { pop: 0, jobs: 0, commercial: 0, office: 0, industry: 0, agriculture: 0, parking: 0, cellCount: 0 };
+        nodeStatsArr[i] = st;
+        nodeStats.set(accessNodes[i].id, st);
+      }
+      cellIter1 = mesh.cells.values();
+      phase = 1;
+      if (budgetMs < Infinity && performance.now() - t0 >= budgetMs) return { done: false, result: null };
     }
 
-    let bestJobRaw = 0;
-    let bestMarketRaw = 0;
-    let bestFreightRaw = 0;
-    const len = entry.len;
-    const linkAi = entry.linkAi;
-    const linkJ = entry.linkJ;
-    const linkM = entry.linkM;
-    const linkF = entry.linkF;
+    if (phase === 1) {
+      // 2. 250m セル → 最寄り拠点ノードへの勢圏集計（O(N)、Map 検索ゼロ）
+      let processed = 0;
+      while (true) {
+        const nxt = cellIter1.next();
+        if (nxt.done) break;
+        const cell = nxt.value;
+        let entry;
+        if (cell._fTag === tag) {
+          entry = cell._feeder;
+        } else {
+          const near = nodeIndex.near(cell.xy, MAX_FEEDER_KM);
+          if (!near.length) {
+            entry = null;
+          } else {
+            let primaryAi = -1;
+            let primaryDist = Infinity;
+            let nearestRail = null;
+            let nearestRailAi = -1;
+            let nearestRailObj = null;
+            let nearestRailD = Infinity;
+            let nearestRoad = null;
+            let nearestRoadAi = -1;
+            let nearestRoadObj = null;
+            let nearestRoadD = Infinity;
+            let nearestAny = null;
+            let nearestAnyAi = -1;
+            let nearestAnyObj = null;
+            let nearestAnyD = Infinity;
+            const len = near.length;
+            const linkAi = new Int32Array(len);
+            const linkJ = new Float32Array(len);
+            const linkM = new Float32Array(len);
+            const linkF = new Float32Array(len);
 
-    for (let i = 0; i < len; i++) {
-      const ai = linkAi[i];
-      const jVal = jobPotArr[ai] * linkJ[i];
-      const mVal = marketPotArr[ai] * linkM[i];
-      const fVal = freightPotArr[ai] * linkF[i];
-      if (jVal > bestJobRaw) bestJobRaw = jVal;
-      if (mVal > bestMarketRaw) bestMarketRaw = mVal;
-      if (fVal > bestFreightRaw) bestFreightRaw = fVal;
+            for (let i = 0; i < len; i++) {
+              const { node, ai, distKm } = near[i];
+              const catchKm = Math.max(0.8, INFRA_NODES[node.kind]?.catchmentKm || 0.8);
+              if (distKm <= catchKm && distKm < primaryDist) {
+                primaryDist = distKm;
+                primaryAi = ai;
+              }
+              const fTime = feederTimeMin(distKm, node.kind);
+              const extraPenalty = distKm > catchKm ? Math.exp(-(distKm - catchKm) * 0.7) : 1;
+              linkAi[i] = ai;
+              linkJ[i] = Math.exp(-LAMBDA_JOB * fTime) * extraPenalty;
+              linkM[i] = Math.exp(-LAMBDA_MARKET * fTime) * extraPenalty;
+              linkF[i] = Math.exp(-LAMBDA_FREIGHT * fTime) * extraPenalty;
+              if (distKm < nearestAnyD) { nearestAnyD = distKm; nearestAny = node.id; nearestAnyAi = ai; nearestAnyObj = node; }
+              if ((node.kind === 'station' || node.kind === 'shinkansen_station') && distKm < nearestRailD) {
+                nearestRailD = distKm;
+                nearestRail = node.id;
+                nearestRailAi = ai;
+                nearestRailObj = node;
+              }
+              if ((node.kind === 'junction' || node.kind === 'ic') && distKm < nearestRoadD) {
+                nearestRoadD = distKm;
+                nearestRoad = node.id;
+                nearestRoadAi = ai;
+                nearestRoadObj = node;
+              }
+            }
+            const congAi = nearestRailAi >= 0 ? nearestRailAi : (nearestRoadAi >= 0 ? nearestRoadAi : nearestAnyAi);
+            const parkNode = nearestRoadObj || nearestAnyObj;
+            entry = {
+              primaryAi,
+              congAi,
+              parkNode,
+              nearestRail,
+              nearestRailObj,
+              nearestRoad,
+              nearestAny,
+              len,
+              linkAi,
+              linkJ,
+              linkM,
+              linkF,
+            };
+          }
+          cell._fTag = tag;
+          cell._feeder = entry;
+        }
+
+        if (entry && entry.primaryAi >= 0) {
+          const st = nodeStatsArr[entry.primaryAi];
+          const j = cell.jobs;
+          const jc = j.commercial || 0;
+          const jo = j.office || 0;
+          const ji = j.industry || 0;
+          const ja = j.agriculture || 0;
+          st.pop += cell.pop || 0;
+          st.jobs += jc + jo + ji + ja;
+          st.commercial += jc;
+          st.office += jo;
+          st.industry += ji;
+          st.agriculture += ja;
+          st.parking += cellParkingSpaces(cell);
+          st.cellCount++;
+        }
+        processed++;
+        if (budgetMs < Infinity && (processed & 2047) === 0 && performance.now() - t0 >= budgetMs) {
+          return { done: false, result: null };
+        }
+      }
+
+      // Phase 2 準備
+      const indexed = network.indexed;
+      N = indexed.N;
+      const { nodeToIdx, byMode } = indexed;
+      nodeIdxs = new Int32Array(M);
+      jobsByNode = new Float64Array(N);
+      popByNode = new Float64Array(N);
+      freightByNode = new Float64Array(N);
+      for (let j = 0; j < M; j++) {
+        const v = accessNodes[j];
+        const vIdx = nodeToIdx.get(v.id) ?? -1;
+        nodeIdxs[j] = vIdx;
+        if (vIdx < 0) continue;
+        const st = nodeStatsArr[j];
+        const ext = externalHubWeights(v);
+        jobsByNode[vIdx] = st.jobs + ext.jobs;
+        popByNode[vIdx] = st.pop + ext.pop;
+        freightByNode[vIdx] = ext.freight;
+      }
+      jobPotArr = new Float64Array(M);
+      marketPotArr = new Float64Array(M);
+      freightPotArr = new Float64Array(M);
+      nodePotentials = new Map();
+      matMulti = byMode.multimodal;
+      matRoad = byMode.road;
+      fSeenStamp = new Int32Array(N);
+      fBestTime = new Float32Array(N);
+      fTouched = new Int32Array(N);
+      fStamp = 0;
+      potCursor = 0;
+      phase = 2;
+      if (budgetMs < Infinity && performance.now() - t0 >= budgetMs) return { done: false, result: null };
     }
 
-    acc.job = 1 - Math.exp(bestJobRaw * INV_SCALE_JOB);
-    acc.market = 1 - Math.exp(bestMarketRaw * INV_SCALE_MARKET);
-    acc.freight = 1 - Math.exp(bestFreightRaw * INV_SCALE_FREIGHT);
-    acc.nearestRailNode = entry.nearestRail;
-    acc.nearestRoadNode = entry.nearestRoad;
-    acc.nearestNodeId = entry.nearestAny;
+    if (phase === 2) {
+      // 3. 上位層：拠点 Node 単位で Hansen 型重力ポテンシャルを算出
+      let processed = 0;
+      while (potCursor < M) {
+        const i = potCursor++;
+        const uIdx = nodeIdxs[i];
+        const treeMulti = matMulti.get(uIdx);
+        const treeRoad = matRoad.get(uIdx);
+        let jobRaw = 0;
+        let marketRaw = 0;
+        let freightRaw = 0;
+
+        fStamp++;
+        let fTouchedLen = 0;
+        if (treeMulti) {
+          const { order, orderLen, dists } = treeMulti;
+          for (let k = 0; k < orderLen; k++) {
+            const vIdx = order[k];
+            const t = dists[k];
+            const vj = jobsByNode[vIdx];
+            const vp = popByNode[vIdx];
+            if (vj > 0) jobRaw += vj * Math.exp(-LAMBDA_JOB * t);
+            if (vp > 0) marketRaw += vp * Math.exp(-LAMBDA_MARKET * t);
+            if (freightByNode[vIdx] > 0) {
+              fSeenStamp[vIdx] = fStamp;
+              fBestTime[vIdx] = t;
+              fTouched[fTouchedLen++] = vIdx;
+            }
+          }
+        }
+
+        if (treeRoad) {
+          const { order, orderLen, dists } = treeRoad;
+          for (let k = 0; k < orderLen; k++) {
+            const vIdx = order[k];
+            if (freightByNode[vIdx] <= 0) continue;
+            const t = dists[k];
+            if (fSeenStamp[vIdx] !== fStamp) {
+              fSeenStamp[vIdx] = fStamp;
+              fBestTime[vIdx] = t;
+              fTouched[fTouchedLen++] = vIdx;
+            } else if (t < fBestTime[vIdx]) {
+              fBestTime[vIdx] = t;
+            }
+          }
+        }
+
+        for (let k = 0; k < fTouchedLen; k++) {
+          const vIdx = fTouched[k];
+          freightRaw += freightByNode[vIdx] * Math.exp(-LAMBDA_FREIGHT * fBestTime[vIdx]);
+        }
+
+        jobPotArr[i] = jobRaw;
+        marketPotArr[i] = marketRaw;
+        freightPotArr[i] = freightRaw;
+        nodePotentials.set(accessNodes[i].id, { jobRaw, marketRaw, freightRaw });
+        processed++;
+        if (budgetMs < Infinity && (processed & 63) === 0 && performance.now() - t0 >= budgetMs) {
+          return { done: false, result: null };
+        }
+      }
+      cellIter2 = mesh.cells.values();
+      phase = 3;
+      if (budgetMs < Infinity && performance.now() - t0 >= budgetMs) return { done: false, result: null };
+    }
+
+    if (phase === 3) {
+      // 4. 下位層：Node ポテンシャルを事前計算済みフィーダー係数で 250m セルへ還元
+      let processed = 0;
+      while (true) {
+        const nxt = cellIter2.next();
+        if (nxt.done) break;
+        const cell = nxt.value;
+        const entry = cell._feeder;
+        const acc = cell.access;
+        if (!entry) {
+          acc.job = 0;
+          acc.market = 0;
+          acc.freight = 0;
+          acc.nearestRailNode = null;
+          acc.nearestRoadNode = null;
+          acc.nearestNodeId = null;
+          continue;
+        }
+
+        let bestJobRaw = 0;
+        let bestMarketRaw = 0;
+        let bestFreightRaw = 0;
+        const len = entry.len;
+        const linkAi = entry.linkAi;
+        const linkJ = entry.linkJ;
+        const linkM = entry.linkM;
+        const linkF = entry.linkF;
+
+        for (let i = 0; i < len; i++) {
+          const ai = linkAi[i];
+          const jVal = jobPotArr[ai] * linkJ[i];
+          const mVal = marketPotArr[ai] * linkM[i];
+          const fVal = freightPotArr[ai] * linkF[i];
+          if (jVal > bestJobRaw) bestJobRaw = jVal;
+          if (mVal > bestMarketRaw) bestMarketRaw = mVal;
+          if (fVal > bestFreightRaw) bestFreightRaw = fVal;
+        }
+
+        acc.job = 1 - Math.exp(bestJobRaw * INV_SCALE_JOB);
+        acc.market = 1 - Math.exp(bestMarketRaw * INV_SCALE_MARKET);
+        acc.freight = 1 - Math.exp(bestFreightRaw * INV_SCALE_FREIGHT);
+        acc.nearestRailNode = entry.nearestRail;
+        acc.nearestRoadNode = entry.nearestRoad;
+        acc.nearestNodeId = entry.nearestAny;
+        processed++;
+        if (budgetMs < Infinity && (processed & 2047) === 0 && performance.now() - t0 >= budgetMs) {
+          return { done: false, result: null };
+        }
+      }
+
+      result = {
+        tazMap,
+        nodeStats,
+        nodePotentials,
+        feederTag: tag,
+        graphNodeCount: graph.nodes.size,
+      };
+      return { done: true, result };
+    }
+
+    return { done: true, result };
   }
 
-  return {
-    tazMap,
-    nodeStats,
-    nodePotentials,
-    feederTag: tag,
-    graphNodeCount: graph.nodes.size,
-  };
+  return { stepChunk };
+}
+
+export function computeAccessibility(world, network) {
+  return createAccessibilityStepper(world, network).stepChunk(Infinity).result;
 }

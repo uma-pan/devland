@@ -210,7 +210,7 @@ async function createNewGame(region = ACTIVE_REGION, difficulty = DEFAULT_DIFFIC
     setLoading('現代の日本（実土地利用・鉄道・高速・1〜2桁国道）を読み込んでいます…');
     const targets = modernTerrainTargets(region).slice(0, region.nationwide ? 16 : 12);
     const [realData] = await Promise.all([
-      loadModernJapanData().catch((e) => { console.warn('modernData load failed, using fallback', e); return null; }),
+      loadModernJapanData().catch((e) => { console.warn('modernData load failed, using fallback', e); log(`⚠️ 実データ読込失敗: ${e?.message || e}`); return null; }),
       ...region.gateways.map((gw) => ensureAround(gw.lon, gw.lat, 3)),
       ...targets.map((t) => ensureAround(t.lon, t.lat, t.km)),
     ]);
@@ -357,16 +357,44 @@ function labelClassFor(kind) {
 
 function refreshLabels() {
   if (!game) return;
+  const z = map.getZoom();
+  const b = map.getBounds();
+  const padLon = (b.getEast() - b.getWest()) * 0.12;
+  const padLat = (b.getNorth() - b.getSouth()) * 0.12;
+  const w = b.getWest() - padLon, e = b.getEast() + padLon;
+  const s = b.getSouth() - padLat, nLat = b.getNorth() + padLat;
+  const cLon = (w + e) * 0.5, cLat = (s + nLat) * 0.5;
+  const isHuge = game.world.graph.nodes.size > 150 || (game.world.buildings?.size || 0) > 80;
+  const showMinor = z >= 9.6 || !isHuge;
+  const showBuildings = z >= 10.6 || !isHuge;
+  const maxMarkers = z < 7.2 ? 48 : z < 9.6 ? 70 : 95;
+
   const items = [];
-  for (const n of game.world.graph.nodes.values()) {
-    if (!INFRA_NODES[n.kind].isFacility || !n.name) continue;
-    items.push({ id: n.id, ll: n.ll, text: n.name, cls: labelClassFor(n.kind) });
+  for (const nd of game.world.graph.nodes.values()) {
+    if (!INFRA_NODES[nd.kind].isFacility || !nd.name) continue;
+    const isMajor = nd.kind === 'port' || nd.kind === 'airport' || nd.kind === 'shinkansen_station';
+    if (!isMajor && !showMinor) continue;
+    const [lon, lat] = nd.ll;
+    if (isHuge && (lon < w || lon > e || lat < s || lat > nLat)) continue;
+    const prio = nd.kind === 'airport' || nd.kind === 'port' ? 0 : nd.kind === 'shinkansen_station' ? 1 : nd.kind === 'station' ? 2 : 3;
+    const d2 = (lon - cLon) * (lon - cLon) + (lat - cLat) * (lat - cLat);
+    items.push({ id: nd.id, ll: nd.ll, text: nd.name, cls: labelClassFor(nd.kind), prio, d2 });
   }
-  if (game.world.buildings) {
-    for (const b of game.world.buildings.all()) {
-      items.push({ id: `b:${b.id}`, ll: b.ll, text: b.name, cls: 'bld' });
+  if (game.world.buildings && (showBuildings || z >= 8.2)) {
+    for (const bld of game.world.buildings.all()) {
+      const isHall = bld.kind === 'city_hall';
+      if (!showBuildings && !isHall) continue;
+      const [lon, lat] = bld.ll;
+      if (isHuge && (lon < w || lon > e || lat < s || lat > nLat)) continue;
+      const d2 = (lon - cLon) * (lon - cLon) + (lat - cLat) * (lat - cLat);
+      items.push({ id: `b:${bld.id}`, ll: bld.ll, text: bld.name, cls: 'bld', prio: isHall ? 1.5 : 4, d2 });
     }
   }
+  if (isHuge && items.length > maxMarkers) {
+    items.sort((a, b2) => (a.prio - b2.prio) || (a.d2 - b2.d2));
+    items.length = maxMarkers;
+  }
+
   const alive = new Set();
   for (let i = 0; i < items.length; i++) alive.add(items[i].id);
   for (const [id, entry] of labelMarkers) {
@@ -1920,12 +1948,16 @@ async function handleCameraSettle() {
   if (game?.world?.graph && game.world.graph.edges.size > 600) {
     updateGraphLayers(map, game.world.graph, { force: false });
   }
+  if (game && (game.world.graph.nodes.size > 150 || (game.world.buildings?.size || 0) > 80)) {
+    refreshLabels();
+  }
   const z = map.getZoom();
   refreshRefStationMarkers();
   if (z < 9) return;
   const b = map.getBounds();
-  await ensureTerrain({ west: b.getWest(), east: b.getEast(), south: b.getSouth(), north: b.getNorth() }, 60);
-  game?.world?.mesh?.refreshAllTerrain();
+  const vBox = { west: b.getWest(), east: b.getEast(), south: b.getSouth(), north: b.getNorth() };
+  await ensureTerrain(vBox, 60);
+  game?.world?.mesh?.refreshAllTerrain(vBox);
 }
 
 map.on('moveend', () => {
@@ -2143,7 +2175,7 @@ function animate(now) {
   const dt = Math.min(200, Math.max(0, now - lastT));
   lastT = now;
 
-  if (speed && game?.ready && !tools.isPainting()) {
+  if (speed && game?.ready && !tools.isPainting() && !isWasdPanning && !map.isMoving()) {
     // 1フレームにシミュレーションが溜まりすぎて画面が固まるのを防ぐ（大規模都市は協調的フレーム分割）
     acc = Math.min(acc + dt * speed, MONTH_MS * 2.5);
     let ticked = false;
@@ -2195,7 +2227,8 @@ function animate(now) {
       if (totalStreetsAdded > 0 || game.world.streets?.hasFreshSegments) {
         pendingSync.streetsForce = true;
       }
-      if (game.monthIndex % 2 === 0) {
+      const meshSyncEvery = game.world.mesh.size >= 40000 && getOverlayMode() === 'normal' ? 6 : 2;
+      if (game.monthIndex % meshSyncEvery === 0) {
         pendingSync.full = true;
         pendingSync.buildings = true;
       } else if (pendingSync.streetsForce) {

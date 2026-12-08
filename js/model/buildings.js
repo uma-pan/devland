@@ -813,17 +813,22 @@ export class BuildingRegistry {
     if (this.items.size === 0) return false;
     const gVer = world?.graph?._version ?? -1;
     const stCnt = world?.streets?.segmentCount ?? 0;
-    const sig = `${this._version}:${gVer}:${stCnt}`;
+    const baseSig = `${this._version}:${gVer}`;
+    const sig = `${baseSig}:${stCnt}`;
     if (this._roadAccessSig === sig) return false;
+    const onlyStreetsGrew = this._roadAccessBaseSig === baseSig && stCnt >= (this._roadAccessStCnt ?? 0);
     let changed = false;
     for (const b of this.items.values()) {
+      if (onlyStreetsGrew && b.connected === true) continue;
       const r = buildingRoadAccess(world, b);
       if (b.connected !== r.connected) changed = true;
       b.connected = r.connected;
       b.roadName = r.name || '';
     }
     if (changed) this._version++;
-    this._roadAccessSig = `${this._version}:${gVer}:${stCnt}`;
+    this._roadAccessBaseSig = `${this._version}:${gVer}`;
+    this._roadAccessStCnt = stCnt;
+    this._roadAccessSig = `${this._roadAccessBaseSig}:${stCnt}`;
     return changed;
   }
 
