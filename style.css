@@ -231,7 +231,7 @@ ol.rank li:hover span { color: #2b2fb3; text-decoration: underline; }
 
 /* Cities: Skylines 2 風・PC統一マップ下部コマンドドック（ツールバー＋展開式アイテムカタログ） */
 .bottom-dock {
-  position: fixed; left: calc(var(--side) + 14px); right: 56px; bottom: 12px; z-index: 9;
+  position: fixed; left: calc(var(--side) + 14px); right: 100px; bottom: 12px; z-index: 9;
   display: flex; flex-direction: column; align-items: center; gap: 8px;
   pointer-events: none;
 }
@@ -892,24 +892,47 @@ body.dock-drawer-compact #loading { bottom: 132px; }
 .tl-mode button { padding: 3px 8px; }
 
 /* ---------- 運行系統エディタ ---------- */
-.ln-wrap { display: flex; gap: 12px; width: 100%; align-items: flex-start; }
+.ln-wrap { display: flex; flex-direction: column; width: 100%; }
 .ln-editor { flex: 1 1 auto; min-width: 0; display: flex; flex-direction: column; gap: 6px; }
-.ln-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
-.ln-row .seg button { min-width: 30px; }
-.ln-name { border: 1px solid var(--line); border-radius: 6px; padding: 4px 8px; font: inherit; width: 180px; }
-.ln-colors { display: flex; gap: 4px; flex-wrap: wrap; }
-.ln-color { width: 18px; height: 18px; border-radius: 50%; border: 2px solid #fff; box-shadow: 0 0 0 1px var(--line); padding: 0; }
-.ln-color.on { box-shadow: 0 0 0 2px var(--ink); }
-.ln-stops { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; min-height: 24px; }
-.ln-stop { border: 2px solid var(--lc); border-radius: 12px; padding: 1px 8px; font-size: 12px; background: #fff; font-weight: 600; }
+.ln-row { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.ln-row .seg button { min-width: 28px; }
+.ln-top-bar { gap: 6px; }
+.ln-seg-compact { flex: none; margin: 0; }
+.ln-seg-compact button { flex: 0 0 auto; padding: 3px 7px; font-size: 11.5px; white-space: nowrap; }
+.ln-name { border: 1px solid var(--line); border-radius: 6px; padding: 3px 7px; font: inherit; font-size: 12px; width: 138px; background: var(--panel); color: var(--ink); }
+.ln-colors { display: flex; gap: 3px; flex-wrap: nowrap; align-items: center; }
+.ln-color { width: 14px; height: 14px; border-radius: 50%; border: 2px solid #fff; box-shadow: 0 0 0 1px var(--line); padding: 0; flex: none; }
+.ln-color.on { box-shadow: 0 0 0 2px var(--ink); transform: scale(1.1); }
+.ln-toggles { display: flex; gap: 4px; margin-left: auto; flex: none; }
+.ln-tab-btn { display: inline-flex; align-items: center; gap: 4px; padding: 3px 8px; font-size: 11.5px; font-weight: 600; white-space: nowrap; }
+.ln-tab-btn small { font-size: 10px; opacity: .75; font-variant-numeric: tabular-nums; }
+.ln-tab-btn.on { background: var(--ink); color: var(--panel); border-color: var(--ink); }
+.ln-stops-bar { align-items: center; justify-content: space-between; gap: 8px; flex-wrap: nowrap; }
+.ln-stops { flex: 1 1 auto; min-width: 0; display: flex; flex-wrap: wrap; align-items: center; gap: 4px; min-height: 24px; max-height: 54px; overflow-y: auto; }
+.ln-stop { border: 2px solid var(--lc); border-radius: 12px; padding: 1px 7px; font-size: 11.5px; background: #fff; font-weight: 600; }
 .ln-arrow { color: var(--sub); font-size: 11px; }
+.ln-quick-info { font-size: 11.5px; color: var(--sub); line-height: 1.35; }
+.ln-quick-info b { color: var(--ink); }
+.ln-quick-info.neg { color: #dc2626; font-weight: 600; }
 .ln-info { font-size: 12px; color: var(--sub); line-height: 1.5; }
 .ln-info.neg { color: #dc2626; }
-.ln-actions { margin-top: 2px; }
-.ln-commit { margin-left: auto; border: 0; border-radius: 8px; background: var(--accent); color: #fff; font-weight: 700; padding: 6px 14px; }
+.ln-actions { display: flex; align-items: center; gap: 4px; flex: none; }
+.ln-commit { border: 0; border-radius: 8px; background: var(--accent); color: #fff; font-weight: 700; padding: 5px 12px; font-size: 12px; white-space: nowrap; }
 .ln-commit:disabled { opacity: .45; cursor: not-allowed; }
-.ln-list { flex: 0 0 280px; max-height: 190px; overflow-y: auto; display: flex; flex-direction: column; gap: 3px; border-left: 1px solid var(--line); padding-left: 10px; }
+.ln-drawer-body {
+  display: flex; flex-direction: column; gap: 6px;
+  max-height: min(36vh, 260px); overflow-y: auto;
+  padding-bottom: 6px; border-bottom: 1px solid var(--line);
+}
+.ln-list-panel {
+  display: flex; flex-direction: column; gap: 6px;
+  max-height: min(36vh, 250px); padding-bottom: 6px; border-bottom: 1px solid var(--line);
+}
+.ln-list-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex: none; }
+.ln-search { border: 1px solid var(--line); border-radius: 6px; padding: 3px 8px; font: inherit; font-size: 12px; width: 200px; max-width: 55%; background: var(--panel); color: var(--ink); }
+.ln-list-scroll { overflow-y: auto; display: grid; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); gap: 3px 10px; }
 .ln-item { display: flex; align-items: center; gap: 6px; font-size: 12px; padding: 2px 4px; border-radius: 6px; }
+.ln-item[hidden] { display: none; }
 .ln-item.on { background: #fff3ee; }
 .ln-item.bad small { color: #dc2626; }
 .ln-item i { width: 12px; height: 12px; border-radius: 3px; flex: 0 0 12px; }
@@ -923,7 +946,7 @@ body.dock-drawer-compact #loading { bottom: 132px; }
 .line-chip { display: inline-flex; align-items: center; gap: 4px; border-radius: 10px; padding: 1px 8px; color: #fff; font-size: 11px; font-weight: 700; margin: 1px 2px; }
 .gov-line-row select { font: inherit; font-size: 11px; padding: 1px 2px; }
 .warn-badge { color: #b45309; font-size: 11px; }
-@media (max-width: 760px) { .ln-wrap { flex-direction: column; } .ln-list { flex-basis: auto; border-left: 0; padding-left: 0; width: 100%; } }
+@media (max-width: 760px) { .ln-stops-bar { flex-wrap: wrap; } .ln-colors { flex-wrap: wrap; } .ln-toggles { margin-left: 0; } }
 .pol-row { display: grid; grid-template-columns: 130px 1fr 44px 96px; gap: 8px; align-items: center; font-size: 12px; margin: 4px 0; }
 .pol-row input[type=range] { width: 100%; accent-color: var(--accent); }
 .pol-row small { color: var(--sub); text-align: right; }

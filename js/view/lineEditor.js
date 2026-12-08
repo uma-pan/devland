@@ -30,6 +30,8 @@ function esc(s) {
 export function createLineEditor({ getGame, transitLayer, log, formatYen, formatPeople, onTransitChanged }) {
   let draft = null;
   let diagOpen = false;
+  let advOpen = false;
+  let listOpen = false;
   let lastMode = null; // 新規系統の種別（null＝鉄道、'bus'＝路線バス）
 
   const transit = () => getGame()?.world?.transit;
@@ -305,13 +307,15 @@ export function createLineEditor({ getGame, transitLayer, log, formatYen, format
         if (m === 'ferry') Object.assign(draft, { tph: 1, tphOff: 1, first: 7, last: 21 });
       }
     }
-    else if (act === 'diagram') diagOpen = !diagOpen;
+    else if (act === 'diagram') { diagOpen = !diagOpen; if (diagOpen) listOpen = false; }
+    else if (act === 'toggleAdv') { advOpen = !advOpen; if (advOpen) listOpen = false; }
+    else if (act === 'toggleList') { listOpen = !listOpen; if (listOpen) { advOpen = false; diagOpen = false; } }
     else if (act === 'even') evenGroup(d);
     else if (act === 'undo') d.stops.pop();
     else if (act === 'reverse') d.stops.reverse();
-    else if (act === 'clear') draft = null;
+    else if (act === 'clear') { draft = null; diagOpen = false; }
     else if (act === 'commit') { commit(); return true; }
-    else if (act === 'edit') edit(b.dataset.id);
+    else if (act === 'edit') { edit(b.dataset.id); listOpen = false; }
     else if (act === 'delete') { remove(b.dataset.id); return true; }
     redraw();
     return true;
@@ -348,6 +352,18 @@ export function createLineEditor({ getGame, transitLayer, log, formatYen, format
   }
 
   function handleInput(e) {
+    const sq = e.target.closest('[data-line-search]');
+    if (sq) {
+      const q = sq.value.trim().toLowerCase();
+      const panel = sq.closest('.ln-list-panel');
+      if (panel) {
+        panel.querySelectorAll('.ln-item').forEach((row) => {
+          const name = (row.dataset.lineName || '').toLowerCase();
+          row.hidden = !!q && !name.includes(q);
+        });
+      }
+      return true;
+    }
     const r = e.target.closest('[data-line-range]');
     if (r) {
       const out = r.parentElement?.querySelector('[data-range-out]');
@@ -391,15 +407,15 @@ export function createLineEditor({ getGame, transitLayer, log, formatYen, format
 
   function sig() {
     const t = transit();
-    return `${t?.version || 0}:${diagOpen ? 'D' : ''}:${draft ? JSON.stringify({ ...draft, name: undefined }) : ''}`;
+    return `${t?.version || 0}:${diagOpen ? 'D' : ''}${advOpen ? 'A' : ''}${listOpen ? 'L' : ''}:${draft ? JSON.stringify({ ...draft, name: undefined }) : ''}`;
   }
 
   function summaryHTML() {
     const d = draft;
-    if (isFerry(d) || (!d && lastMode === 'ferry')) return `<b>⛴️ 航路${d?.editId ? `の編集：${esc(d.name)}` : ''}</b>港（⚓）を順にクリックすると、港どうしを結ぶ定期航路になります。カーフェリーは旅客と自動車を運び、陸路でつながっていない街どうしを結びます。高速船は速いが定員が少なく運航費が高め。`;
-    if (isBus(d) || (!d && lastMode === 'bus')) return `<b>🚌 路線バス${d?.editId ? `の編集：${esc(d.name)}` : ''}</b>交差点や駅を順にクリックすると、一般道を通るバス路線になります（バス停は約400m間隔で自動配置）。できた経路をクリックするとバス停の追加・削除。駅前を通ると、バス停の周り（徒歩450m）から駅へ乗客を運び、駅勢圏が広がります。渋滞すると遅れます。`;
-    if (d?.editId) return `<b>🚃 系統の編集：${esc(d.name)}</b>駅をクリックで停車駅を追加（停車駅を再クリックで外す）。${d.express ? '快速は選んだ駅だけに停車し、ほかは通過します。' : '経路上の駅はすべて停車します。'}`;
-    return '<b>🚃 運行系統</b>駅を順にクリックして系統を作ります。系統が走っていない線路には列車が来ません。本数を増やすと待ち時間が減り輸送力が上がりますが、車両費がかさみます。「快速」にすると選んだ駅だけに止まって速くなります。';
+    if (isFerry(d) || (!d && lastMode === 'ferry')) return `<b>⛴️ 航路${d?.editId ? `の編集：${esc(d.name)}` : ''}</b>地図上の港（⚓）を順にクリックして寄港地を選択`;
+    if (isBus(d) || (!d && lastMode === 'bus')) return `<b>🚌 路線バス${d?.editId ? `の編集：${esc(d.name)}` : ''}</b>交差点や駅を順にクリックして経路を選択（経路上クリックでバス停増減）`;
+    if (d?.editId) return `<b>🚃 編集：${esc(d.name)}</b>地図上の駅をクリックで追加・再クリックで解除`;
+    return '<b>🚃 運行系統</b>地図上の駅を順にクリックして停車駅を選択（細かい本数・編成は「⚙ 詳細」で調整）';
   }
 
   // 区間ごとの混雑（断面輸送量 ÷ 輸送力）を停車駅間の帯で表示
@@ -481,6 +497,16 @@ export function createLineEditor({ getGame, transitLayer, log, formatYen, format
     } else if (p?.route) {
       info = `<div class="ln-info neg">${isBus(d) ? '一般道でつながっていません（高速道路はバスが走りません）' : isFerry(d) ? '寄港地はすべて港湾にしてください' : '停車駅の間で線路がつながっていません'}</div>`;
     }
+    let quickInfo = '';
+    if (p?.route?.valid) {
+      const r = p.route;
+      const mins = Math.round(r.timeMin || 0);
+      const timeTxt = mins >= 60 ? `${Math.floor(mins / 60)}時間${mins % 60}分` : `${mins}分`;
+      const stopCount = p.ferry ? `${r.ports.length}港` : p.bus ? `バス停${r.busStops.length}` : `${r.stations.length}駅${r.passed?.length ? `(${r.passed.length}通過)` : ''}`;
+      quickInfo = `<div class="ln-quick-info"><b>${r.lengthKm.toFixed(1)}km</b>・${timeTxt}・${stopCount}・${tphLabel(svcOf(d))}・運行費 <b>${formatYen(p.cost)}/年</b></div>`;
+    } else if (p?.route) {
+      quickInfo = `<div class="ln-quick-info neg">⚠ ${isBus(d) ? '一般道でつながっていません（高速道路はバスが走りません）' : isFerry(d) ? '寄港地はすべて港湾にしてください' : '停車駅の間で線路がつながっていません'}</div>`;
+    }
     const colors = LINE_COLORS.map((c) => `<button type="button" class="ln-color${c === d.color ? ' on' : ''}" data-line-act="color" data-v="${c}" style="background:${c}" title="${c}"></button>`).join('');
     const kind = p?.trainKind || 'rail';
     const stkSel = STOCKS[p?.stockId] || STOCKS[DEFAULT_STOCK_FOR_KIND[kind] || 'suburban'];
@@ -494,59 +520,84 @@ export function createLineEditor({ getGame, transitLayer, log, formatYen, format
     const hourSel = (key, val, [lo, hi]) => `<select data-line-range="${key}">${Array.from({ length: hi - lo + 1 }, (_, i) => lo + i)
       .map((h) => `<option value="${h}"${h === val ? ' selected' : ''}>${hourLabel(h)}</option>`).join('')}</select>`;
     const svc = svcOf(d);
-    // 時間帯別の運転本数（trainsworld のダイヤ設定のように一日の流れを見える化）
-    const maxT = Math.max(d.tph, d.tphOff ?? 0, 1);
-    const bars = [];
-    for (let h = 4; h < 26; h++) {
-      const t = tphAtHour(svc, h);
-      const peak = PEAK_HOURS.includes(h % 24);
-      bars.push(`<i class="${t ? (peak ? 'pk' : '') : 'off'}" style="height:${t ? Math.max(8, (t / maxT) * 100) : 4}%;${t ? `background:${d.color}` : ''}" title="${hourLabel(h)}台：${t ? `${t}本（${headwayLabel(t)}）` : '運休'}"></i>`);
+    let advPanel = '';
+    if (advOpen) {
+      // 時間帯別の運転本数（trainsworld のダイヤ設定のように一日の流れを見える化）
+      const maxT = Math.max(d.tph, d.tphOff ?? 0, 1);
+      const bars = [];
+      for (let h = 4; h < 26; h++) {
+        const th = tphAtHour(svc, h);
+        const peak = PEAK_HOURS.includes(h % 24);
+        bars.push(`<i class="${th ? (peak ? 'pk' : '') : 'off'}" style="height:${th ? Math.max(8, (th / maxT) * 100) : 4}%;${th ? `background:${d.color}` : ''}" title="${hourLabel(h)}台：${th ? `${th}本（${headwayLabel(th)}）` : '運休'}"></i>`);
+      }
+      const hours = (svc.last - svc.first);
+      const svcBox = `<div class="ln-svc">
+        <div class="ln-row"><span class="dd-lbl" title="朝7〜9時・夕17〜19時">ラッシュ時</span>${slider('tph', d.tph, TPH_MIN, TPH_MAX, 1, d.tph, 1)}</div>
+        <div class="ln-row"><span class="dd-lbl">日中・夜間</span>${d.tphOff == null
+          ? `<span class="muted small">ラッシュ時と同じ</span> <button type="button" class="mini-btn" data-line-act="split" title="昼間や夜は本数を減らして車両費を節約">日中の本数を分ける</button>`
+          : `${slider('tphOff', d.tphOff, TPH_MIN, TPH_MAX, 1, d.tphOff, 1)} <button type="button" class="mini-btn" data-line-act="split" title="終日同じ本数に戻す">終日同じに</button>`}</div>
+        <div class="ln-row"><span class="dd-lbl">運転時間</span>始発 ${hourSel('first', svc.first, FIRST_HOUR_RANGE)} 〜 終電 ${hourSel('last', svc.last, LAST_HOUR_RANGE)} <small class="muted">（${hours}時間・1日 片道${p?.daily ?? dailyTrains(svc)}本）</small></div>
+        <div class="tt-chart" title="時間帯別の運転本数（濃い色＝ラッシュ時）">${bars.join('')}</div>
+        <div class="tt-axis"><span>4時</span><span>12時</span><span>20時</span><span>翌1時</span></div>
+        ${nonRail(d) ? '' : `<div class="ln-row"><span class="dd-lbl">編成</span>${slider('cars', cars, 1, cs.max, 1, cars, 1)}<small class="muted">（標準${cs.base}${cs.unit}）</small></div>`}
+        <div class="ln-row"><span class="dd-lbl" title="運賃体系（経営パネル）の運賃に掛ける割増・割引">割増・割引</span>${slider('fare', Math.round(d.fare * 100), FARE_MIN * 100, FARE_MAX * 100, 5, Math.round(d.fare * 100), 5)}<small class="muted">（標準100%）</small></div>
+        <div class="ln-row"><span class="dd-lbl">プリセット</span><div class="seg">${Object.entries(PRESETS).map(([k, v]) => `<button type="button" data-line-act="preset" data-v="${k}" title="${v.title}">${v.label}</button>`).join('')}</div></div>
+      </div>`;
+      const extraRows = `${p?.allowed ? `<div class="ln-row"><span class="dd-lbl">車種</span><select data-line-range="stock">${p.allowed.map((k) => `<option value="${k}"${k === p.stockId ? ' selected' : ''}>${STOCKS[k].name}（${STOCKS[k].vmax}km/h・${STOCKS[k].capPerCar}人/${STOCKS[k].unit}）</option>`).join('')}</select></div>` : ''}
+        ${SERVICE_TYPES[d.svcType]?.surcharge ? `<div class="ln-row"><span class="dd-lbl" title="特急料金・ライナー券。収入は増えるが、乗客は運賃が高いほど避ける">料金券</span>${slider('surcharge', Math.round((d.surcharge ?? DEFAULT_SURCHARGE[d.svcType] ?? 0) * 100), 0, SURCHARGE_MAX * 100, 10, Math.round((d.surcharge ?? DEFAULT_SURCHARGE[d.svcType] ?? 0) * 100), 10)}<small class="muted">（運賃への上乗せ）</small></div>` : ''}
+        ${nonRail(d) ? '' : (() => {
+          const groups = [...new Set((t.all() || []).map((l) => l.group).filter(Boolean))];
+          const mates = groupMates(d);
+          const ev = mates.length && d.editId ? headwayEvenness([...mates, { ...t.get(d.editId), tph: d.tph, offsetMin: d.offsetMin || 0 }]) : null;
+          return `<div class="ln-row"><span class="dd-lbl" title="本線・区間運転・支線直通などをまとめて、損益・本数・発車間隔を比べる">グループ</span><input class="ln-name ln-group" data-line-group="1" list="lnGroups" maxlength="40" placeholder="例：本線系統（空欄＝なし）" value="${esc(d.group || '')}"><datalist id="lnGroups">${groups.map((x) => `<option value="${esc(x)}">`).join('')}</datalist>
+            ${mates.length ? `<small class="muted">同じグループ ${mates.length} 系統${ev ? `・共通駅の等間隔度 <b class="${ev.evenness < 0.5 ? 'neg' : 'pos'}">${Math.round(ev.evenness * 100)}%</b>（最大${Math.round(ev.maxGap)}分あく）` : ''}</small> <button type="button" class="mini-btn" data-line-act="even" title="グループの発車時刻を等間隔になるようにずらす">🕒 等間隔に揃える</button>` : ''}</div>
+            <div class="ln-row"><span class="dd-lbl" title="始発駅の発車時刻を毎時何分ずらすか（ダイヤグラムに反映）">発車のずらし</span>${slider('offset', d.offsetMin || 0, 0, 59, 1, d.offsetMin || 0, 1)}</div>`;
+        })()}`;
+      advPanel = `<div class="ln-drawer-body">${svcBox}${extraRows}${info}${sectionLoadHTML(d)}</div>`;
     }
-    const hours = (svc.last - svc.first);
-    const svcBox = `<div class="ln-svc">
-      <div class="ln-row"><span class="dd-lbl" title="朝7〜9時・夕17〜19時">ラッシュ時</span>${slider('tph', d.tph, TPH_MIN, TPH_MAX, 1, d.tph, 1)}</div>
-      <div class="ln-row"><span class="dd-lbl">日中・夜間</span>${d.tphOff == null
-        ? `<span class="muted small">ラッシュ時と同じ</span> <button type="button" class="mini-btn" data-line-act="split" title="昼間や夜は本数を減らして車両費を節約">日中の本数を分ける</button>`
-        : `${slider('tphOff', d.tphOff, TPH_MIN, TPH_MAX, 1, d.tphOff, 1)} <button type="button" class="mini-btn" data-line-act="split" title="終日同じ本数に戻す">終日同じに</button>`}</div>
-      <div class="ln-row"><span class="dd-lbl">運転時間</span>始発 ${hourSel('first', svc.first, FIRST_HOUR_RANGE)} 〜 終電 ${hourSel('last', svc.last, LAST_HOUR_RANGE)} <small class="muted">（${hours}時間・1日 片道${p?.daily ?? dailyTrains(svc)}本）</small></div>
-      <div class="tt-chart" title="時間帯別の運転本数（濃い色＝ラッシュ時）">${bars.join('')}</div>
-      <div class="tt-axis"><span>4時</span><span>12時</span><span>20時</span><span>翌1時</span></div>
-      ${nonRail(d) ? '' : `<div class="ln-row"><span class="dd-lbl">編成</span>${slider('cars', cars, 1, cs.max, 1, cars, 1)}<small class="muted">（標準${cs.base}${cs.unit}）</small></div>`}
-      <div class="ln-row"><span class="dd-lbl" title="運賃体系（経営パネル）の運賃に掛ける割増・割引">割増・割引</span>${slider('fare', Math.round(d.fare * 100), FARE_MIN * 100, FARE_MAX * 100, 5, Math.round(d.fare * 100), 5)}<small class="muted">（標準100%）</small></div>
-      <div class="ln-row"><span class="dd-lbl">プリセット</span><div class="seg">${Object.entries(PRESETS).map(([k, v]) => `<button type="button" data-line-act="preset" data-v="${k}" title="${v.title}">${v.label}</button>`).join('')}</div></div>
-    </div>`;
+    const diagPanel = diagOpen && p?.route?.valid && !p.bus && !p.ferry
+      ? `<div class="ln-drawer-body"><div class="dg-box"><div class="dd-lbl">📈 ダイヤグラム（ラッシュ時の1時間・実線＝下り／破線＝上り・${d.tph}本/時・${SERVICE_TYPES[d.svcType || (d.express ? 'rapid' : 'local')].short}）</div>${diagramSVG(g, p.route, { tph: d.tph, color: d.color, overtakes: diagOvertakes(d), offsetMin: d.offsetMin || 0, others: groupMates(d).map((l) => ({ route: l.route, tph: l.tph, color: l.color, offsetMin: l.offsetMin || 0 })) })}${diagOvertakes(d).length ? '<p class="muted small"><span style="color:#ef4444">■</span> 追い越せず遅い列車の後ろを走る区間。途中駅を 2 面 4 線（待避線）にすると解消します</p>' : ''}</div></div>`
+      : '';
+    let listPanel = '';
+    if (listOpen) {
+      const list = t.all().map((l) => `<div class="ln-item${draft?.editId === l.id ? ' on' : ''}${l.valid === false ? ' bad' : ''}" data-line-name="${esc(l.name)}">
+          <i style="background:${l.color}"${l.mode === 'bus' ? ' class="bus" title="路線バス"' : ''}></i><input type="text" class="ln-item-name" data-line-rename="${esc(l.id)}" value="${esc(l.name)}" maxlength="24" title="系統名（クリックして変更・Enterで確定）">
+          <small>${l.valid === false ? '⚠ 不通' : `${(l.route?.lengthKm || 0).toFixed(1)}km・${tphLabel(l)}`}</small>
+          <button type="button" class="mini-btn" data-line-act="edit" data-id="${esc(l.id)}">編集</button>
+          <button type="button" class="mini-btn" data-line-act="delete" data-id="${esc(l.id)}" title="廃止">✕</button>
+        </div>`).join('');
+      listPanel = `<div class="ln-list-panel">
+        <div class="ln-list-head"><span class="dd-lbl">運行中の系統（${t.size}）</span><input type="search" class="ln-search" data-line-search="1" placeholder="系統名で絞り込み…"></div>
+        <div class="ln-list-scroll">${list || '<p class="muted small">まだ系統がありません</p>'}</div>
+      </div>`;
+    }
+    const modeSeg = d.editId ? '' : `<div class="seg ln-seg-compact"><button type="button" data-line-act="mode" data-v="rail" class="${nonRail(d) ? '' : 'on'}">🚃 鉄道</button><button type="button" data-line-act="mode" data-v="bus" class="${isBus(d) ? 'on' : ''}">🚌 バス</button><button type="button" data-line-act="mode" data-v="ferry" class="${isFerry(d) ? 'on' : ''}">⛴️ 航路</button></div>`;
+    const svcSeg = nonRail(d) ? '' : `<div class="seg ln-seg-compact">${SERVICE_TYPE_IDS.map((k) => `<button type="button" data-line-act="svc" data-v="${k}" class="${(d.svcType || (d.express ? 'rapid' : 'local')) === k ? 'on' : ''}" title="${SERVICE_TYPES[k].stopsAll ? '経路上の駅すべてに停車' : 'クリックした駅だけに停車して所要時間を短縮'}">${SERVICE_TYPES[k].short || SERVICE_TYPES[k].name}</button>`).join('')}</div>`;
     const editor = `<div class="ln-editor">
-      <div class="ln-row"><input data-line-input="1" class="ln-name" maxlength="24" placeholder="系統名（空欄で自動）" value="${esc(d.name)}"><div class="ln-colors">${colors}</div></div>
-      ${d.editId ? '' : `<div class="ln-row"><span class="dd-lbl">乗り物</span><div class="seg"><button type="button" data-line-act="mode" data-v="rail" class="${nonRail(d) ? '' : 'on'}">🚃 鉄道</button><button type="button" data-line-act="mode" data-v="bus" class="${isBus(d) ? 'on' : ''}">🚌 路線バス</button><button type="button" data-line-act="mode" data-v="ferry" class="${isFerry(d) ? 'on' : ''}">⛴️ 航路</button></div></div>`}
-      <div class="ln-stops">${stopChips}</div>
-      ${svcBox}
-      ${nonRail(d) ? '' : `<div class="ln-row"><span class="dd-lbl">種別</span><div class="seg">${SERVICE_TYPE_IDS.map((k) => `<button type="button" data-line-act="svc" data-v="${k}" class="${(d.svcType || (d.express ? 'rapid' : 'local')) === k ? 'on' : ''}" title="${SERVICE_TYPES[k].stopsAll ? '経路上の駅すべてに停車' : 'クリックした駅だけに停車して所要時間を短縮'}${SERVICE_TYPES[k].surcharge ? '・料金券（運賃に上乗せ）を取れる' : ''}">${SERVICE_TYPES[k].name}</button>`).join('')}</div></div>`}
-      ${p?.allowed ? `<div class="ln-row"><span class="dd-lbl">車種</span><select data-line-range="stock">${p.allowed.map((k) => `<option value="${k}"${k === p.stockId ? ' selected' : ''}>${STOCKS[k].name}（${STOCKS[k].vmax}km/h・${STOCKS[k].capPerCar}人/${STOCKS[k].unit}）</option>`).join('')}</select></div>` : ''}
-      ${SERVICE_TYPES[d.svcType]?.surcharge ? `<div class="ln-row"><span class="dd-lbl" title="特急料金・ライナー券。収入は増えるが、乗客は運賃が高いほど避ける">料金券</span>${slider('surcharge', Math.round((d.surcharge ?? DEFAULT_SURCHARGE[d.svcType] ?? 0) * 100), 0, SURCHARGE_MAX * 100, 10, Math.round((d.surcharge ?? DEFAULT_SURCHARGE[d.svcType] ?? 0) * 100), 10)}<small class="muted">（運賃への上乗せ）</small></div>` : ''}
-      ${nonRail(d) ? '' : (() => {
-        const groups = [...new Set((t.all() || []).map((l) => l.group).filter(Boolean))];
-        const mates = groupMates(d);
-        const ev = mates.length && d.editId ? headwayEvenness([...mates, { ...t.get(d.editId), tph: d.tph, offsetMin: d.offsetMin || 0 }]) : null;
-        return `<div class="ln-row"><span class="dd-lbl" title="本線・区間運転・支線直通などをまとめて、損益・本数・発車間隔を比べる">グループ</span><input class="ln-name ln-group" data-line-group="1" list="lnGroups" maxlength="40" placeholder="例：本線系統（空欄＝なし）" value="${esc(d.group || '')}"><datalist id="lnGroups">${groups.map((x) => `<option value="${esc(x)}">`).join('')}</datalist>
-          ${mates.length ? `<small class="muted">同じグループ ${mates.length} 系統${ev ? `・共通駅の等間隔度 <b class="${ev.evenness < 0.5 ? 'neg' : 'pos'}">${Math.round(ev.evenness * 100)}%</b>（最大${Math.round(ev.maxGap)}分あく）` : ''}</small> <button type="button" class="mini-btn" data-line-act="even" title="グループの発車時刻を等間隔になるようにずらす">🕒 等間隔に揃える</button>` : ''}</div>
-          <div class="ln-row"><span class="dd-lbl" title="始発駅の発車時刻を毎時何分ずらすか（ダイヤグラムに反映）">発車のずらし</span>${slider('offset', d.offsetMin || 0, 0, 59, 1, d.offsetMin || 0, 1)}</div>`;
-      })()}
-      ${info}${diagOpen && p?.route?.valid && !p.bus && !p.ferry ? `<div class="dg-box"><div class="dd-lbl">📈 ダイヤグラム（ラッシュ時の1時間・実線＝下り／破線＝上り・${d.tph}本/時・${SERVICE_TYPES[d.svcType || (d.express ? 'rapid' : 'local')].short}）</div>${diagramSVG(g, p.route, { tph: d.tph, color: d.color, overtakes: diagOvertakes(d), offsetMin: d.offsetMin || 0, others: groupMates(d).map((l) => ({ route: l.route, tph: l.tph, color: l.color, offsetMin: l.offsetMin || 0 })) })}${diagOvertakes(d).length ? '<p class="muted small"><span style="color:#ef4444">■</span> 追い越せず遅い列車の後ろを走る区間。途中駅を 2 面 4 線（待避線）にすると解消します</p>' : ''}</div>` : ''}${sectionLoadHTML(d)}
-      <div class="ln-row ln-actions">
-        <button type="button" class="mini-btn" data-line-act="undo"${d.stops.length ? '' : ' disabled'}>↶ 1駅戻す</button>
-        <button type="button" class="mini-btn" data-line-act="reverse"${d.stops.length > 1 ? '' : ' disabled'}>⇄ 反転</button>
-        ${nonRail(d) ? '' : `<button type="button" class="mini-btn${diagOpen ? ' on' : ''}" data-line-act="diagram"${p?.route?.valid ? '' : ' disabled'}>📈 ダイヤ</button>`}
-        <button type="button" class="mini-btn" data-line-act="clear">${d.editId ? '編集をやめる' : 'クリア'}</button>
-        <button type="button" class="ln-commit" data-line-act="commit"${p?.route?.valid ? '' : ' disabled'}>${d.editId ? '変更を保存' : '✓ 運行開始'}</button>
+      ${advPanel}${diagPanel}${listPanel}
+      <div class="ln-row ln-top-bar">
+        ${modeSeg}
+        ${svcSeg}
+        <input data-line-input="1" class="ln-name" maxlength="24" placeholder="系統名（空欄で自動）" value="${esc(d.name)}">
+        <div class="ln-colors">${colors}</div>
+        <div class="ln-toggles">
+          <button type="button" class="mini-btn ln-tab-btn${advOpen ? ' on' : ''}" data-line-act="toggleAdv" title="本数・編成・運賃・ダイヤ設定を開閉">⚙ 詳細 <small>${d.tph}本/時</small></button>
+          <button type="button" class="mini-btn ln-tab-btn${listOpen ? ' on' : ''}" data-line-act="toggleList" title="運行中の系統一覧を開閉">📋 一覧 <small>${t.size}</small></button>
+        </div>
       </div>
+      <div class="ln-row ln-stops-bar">
+        <div class="ln-stops">${stopChips}</div>
+        <div class="ln-actions">
+          <button type="button" class="mini-btn" data-line-act="undo"${d.stops.length ? '' : ' disabled'} title="直前の駅を取り消す">↶ 戻す</button>
+          <button type="button" class="mini-btn" data-line-act="reverse"${d.stops.length > 1 ? '' : ' disabled'} title="駅順を反転">⇄</button>
+          ${nonRail(d) ? '' : `<button type="button" class="mini-btn${diagOpen ? ' on' : ''}" data-line-act="diagram"${p?.route?.valid ? '' : ' disabled'} title="ダイヤグラムを表示">📈</button>`}
+          <button type="button" class="mini-btn" data-line-act="clear">${d.editId ? '中止' : 'クリア'}</button>
+          <button type="button" class="ln-commit" data-line-act="commit"${p?.route?.valid ? '' : ' disabled'}>${d.editId ? '変更を保存' : '✓ 運行開始'}</button>
+        </div>
+      </div>
+      ${quickInfo}
     </div>`;
-    const list = t.all().map((l) => `<div class="ln-item${draft?.editId === l.id ? ' on' : ''}${l.valid === false ? ' bad' : ''}">
-        <i style="background:${l.color}"${l.mode === 'bus' ? ' class="bus" title="路線バス"' : ''}></i><input type="text" class="ln-item-name" data-line-rename="${esc(l.id)}" value="${esc(l.name)}" maxlength="24" title="系統名（クリックして変更・Enterで確定）">
-        <small>${l.valid === false ? '⚠ 不通' : `${(l.route?.lengthKm || 0).toFixed(1)}km・${tphLabel(l)}`}</small>
-        <button type="button" class="mini-btn" data-line-act="edit" data-id="${esc(l.id)}">編集</button>
-        <button type="button" class="mini-btn" data-line-act="delete" data-id="${esc(l.id)}" title="廃止">✕</button>
-      </div>`).join('');
-    return `<div class="ln-wrap">${editor}<div class="ln-list"><div class="dd-lbl">運行中の系統（${t.size}）</div>${list || '<p class="muted small">まだ系統がありません</p>'}</div></div>`;
+    return `<div class="ln-wrap">${editor}</div>`;
   }
 
   return {
@@ -560,7 +611,7 @@ export function createLineEditor({ getGame, transitLayer, log, formatYen, format
     sig,
     summaryHTML,
     cardsHTML,
-    reset() { draft = null; redraw(); },
+    reset() { draft = null; diagOpen = false; advOpen = false; listOpen = false; redraw(); },
     hasDraft: () => !!draft,
     routeClick,
     mode: () => (draft ? draft.mode || 'rail' : lastMode || 'rail'),
