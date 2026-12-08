@@ -1030,30 +1030,49 @@ body.dock-drawer-compact #loading { bottom: 132px; }
 .policy-card em { font-style: normal; font-size: 11px; color: #0f766e; font-weight: 600; }
 .policy-card .pc-cost { font-size: 11px; color: var(--sub); }
 .policy-card.on .pc-cost b { color: #16a34a; }
-/* ---------- 年度末レポート ---------- */
-.year-report { position: fixed; right: 12px; top: 50%; transform: translate(16px, -50%); opacity: 0; transition: opacity .25s, transform .25s; z-index: 57; width: 340px; }
-.year-report.show { opacity: 1; transform: translate(0, -50%); }
+/* ---------- 都市評価（右下常駐ミニバッジ＋任意詳細ポップオーバー） ---------- */
+.year-report { position: fixed; right: 10px; bottom: 150px; z-index: 12; display: flex; flex-direction: column; align-items: flex-end; }
 .year-report[hidden] { display: none; }
+.yr-pill {
+  display: inline-flex; align-items: center; gap: 6px; padding: 4px 9px 4px 5px;
+  border-radius: 10px; border: 1px solid rgba(15, 23, 42, 0.14);
+  background: rgba(255, 255, 255, 0.92); backdrop-filter: blur(8px);
+  box-shadow: 0 2px 8px rgba(15, 23, 42, 0.12); color: var(--ink);
+  transition: transform .12s, box-shadow .12s, border-color .12s;
+}
+.yr-pill:hover { border-color: rgba(37, 99, 235, 0.45); box-shadow: 0 4px 12px rgba(15, 23, 42, 0.16); }
+.yr-pill-g {
+  width: 24px; height: 24px; border-radius: 7px; flex: none;
+  display: flex; align-items: center; justify-content: center;
+  font-size: 13px; font-weight: 900; color: #fff; line-height: 1;
+}
+.yr-pill-meta { display: flex; flex-direction: column; align-items: flex-start; line-height: 1.15; }
+.yr-pill-meta b { font-size: 11px; font-weight: 700; }
+.yr-pill-meta small { font-size: 10px; color: var(--sub); font-variant-numeric: tabular-nums; }
+.yr-popover { position: absolute; right: 0; bottom: calc(100% + 8px); width: 320px; max-width: calc(100vw - 24px); z-index: 57; }
+.yr-popover[hidden] { display: none; }
 .yr-card { background: var(--panel); border: 1px solid var(--line); border-radius: 14px; box-shadow: 0 14px 34px rgba(35,32,46,.22); padding: 12px 14px; }
 .yr-head { display: flex; align-items: center; gap: 10px; }
 .yr-head > div:first-child { flex: 1; display: flex; flex-direction: column; }
 .yr-head small { color: var(--sub); font-size: 11px; }
-.yr-head b { font-size: 17px; }
+.yr-head b { font-size: 15px; }
 .yr-grade { display: flex; flex-direction: column; align-items: center; border-radius: 10px; padding: 2px 10px; color: #fff; }
-.yr-grade span { font-size: 24px; font-weight: 900; line-height: 1.1; }
+.yr-grade span { font-size: 22px; font-weight: 900; line-height: 1.1; }
 .yr-grade small { color: rgba(255,255,255,.9) !important; font-size: 10px; }
-.g-S { background: linear-gradient(135deg, #f59e0b, #ec4899); } .g-A { background: #16a34a; } .g-B { background: #0ea5e9; } .g-C { background: #a3a3a3; } .g-D { background: #ef4444; }
+.g-S { background: linear-gradient(135deg, #f59e0b, #ec4899); } .g-A { background: #16a34a; } .g-B { background: #0ea5e9; } .g-C { background: #64748b; } .g-D { background: #ef4444; }
 .yr-x { border: 0; background: none; color: var(--sub); align-self: flex-start; }
 .yr-kpis { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; margin: 10px 0 8px; }
 .yr-kpis > div { background: var(--bg); border-radius: 8px; padding: 6px 8px; display: flex; flex-direction: column; }
 .yr-kpis span { font-size: 10px; color: var(--sub); }
-.yr-kpis b { font-size: 14px; }
+.yr-kpis b { font-size: 13px; }
 .yr-kpis small { font-size: 10px; color: var(--sub); }
 .yr-kpis small.plus { color: #16a34a; } .yr-kpis small.minus { color: #dc2626; }
 .yr-line { font-size: 12px; margin-bottom: 6px; }
 .yr-line i { display: inline-block; width: 10px; height: 10px; border-radius: 3px; margin: 0 4px; vertical-align: -1px; }
 .yr-hints small { color: var(--sub); font-size: 11px; }
 .yr-hints p { margin: 3px 0; font-size: 12px; line-height: 1.5; }
+:root[data-theme="dark"] .yr-pill { background: rgba(23, 28, 44, 0.92); border-color: var(--line); box-shadow: 0 2px 10px rgba(0, 0, 0, 0.45); }
+@media (max-width: 760px) { .year-report { right: 8px; bottom: calc(var(--sheet-h, 100px) + 128px); } }
 .fare-pop { pointer-events: none; font-weight: 800; font-size: 12px; color: #b45309; text-shadow: 0 0 3px #fff, 0 0 3px #fff, 0 0 6px #fff; animation: farePop 1.7s ease-out forwards; white-space: nowrap; }
 .fare-pop.big { font-size: 14px; color: #d97706; }
 @keyframes farePop { 0% { opacity: 0; transform: translateY(6px) scale(.8); } 15% { opacity: 1; transform: translateY(0) scale(1.08); } 70% { opacity: 1; } 100% { opacity: 0; transform: translateY(-26px) scale(1); } }

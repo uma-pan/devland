@@ -362,6 +362,7 @@ function labelClassFor(kind) {
 }
 
 let layerFilter = null;
+let yearReport = null;
 
 function refreshLabels() {
   if (!game) return;
@@ -576,6 +577,7 @@ function refreshTop() {
       }
     }
   }
+  yearReport?.refresh();
 }
 
 // ---------- モバイルボトムシート & 動的レイアウト計測 ----------
@@ -1737,7 +1739,7 @@ vehicles.setOnFollow((info) => {
   el.hidden = false;
 });
 $('followChip')?.addEventListener('click', (e) => { if (e.target.closest('[data-stop-follow]')) vehicles.stopFollow(); });
-const yearReport = createYearReport({ rootEl: $('yearReport'), getGame: () => game, startYear: START_YEAR, formatYen: yen, formatPeople: people });
+yearReport = createYearReport({ rootEl: $('yearReport'), getGame: () => game, startYear: START_YEAR, formatYen: yen, formatPeople: people });
 const farePops = createFarePops({ map, maplibregl, getGame: () => game, isActive: () => speed > 0 && vehicles.isEnabled() });
 farePops.start();
 const demandLayer = createDemandLayer(map, { legendEl: $('demandLegend'), formatPeople: people });
@@ -2154,6 +2156,8 @@ window.addEventListener('keydown', (e) => {
     govPanel.toggle();
   } else if (e.key === 'Escape' && layerFilter?.isOpen()) {
     layerFilter.setOpen(false);
+  } else if (e.key === 'Escape' && yearReport?.isOpen()) {
+    yearReport.hide();
   } else if (e.key === 'Escape' && dashboard.isOpen()) {
     dashboard.setOpen(false);
   } else if (e.key === 'Escape' && govPanel.isOpen()) {
@@ -2350,6 +2354,7 @@ function resetViewState() {
   tools.clearHistory();
   dashboard.setOpen(false);
   govPanel.setOpen(false);
+  yearReport?.hide();
   if (timelapse.isOpen()) timelapse.setOpen(false);
   vehicles.reset();
   lineEditor.reset();

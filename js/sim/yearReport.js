@@ -9,22 +9,18 @@ const GRADES = [
   { min: 0, g: 'D', label: '要改善' },
 ];
 
-export function buildYearReport(game, { startYear = 2026 } = {}) {
+export function evaluateCityGrade(game) {
+  if (!game) return null;
   const hist = game.history || [];
-  if (hist.length < 2) return null;
-  const now = hist[hist.length - 1];
-  const prev = hist[Math.max(0, hist.length - 13)];
   const s = game.stats || {};
-  const popGrowth = prev.pop > 0 ? (now.pop - prev.pop) / prev.pop : (now.pop > 0 ? 1 : 0);
+  const now = hist.length ? hist[hist.length - 1] : { pop: s.pop || 0, money: game.money ?? 0 };
+  const prev = hist.length >= 2 ? hist[Math.max(0, hist.length - 13)] : now;
+  const popGrowth = hist.length >= 2
+    ? (prev.pop > 0 ? (now.pop - prev.pop) / prev.pop : (now.pop > 0 ? 1 : 0))
+    : 0;
   const moneyDelta = (now.money ?? 0) - (prev.money ?? 0);
   const railShare = (s.modeShare?.rail || 0) + (s.modeShare?.shinkansen || 0);
   const happy = game.satisfaction?.overall || 0;
-  const lines = (game.lines || []).filter((l) => l.lineId && l.valid);
-  const sorted = [...lines].sort((a, b) => b.profit - a.profit);
-  const best = sorted[0] || null;
-  const worst = sorted.length > 1 && sorted[sorted.length - 1].profit < 0 ? sorted[sorted.length - 1] : null;
-
-  // 評価：人口成長・財政・満足度・鉄道分担率の合成スコア
   const score = Math.round(
     Math.min(30, Math.max(0, popGrowth * 120)) +
     (s.netIncome > 0 ? 25 : s.netIncome === 0 ? 12 : 0) +
@@ -32,6 +28,21 @@ export function buildYearReport(game, { startYear = 2026 } = {}) {
     Math.min(20, railShare * 50),
   );
   const grade = GRADES.find((x) => score >= x.min);
+  return { score, grade, pop: now.pop, popPrev: prev.pop, popGrowth, netIncome: s.netIncome || 0, moneyDelta, happy, railShare };
+}
+
+export function buildYearReport(game, { startYear = 2026 } = {}) {
+  const hist = game.history || [];
+  if (hist.length < 2) return null;
+  const ev = evaluateCityGrade(game);
+  const s = game.stats || {};
+  const { popGrowth, moneyDelta, railShare, happy, score, grade } = ev;
+  const now = hist[hist.length - 1];
+  const prev = hist[Math.max(0, hist.length - 13)];
+  const lines = (game.lines || []).filter((l) => l.lineId && l.valid);
+  const sorted = [...lines].sort((a, b) => b.profit - a.profit);
+  const best = sorted[0] || null;
+  const worst = sorted.length > 1 && sorted[sorted.length - 1].profit < 0 ? sorted[sorted.length - 1] : null;
 
   // 次の一手
   const hints = [];
