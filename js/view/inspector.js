@@ -2,7 +2,7 @@
 import { renderStationODHTML } from './stationOD.js';
 import { SERVICE_TYPES, SERVICE_IDS, effectiveCoverage } from '../model/services.js';
 import { getRegion } from '../config/regions.js';
-import { INFRA_EDGES, INFRA_NODES, INFRA_GRADES, INFRA_GRADE_KEYS, ROAD_EDGE_KINDS, RAIL_EDGE_KINDS, MESH_ZONES, levelLabel } from '../config/constants.js';
+import { INFRA_EDGES, INFRA_NODES, INFRA_GRADES, INFRA_GRADE_KEYS, ROAD_EDGE_KINDS, RAIL_EDGE_KINDS, MESH_ZONES, START_YEAR, levelLabel } from '../config/constants.js';
 import { SPECIAL_BUILDINGS } from '../config/buildings.js';
 import { UTILITY_TYPES } from '../model/utilities.js';
 import { BUILDING_STATUS, targetLevel } from '../model/buildingLevel.js';
@@ -25,6 +25,7 @@ import { ROAD_EXTRAS, ROAD_EXTRA_IDS, extraAllowed, hasExtra, extraCost, EXTRA_U
 import { MODULES, modulesFor, hasModule } from '../model/modules.js';
 import { MAX_FLIGHTS, SEATS_PER_FLIGHT, refFare } from '../model/airRoutes.js';
 import { PASSAGE_KINDS, passageCandidates, passageEndpointOk, passageLengthKm, passageTimeMin, walkTransferMin } from '../model/passages.js';
+import { summarizePlayerDev } from '../model/playerDev.js';
 
 // 一方通行の切り替え・向きの反転（ランプは既定で一方通行）
 function renderOneway(g, e) {
@@ -549,7 +550,36 @@ export function renderInspector({ el, game, selected, formatYen, formatPeople, o
     const crossingTotal = g.getCrossings ? g.getCrossings().length : 0;
     const { municipalities } = aggregateAdminStats(mesh, g, game.world.originMode);
     const topMunis = municipalities.slice(0, 6);
-    el.innerHTML = `<h3>${esc(region.name)}</h3><dl>
+    const pdev = summarizePlayerDev(game, { startYear: START_YEAR });
+    const pt = pdev.totals;
+    const pdevCard = pdev.hasAny
+      ? `<div class="pdev-side-card">
+          <div class="pdev-side-head">
+            <b>🏗️ あなたの開発成果</b>
+            <div class="pdev-side-btns">
+              <button type="button" class="mini-btn" data-open-playerdev-overlay="1" title="地図上であなたが開発したエリアだけを色分け強調">🗺️ 強調</button>
+              <button type="button" class="mini-btn" data-open-dashboard="1" title="統計ダッシュボードで開発エリア・駅・系統の詳細を見る">📊 詳細</button>
+            </div>
+          </div>
+          <div class="pdev-side-kpis">
+            <div><span>開拓人口</span><b class="${pt.popDelta > 0 ? 'plus' : ''}">${pt.popDelta >= 0 ? '+' : ''}${formatPeople(pt.popDelta)}</b></div>
+            <div><span>開拓GDP</span><b>${formatYen(pt.gdp)}</b></div>
+            <div><span>開拓面積</span><b>${pt.areaKm2.toFixed(2)} km²</b></div>
+            <div><span>新設インフラ</span><b>道${pt.roadKm.toFixed(1)} / 鉄${pt.railKm.toFixed(1)}km</b></div>
+          </div>
+          ${pt.nodeCount || pt.lineCount || pt.buildingCount ? `<div class="pdev-side-meta">新設：駅/IC <b>${pt.nodeCount}</b>・系統 <b>${pt.lineCount}</b>・施設 <b>${pt.buildingCount}</b>${pt.nodeRidership ? `（駅乗降 ${formatPeople(pt.nodeRidership)}/日）` : ''}</div>` : ''}
+          ${pdev.areas.length ? `<ol class="rank pdev-side-list">${pdev.areas.slice(0, 5).map((a) =>
+            `<li data-muni-lon="${a.centerLL[0]}" data-muni-lat="${a.centerLL[1]}" title="${esc(a.sinceLabel)}〜・${a.cells}セル・開発度${Math.round(a.avgDev * 100)}%">
+              <span>${a.isDistrict ? `<i class="pdev-dot" style="background:${esc(a.color)}"></i>` : ''}${esc(a.name)} <small class="muted">${a.areaKm2.toFixed(1)}km²</small></span>
+              <b class="${a.popDelta > 0 ? 'plus' : ''}">${a.popDelta >= 0 ? '+' : ''}${formatPeople(a.popDelta)}</b>
+            </li>`
+          ).join('')}</ol>` : ''}
+        </div>`
+      : `<div class="pdev-side-card empty">
+          <b>🏗️ あなたの開発成果</b>
+          <p class="muted small" style="margin:3px 0 0">更地に用途地域（5）・路線・駅を配置すると、ここと統計画面にあなたの開拓人口・GDP・成長エリアが自動集計されます。</p>
+        </div>`;
+    el.innerHTML = `${pdevCard}<h3>${esc(region.name)}</h3><dl>
       <dt>夜間 / 昼間人口</dt><dd>${formatPeople(s.pop)} / ${formatPeople(s.dayPop)}</dd>
       <dt>総従業者</dt><dd>${formatPeople(s.jobs)}</dd>
       <dt>地域GDP</dt><dd>${formatYen(s.gdp || 0)}</dd>
@@ -721,9 +751,13 @@ export function renderInspector({ el, game, selected, formatYen, formatPeople, o
     const admin = resolveAdminAt(cell.ll[0], cell.ll[1]);
     const t = cell.terrain;
     const dist = game.world.districts?.at(selected.gx, selected.gy) || null;
+    const pRec = game.playerDev?.cells?.get?.(`${selected.gx},${selected.gy}`) || null;
+    const pDelta = pRec ? Math.round((cell.pop || 0) - (pRec.basePop || 0)) : 0;
+    const pSince = pRec ? `${START_YEAR + Math.floor((pRec.m || 0) / 12)}年${((pRec.m || 0) % 12) + 1}月` : '';
     const dayRatio = cell.pop > 10 ? (cell.dayPop / cell.pop).toFixed(2) : (cell.dayPop > 10 ? '都心型' : '—');
     el.innerHTML = `<h3>${zDef ? esc(zDef.name) : '未指定セル'}</h3><dl>
       <dt>所在地</dt><dd>${esc(admin.fullLabel)}</dd>
+      ${pRec ? `<dt>🏗️ あなたの開拓</dt><dd class="${pDelta > 0 ? 'plus' : ''}">${pSince}〜（${formatPeople(pRec.basePop)} → ${formatPeople(cell.pop)} / ${pDelta >= 0 ? '+' : ''}${formatPeople(pDelta)}）</dd>` : ''}
       ${dist ? `<dt>地区</dt><dd><span style="color:${esc(dist.color)}">■</span> ${esc(dist.name)}${districtPolicyText(dist.policy)}</dd>` : ''}
       ${zDef ? `<dt>容積率 / 高さ上限</dt><dd>${zDef.far}% / ${zDef.maxHeightM}m</dd>` : ''}
       <dt>開発度</dt><dd>${pct(cell.dev)}</dd>

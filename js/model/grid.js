@@ -440,6 +440,8 @@ export class MeshGrid {
           happyPop: 0,
           svcW: 0,
           gdp: 0,
+          pBuiltCount: 0,
+          pPopDelta: 0,
           zoneCounts: {},
         };
         byInt.set(ik, m);
@@ -460,6 +462,11 @@ export class MeshGrid {
         m.svcW += (Number.isFinite(cell.svcCov) ? cell.svcCov : 0) * cell.pop;
       }
       m.gdp += cell.gdp;
+      if (cell._pBuilt) {
+        m.pBuiltCount++;
+        const dPop = cell.pop - (cell._pBasePop || 0);
+        if (dPop > 0) m.pPopDelta += dPop;
+      }
       if (cell.zone) m.zoneCounts[cell.zone] = (m.zoneCounts[cell.zone] || 0) + 1;
     };
     this._forEachInBounds(bbox, visit);
@@ -509,6 +516,8 @@ export class MeshGrid {
             svc: m.avgSvc,
             cong: 0,
             buildable: 1,
+            pBuilt: m.pBuiltCount > 0 ? 1 : 0,
+            pPop: m.pBuiltCount > 0 ? m.pPopDelta / Math.max(1, m.pBuiltCount) : 0,
             macro: true,
           },
           geometry: { type: 'Polygon', coordinates: fastPoly(m.gx0, m.gy0, stride) },
@@ -526,6 +535,8 @@ export class MeshGrid {
       const accessScore = acc.job > acc.market
         ? (acc.job > acc.freight ? acc.job : acc.freight)
         : (acc.market > acc.freight ? acc.market : acc.freight);
+      const pBuilt = cell._pBuilt ? 1 : 0;
+      const pPop = pBuilt ? Math.max(0, (cell.pop || 0) - (cell._pBasePop || 0)) : 0;
       features.push({
         type: 'Feature',
         properties: {
@@ -548,6 +559,8 @@ export class MeshGrid {
           park: cell.parkRatio || 0,
           localRoad: cell.localRoadDensity || 0,
           buildable: cell.terrain ? cell.terrain.buildable : 1,
+          pBuilt,
+          pPop,
           macro: false,
         },
         geometry: { type: 'Polygon', coordinates: fastPoly(cell.gx, cell.gy, 1) },

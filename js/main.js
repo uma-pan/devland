@@ -683,6 +683,14 @@ $('info').addEventListener('click', (e) => {
     refreshInfo({ force: true });
     return;
   }
+  if (e.target.closest('[data-open-playerdev-overlay]')) {
+    selectOverlay(activeOverlay === 'playerdev' ? 'normal' : 'playerdev');
+    return;
+  }
+  if (e.target.closest('[data-open-dashboard]')) {
+    dashboard.setOpen(true);
+    return;
+  }
   if (e.target.closest('[data-back]')) {
     selected = null;
     refreshInfo({ force: true });
@@ -1647,6 +1655,7 @@ const dashboard = createDashboardController({
   getGame: () => game,
   formatYen: yen,
   formatPeople: people,
+  onOpenPlayerDevOverlay: () => selectOverlay('playerdev'),
   onFocusLocation: (ll, kind, id) => {
     if (kind === 'japan-area') {
       const area = JAPAN_AREAS[id];
