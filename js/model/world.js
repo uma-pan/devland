@@ -17,7 +17,6 @@ import { extrasUpkeepPerYear } from './roadDetails.js';
 import { nodeModulesUpkeepPerYear } from './modules.js';
 import { Districts } from './districts.js';
 import { createLandMods, serializeLandMods, deserializeLandMods } from './landMods.js';
-import { createPlayerDev, serializePlayerDev, deserializePlayerDev, syncPlayerDevMarks } from './playerDev.js';
 
 export const SAVE_VERSION = 5;
 
@@ -134,7 +133,6 @@ export function createGameState(region = getRegion(DEFAULT_REGION_ID), { difficu
     world: createWorld(region),
     stats: createEmptyStats(),
     history: [],
-    playerDev: createPlayerDev(),
     ...progress,
     fleetReady: true,
     ready: false,
@@ -164,7 +162,6 @@ export function serializeGame(game) {
     transit: game.world.transit ? game.world.transit.serialize() : null,
     districts: game.world.districts ? game.world.districts.serialize() : undefined,
     landMods: serializeLandMods(game.world),
-    playerDev: serializePlayerDev(game.playerDev),
     policy: game.policy || createDefaultPolicy(),
     plans: (game.plans || []).map((p) => ({ ...p, path: p.path.map((q) => [Math.round(q[0] * 1e5) / 1e5, Math.round(q[1] * 1e5) / 1e5]) })),
   };
@@ -184,7 +181,6 @@ export function deserializeGame(raw, { sampleTerrain = true } = {}) {
     world: { mesh: new MeshGrid(), graph: new InfraGraph(), streets: new StreetNetwork(), buildings: new BuildingRegistry(), transit: new TransitLines(), districts: new Districts() },
     stats: createEmptyStats(),
     history: Array.isArray(data.history) ? data.history.slice(-240) : [],
-    playerDev: deserializePlayerDev(data.playerDev),
     // 旧セーブ（難易度導入前）は「やさしい」相当（制限なし）として復元する
     ...createProgressState(data.difficulty || 'easy'),
     ready: false,
@@ -206,7 +202,6 @@ export function deserializeGame(raw, { sampleTerrain = true } = {}) {
   deserializeLandMods(game.world, data.landMods);
   game.world.graph.deserialize(data.graph);
   game.world.mesh.deserialize(data.cells || [], { sample: sampleTerrain });
-  syncPlayerDevMarks(game);
   if (data.streets) game.world.streets.deserialize(data.streets);
   if (data.buildings) game.world.buildings.deserialize(data.buildings);
   // 運行系統導入前のセーブは、駅のつながりから系統を自動生成して従来どおり列車が走るようにする

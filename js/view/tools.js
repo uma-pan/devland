@@ -23,7 +23,6 @@ import { stationSiteInfo, nearestStationFromNode, STATION_LEVELS } from '../sim/
 import { analyzeProfile, profileSVG } from '../model/profile.js';
 import { planInterchange, buildInterchange, IC_FORMS, IC_FORM_IDS } from '../model/interchange.js';
 import { planOverpass, buildOverpass } from '../model/overpass.js';
-import { recordPlayerCell, recordPlayerBuilding, computeGraphAddedIds, applyPlayerGraphDelta } from '../model/playerDev.js';
 import { JUNCTION_FORMS, formOf, formsFor, formCost, junctionType } from '../model/junctions.js';
 import { emptySelection, selectionSize, collectInRect, mergeSelection, pruneSelection, summarizeSelection, planBulkUpgrade, normRect, BULK_OPS } from '../model/selection.js';
 
@@ -272,20 +271,16 @@ export function createToolController({
     if (!result) return null;
     if (typeof cost === 'function') cost = cost(result);
     const after = g.serialize();
-    const devDelta = computeGraphAddedIds(before, after);
-    applyPlayerGraphDelta(game, devDelta);
     game.money -= cost;
     doAction({
       already: true,
       cost,
       do: () => {
         game.world.graph.deserialize(after);
-        applyPlayerGraphDelta(game, devDelta);
         game.money -= cost;
       },
       undo: () => {
         game.world.graph.deserialize(before);
-        applyPlayerGraphDelta(game, devDelta, { undo: true });
         game.money += cost;
       },
     });
@@ -1330,19 +1325,16 @@ export function createToolController({
     if (!created) return;
     buildings.updateRoadAccess(game.world);
     const snapshot = { id: created.id, kind: created.kind, ll: [...created.ll], name: created.name, angle: created.angle };
-    recordPlayerBuilding(game, created.id);
     game.money -= def.cost;
     doAction({
       already: true,
       cost: def.cost,
       do: () => {
         game.world.buildings.add(snapshot);
-        recordPlayerBuilding(game, snapshot.id);
         game.money -= def.cost;
       },
       undo: () => {
         game.world.buildings.remove(snapshot.id);
-        recordPlayerBuilding(game, snapshot.id, { removed: true });
         game.money += def.cost;
       },
     });
@@ -1443,16 +1435,13 @@ export function createToolController({
       const existing = mesh.get(gx, gy);
       const prevZone = existing ? existing.zone : null;
       const prevDev = existing ? existing.dev : 0;
-      const prevPop = existing ? existing.pop : 0;
-      const prevLv = existing ? existing.landValue : 0;
       if (prevZone === targetZone) continue;
 
       const key = `${gx},${gy}`;
       const ok = mesh.setZone(gx, gy, targetZone);
       if (!ok) continue;
-      recordPlayerCell(game, gx, gy, { prevPop, prevLv, removed: !targetZone });
       if (!painting.changes.has(key)) {
-        painting.changes.set(key, { gx, gy, prevZone, prevDev, prevPop, prevLv, nextZone: targetZone });
+        painting.changes.set(key, { gx, gy, prevZone, prevDev, nextZone: targetZone });
       } else {
         painting.changes.get(key).nextZone = targetZone;
       }
@@ -2047,10 +2036,7 @@ export function createToolController({
       do: () => {
         for (const it of entries) {
           if (it.district) game.world.districts.setCell(it.gx, it.gy, it.next);
-          else {
-            game.world.mesh.setZone(it.gx, it.gy, it.nextZone);
-            recordPlayerCell(game, it.gx, it.gy, { prevPop: it.prevPop, prevLv: it.prevLv, removed: !it.nextZone });
-          }
+          else game.world.mesh.setZone(it.gx, it.gy, it.nextZone);
         }
       },
       undo: () => {
@@ -2060,8 +2046,6 @@ export function createToolController({
           if (it.prevZone) {
             const c = game.world.mesh.get(it.gx, it.gy);
             if (c) c.dev = it.prevDev;
-          } else {
-            recordPlayerCell(game, it.gx, it.gy, { removed: true });
           }
         }
       },

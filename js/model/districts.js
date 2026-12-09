@@ -39,7 +39,7 @@ export class Districts {
   all() { return this.list; }
   get(id) { return this.list.find((d) => d.id === id) || null; }
 
-  add({ name = '', color = null, policy = null, id = null } = {}) {
+  add({ name = '', color = null, policy = null, foundedMonth = null, id = null } = {}) {
     const did = id || `d${this.nextNum++}`;
     const n = Number(String(did).slice(1));
     if (Number.isFinite(n) && n >= this.nextNum) this.nextNum = n + 1;
@@ -48,6 +48,7 @@ export class Districts {
       name: String(name || `地区${this.list.length + 1}`).slice(0, 24),
       color: color || DISTRICT_COLORS[this.list.length % DISTRICT_COLORS.length],
       policy: sanitizePolicy(policy),
+      foundedMonth: Number.isFinite(Number(foundedMonth)) ? Math.max(0, Math.round(Number(foundedMonth))) : null,
     };
     this.list.push(d);
     this.version++;
@@ -60,6 +61,9 @@ export class Districts {
     if (patch.name != null) d.name = String(patch.name).slice(0, 24) || d.name;
     if (patch.color) d.color = patch.color;
     if (patch.policy) d.policy = sanitizePolicy({ ...d.policy, ...patch.policy });
+    if (patch.foundedMonth !== undefined) {
+      d.foundedMonth = Number.isFinite(Number(patch.foundedMonth)) ? Math.max(0, Math.round(Number(patch.foundedMonth))) : null;
+    }
     this.version++;
     return d;
   }
@@ -89,13 +93,43 @@ export class Districts {
   policyAt(gx, gy) { return this.at(gx, gy)?.policy || EMPTY_POLICY; }
   cellCount(id) { let n = 0; for (const v of this.cells.values()) if (v === id) n++; return n; }
 
+  cellsOf(id) {
+    const out = [];
+    for (const [k, v] of this.cells) {
+      if (v !== id) continue;
+      const comma = k.indexOf(',');
+      out.push([Number(k.slice(0, comma)), Number(k.slice(comma + 1))]);
+    }
+    return out;
+  }
+
+  centroidLL(id, gridCenterLLFn) {
+    let sx = 0, sy = 0, n = 0;
+    for (const [k, v] of this.cells) {
+      if (v !== id) continue;
+      const comma = k.indexOf(',');
+      const [lon, lat] = gridCenterLLFn(Number(k.slice(0, comma)), Number(k.slice(comma + 1)));
+      sx += lon;
+      sy += lat;
+      n++;
+    }
+    return n > 0 ? [sx / n, sy / n] : null;
+  }
+
   serialize() {
     if (!this.list.length) return undefined;
     const byId = new Map(this.list.map((d) => [d.id, []]));
     for (const [k, v] of this.cells) byId.get(v)?.push(k);
     return {
       nextNum: this.nextNum,
-      list: this.list.map((d) => ({ id: d.id, name: d.name, color: d.color, policy: { ...d.policy }, cells: byId.get(d.id) })),
+      list: this.list.map((d) => ({
+        id: d.id,
+        name: d.name,
+        color: d.color,
+        policy: { ...d.policy },
+        foundedMonth: d.foundedMonth ?? undefined,
+        cells: byId.get(d.id),
+      })),
     };
   }
 
@@ -105,7 +139,7 @@ export class Districts {
     this.nextNum = Number(data?.nextNum) || 1;
     for (const d of data?.list || []) {
       if (!d?.id) continue;
-      this.add({ id: d.id, name: d.name, color: d.color, policy: d.policy });
+      this.add({ id: d.id, name: d.name, color: d.color, policy: d.policy, foundedMonth: d.foundedMonth ?? null });
       for (const k of d.cells || []) if (typeof k === 'string') this.cells.set(k, d.id);
     }
     this.version++;

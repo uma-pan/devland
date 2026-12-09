@@ -13,7 +13,8 @@ import {
   serializeGame,
   deserializeGame,
 } from './model/world.js';
-import { parseCellKey } from './model/grid.js';
+import { parseCellKey, gridCenterLL } from './model/grid.js';
+import { DISTRICT_POLICIES } from './model/districts.js';
 import { stepSimulation, recomputeDerivedState, recomputeLightDerivedState, createDerivedRecomputeStepper, createSimRunner } from './sim/step.js';
 import { populateModernJapan, modernTerrainTargets } from './model/modernPreset.js';
 import { loadModernJapanData } from './model/modernData.js';
@@ -404,6 +405,16 @@ function refreshLabels() {
       items.push({ id: `b:${bld.id}`, ll: bld.ll, text: bld.name, cls: 'bld', prio: isHall ? 1.5 : 4, d2 });
     }
   }
+  if (game.world.districts && game.world.districts.size > 0) {
+    for (const d of game.world.districts.all()) {
+      const ll = game.world.districts.centroidLL(d.id, gridCenterLL);
+      if (!ll) continue;
+      const [lon, lat] = ll;
+      if (isHuge && (lon < w || lon > e || lat < s || lat > nLat)) continue;
+      const d2 = (lon - cLon) * (lon - cLon) + (lat - cLat) * (lat - cLat);
+      items.push({ id: `c:${d.id}`, cityKey: `D:${d.id}`, color: d.color, ll, text: `🏛️ ${d.name}`, cls: 'city', prio: 0.5, d2 });
+    }
+  }
   if (isHuge && items.length > maxMarkers) {
     items.sort((a, b2) => (a.prio - b2.prio) || (a.d2 - b2.d2));
     items.length = maxMarkers;
@@ -421,8 +432,18 @@ function refreshLabels() {
       const el = document.createElement('div');
       el.className = `lbl ${it.cls}`;
       el.textContent = it.text;
-      const marker = new maplibregl.Marker({ element: el, offset: [0, 16] }).setLngLat(it.ll).addTo(map);
-      labelMarkers.set(it.id, { marker, text: it.text, cls: it.cls, lon: it.ll[0], lat: it.ll[1] });
+      if (it.cityKey) {
+        el.style.setProperty('--city-col', it.color || '#2563eb');
+        el.title = `${it.text}（クリックで市勢要覧・全国順位）`;
+        el.addEventListener('click', (ev) => {
+          ev.stopPropagation();
+          selected = { kind: 'city', key: it.cityKey };
+          refreshInfo({ force: true });
+          if (isMobile()) setSheetOpen(true);
+        });
+      }
+      const marker = new maplibregl.Marker({ element: el, offset: it.cityKey ? [0, 0] : [0, 16] }).setLngLat(it.ll).addTo(map);
+      labelMarkers.set(it.id, { marker, text: it.text, cls: it.cls, color: it.color, lon: it.ll[0], lat: it.ll[1] });
       continue;
     }
     const el = entry.marker.getElement();
@@ -433,6 +454,10 @@ function refreshLabels() {
     if (entry.text !== it.text) {
       el.textContent = it.text;
       entry.text = it.text;
+    }
+    if (it.cityKey && entry.color !== it.color) {
+      el.style.setProperty('--city-col', it.color || '#2563eb');
+      entry.color = it.color;
     }
     if (entry.lon !== it.ll[0] || entry.lat !== it.ll[1]) {
       entry.marker.setLngLat(it.ll);
@@ -683,14 +708,6 @@ $('info').addEventListener('click', (e) => {
     refreshInfo({ force: true });
     return;
   }
-  if (e.target.closest('[data-open-playerdev-overlay]')) {
-    selectOverlay(activeOverlay === 'playerdev' ? 'normal' : 'playerdev');
-    return;
-  }
-  if (e.target.closest('[data-open-dashboard]')) {
-    dashboard.setOpen(true);
-    return;
-  }
   if (e.target.closest('[data-back]')) {
     selected = null;
     refreshInfo({ force: true });
@@ -846,6 +863,62 @@ $('info').addEventListener('click', (e) => {
     }
     return;
   }
+  const openCity = e.target.closest('[data-open-city]');
+  if (openCity && game) {
+    const key = openCity.dataset.openCity;
+    selected = { kind: 'city', key };
+    const lon = Number(openCity.dataset.muniLon);
+    const lat = Number(openCity.dataset.muniLat);
+    if (Number.isFinite(lon) && Number.isFinite(lat)) {
+      map.easeTo({ center: [lon, lat], zoom: Math.max(map.getZoom(), 11.8) });
+    }
+    refreshInfo({ force: true });
+    if (isMobile()) setSheetOpen(true);
+    return;
+  }
+  if (e.target.closest('[data-new-city]') && game) {
+    createNewCityAndPaint();
+    return;
+  }
+  const paintCity = e.target.closest('[data-city-paint]');
+  if (paintCity && game) {
+    const did = paintCity.dataset.cityPaint;
+    if (game.world.districts?.get(did)) {
+      tools.setTool('zone');
+      renderedDockKey = null;
+      tools.setOption('zone', `D:${did}`);
+      refreshToolUI();
+      log(`🖌️ 市域をドラッグで塗って広げられます（消しゴムは「市域を消す」）`);
+    }
+    return;
+  }
+  const delCity = e.target.closest('[data-city-delete]');
+  if (delCity && game) {
+    const d = game.world.districts?.get(delCity.dataset.cityDelete);
+    if (d && game.world.districts.remove(d.id)) {
+      updateDistrictLayer(map, game.world.districts, { force: true });
+      refreshLabels();
+      selected = null;
+      renderedDockKey = null;
+      refreshToolUI();
+      refreshInfo({ force: true });
+      if (dashboard.isOpen()) dashboard.render();
+      scheduleSave();
+      log(`市域「${d.name}」を廃止しました（用途地域や建物はそのまま残ります）`);
+    }
+    return;
+  }
+  const bldLi = e.target.closest('[data-building]');
+  if (bldLi && game) {
+    const b = game.world.buildings?.get(bldLi.dataset.building);
+    if (b) {
+      selected = { kind: 'building', id: b.id };
+      map.easeTo({ center: b.ll, zoom: Math.max(map.getZoom(), 13.0) });
+      refreshInfo({ force: true });
+      if (isMobile()) setSheetOpen(false);
+    }
+    return;
+  }
   const muniLi = e.target.closest('[data-muni-lon]');
   if (muniLi) {
     const lon = Number(muniLi.dataset.muniLon);
@@ -871,6 +944,51 @@ $('info').addEventListener('click', (e) => {
   map.easeTo({ center: n.ll, zoom: Math.max(map.getZoom(), 12.5) });
   if (isMobile()) setSheetOpen(false);
   refreshInfo({ force: true });
+});
+
+$('info').addEventListener('change', (e) => {
+  if (!game?.world?.districts) return;
+  const rn = e.target.closest('[data-city-rename]');
+  if (rn) {
+    const next = rn.value.trim().slice(0, 24);
+    const d = next ? game.world.districts.update(rn.dataset.cityRename, { name: next }) : null;
+    if (d) {
+      refreshLabels();
+      renderedDockKey = null;
+      refreshToolUI();
+      if (dashboard.isOpen()) dashboard.render();
+      scheduleSave();
+      log(`市名を「${d.name}」に変更しました`);
+    }
+    return;
+  }
+  const col = e.target.closest('[data-city-color]');
+  if (col) {
+    const d = game.world.districts.update(col.dataset.cityColor, { color: col.value });
+    if (d) {
+      updateDistrictLayer(map, game.world.districts, { force: true });
+      refreshLabels();
+      renderedDockKey = null;
+      refreshToolUI();
+      scheduleSave();
+    }
+    return;
+  }
+  const pol = e.target.closest('[data-city-pol]');
+  if (pol) {
+    const key = pol.dataset.cityPol;
+    const val = DISTRICT_POLICIES[key]?.bool ? pol.checked : Number(pol.value);
+    const d = game.world.districts.update(pol.dataset.cityId, { policy: { [key]: val } });
+    if (d) {
+      recomputeAfterEdit(game);
+      refreshInfo({ force: true });
+      scheduleSave();
+      log(`「${d.name}」の条例：${DISTRICT_POLICIES[key].name}を更新しました`);
+    }
+  }
+});
+$('info').addEventListener('keydown', (e) => {
+  if (e.key === 'Enter' && e.target.closest('[data-city-rename]')) e.target.blur();
 });
 
 $('info').addEventListener('submit', (e) => {
@@ -901,14 +1019,25 @@ $('info').addEventListener('submit', (e) => {
   scheduleSave();
 });
 
+function createNewCityAndPaint() {
+  if (!game?.world?.districts) return;
+  const n = game.world.districts.size + 1;
+  const d = game.world.districts.add({ name: `新市${n}`, foundedMonth: game.monthIndex || 0 });
+  tools.setTool('zone');
+  renderedDockKey = null;
+  tools.setOption('zone', `D:${d.id}`);
+  refreshToolUI();
+  log(`🏛️ 「${d.name}」を作成しました。地図上をドラッグして市域を塗ってください（市域や市名ラベルをクリックで市勢要覧・全国順位・改名）`);
+}
+
 // ---------- ツール連携 ----------
 const HINTS = {
-  view: 'セル・建物・駅・路線・港湾・空港をクリックで詳細表示。既存路線をクリックするとアップグレード・高架/地下化、交差点・JCT・ICをクリックすると形式（ラウンドアバウト・片側高架・トランペット型・タービン型など）を変更できます。道路ツールの「ランプ」で自分だけのJCT・ICも組めます。',
+  view: 'セル・建物・駅・路線・港湾・空港・市域をクリックで詳細表示。市域や市名ラベルをクリックすると市勢要覧・全国順位を確認できます。',
   road: '車線数・最高速度・構造（地上/高架/地下）を設定して敷設。地上鉄道との交差は踏切になり、高架/地下化で解消できます（Q/C・E・R切替）。',
   rail: '路面電車・モノレール〜新幹線まで7種。敷設中は左上に縦断図（勾配・橋梁・トンネル）と踏切・工事費内訳を表示。Bで「駅も置く」、Pで計画モード（下書きしてあとで着工）、Eで地上/高架/地下、Rで現実路線＆駅表示。Nで並走（既存線の隣に独立した線を敷く＝複々線・急行線）。',
   facility: '在来線・地下鉄・LRT・モノレールに鉄道駅、新幹線に新幹線駅、高速/バイパスにICを配置（重なり以外の間隔制限なし・Rで現実駅表示）。',
   hub: '海岸沿いに港湾、平坦な陸地に空港を配置します。',
-  zone: 'ドラッグで日本式用途地域を指定します（WASD / 中ボタンドラッグ / 2本指で移動）。',
+  zone: 'ドラッグで日本式用途地域・市域（新しい市）を指定します（WASD / 中ボタンドラッグ / 2本指で移動）。',
   building: 'マップ下部の建物カタログから選び、平坦な陸地をクリックして建設します（Escで閉じる）。',
   select: 'ドラッグで囲んだ路線・駅・建物をまとめて選び、一括撤去・複線化/車線増・高架化/地下化・速度向上ができます（費用は事前に表示、Ctrl+Z 1 回で戻せます）。',
   remove: '路線・駅・IC・港湾・空港・特別建物をタップ/クリックして撤去します（路線・施設は建設費の2割が売却益として戻ります）。初期ゲートウェイは撤去できません。',
@@ -923,11 +1052,16 @@ const tools = createToolController({
   formatYen: yen,
   log,
   onInspect: async (target) => {
+    // 市域・地区オーバーレイ中は、市域内のセルをクリックしたらそのまま市勢要覧を開く
+    if (activeOverlay === 'district' && target?.kind === 'cell' && game?.world?.districts) {
+      const d = game.world.districts.at(target.gx, target.gy);
+      if (d) target = { kind: 'city', key: `D:${d.id}` };
+    }
     selected = target;
     if (target?.kind === 'point') {
       await ensureAround(target.ll[0], target.ll[1], 1);
     }
-    refreshInfo();
+    refreshInfo({ force: true });
     if (isMobile()) setSheetOpen(!!target);
   },
   onChanged: ({ mesh, meshCellsOnly, graph, buildings, top, info }) => {
@@ -937,7 +1071,10 @@ const tools = createToolController({
       if (game?.world) updateLandModLayer(map, game.world);
       return;
     }
-    if (game?.world?.districts) updateDistrictLayer(map, game.world.districts);
+    if (game?.world?.districts) {
+      updateDistrictLayer(map, game.world.districts);
+      refreshLabels();
+    }
     if (game?.world) updateLandModLayer(map, game.world);
     if (game) recomputeAfterEdit(game);
     if (mesh) refreshMesh();
@@ -1032,10 +1169,7 @@ function initBottomDock() {
     if (lineEditor.handleClick(e)) { refreshToolUI(); return; }
     const dn = e.target.closest('button[data-district-new]');
     if (dn && game) {
-      const d = game.world.districts.add({});
-      log(`🗺️ ${d.name}を作りました。ドラッグで塗り、経営パネルの「地区」タブで名前やポリシーを設定できます`);
-      renderedDockKey = null;
-      tools.setOption('zone', `D:${d.id}`);
+      createNewCityAndPaint();
       return;
     }
     const card = e.target.closest('button[data-dock-opt]');
@@ -1124,23 +1258,25 @@ function renderDockCardsHTML(tool, opt) {
         <div class="bc-cost" style="color:#64748b">リセット</div>
         <div class="bc-tag">用途地域を消去</div>
       </button>`;
-    // 地区ペイント（地区ごとのポリシーは経営パネルの「地区」タブで設定）
+    // 市域・地区ペイント（市域をクリックすると市勢要覧・全国順位・改名・条例設定が開く）
     const ds = game?.world?.districts?.all() || [];
-    const dCards = ds.map((d) => `
-      <button type="button" class="bdock-card zone-card" data-dock-opt="zone" data-dock-val="D:${d.id}" style="--card-accent:${d.color}" title="地区「${esc(d.name)}」を塗る">
+    const dCards = ds.map((d) => {
+      const cnt = game.world.districts.cellCount(d.id);
+      return `<button type="button" class="bdock-card zone-card" data-dock-opt="zone" data-dock-val="D:${d.id}" style="--card-accent:${d.color}" title="市域「${esc(d.name)}」をドラッグで塗る">
         <div class="bc-top"><span class="bc-swatch"></span><span class="bc-name">${esc(d.name)}</span></div>
-        <div class="bc-cost" style="color:${d.color}">地区</div>
-        <div class="bc-tag">${game.world.districts.cellCount(d.id)} セル</div>
-      </button>`).join('');
+        <div class="bc-cost" style="color:${d.color}">市域</div>
+        <div class="bc-tag">${(cnt * 0.0625).toFixed(2)}km²（${cnt}）</div>
+      </button>`;
+    }).join('');
     const dNew = `
-      <button type="button" class="bdock-card zone-card" data-district-new="1" style="--card-accent:#0f172a" title="新しい地区を作って塗り始めます">
-        <div class="bc-top"><span class="bc-icon">🗺️</span><span class="bc-name">＋新しい地区</span></div>
-        <div class="bc-cost">地区ペイント</div>
-        <div class="bc-tag">名前・ポリシーは経営パネル</div>
+      <button type="button" class="bdock-card zone-card" data-district-new="1" style="--card-accent:#0f172a" title="新しい市（市域）をつくって地図上で境界を塗ります">
+        <div class="bc-top"><span class="bc-icon">🏛️</span><span class="bc-name">＋新しい市</span></div>
+        <div class="bc-cost">市域ペイント</div>
+        <div class="bc-tag">全国順位・市勢要覧対応</div>
       </button>
-      <button type="button" class="bdock-card zone-card" data-dock-opt="zone" data-dock-val="D:X" style="--card-accent:#94a3b8" title="塗った地区を消します（用途地域はそのまま）">
-        <div class="bc-top"><span class="bc-icon">🧽</span><span class="bc-name">地区を消す</span></div>
-        <div class="bc-cost" style="color:#64748b">地区ペイント</div>
+      <button type="button" class="bdock-card zone-card" data-dock-opt="zone" data-dock-val="D:X" style="--card-accent:#94a3b8" title="塗った市域を消します（用途地域はそのまま）">
+        <div class="bc-top"><span class="bc-icon">🧽</span><span class="bc-name">市域を消す</span></div>
+        <div class="bc-cost" style="color:#64748b">市域ペイント</div>
         <div class="bc-tag">用途地域はそのまま</div>
       </button>`;
     // 整地・植林（D7）
@@ -1655,7 +1791,6 @@ const dashboard = createDashboardController({
   getGame: () => game,
   formatYen: yen,
   formatPeople: people,
-  onOpenPlayerDevOverlay: () => selectOverlay('playerdev'),
   onFocusLocation: (ll, kind, id) => {
     if (kind === 'japan-area') {
       const area = JAPAN_AREAS[id];
@@ -1664,6 +1799,12 @@ const dashboard = createDashboardController({
       map.easeTo({ center: ll, zoom: area?.zoom || 9.0, duration: 650 });
     } else {
       map.easeTo({ center: ll, zoom: Math.max(map.getZoom(), kind === 'cell' ? 13.5 : 12.5) });
+    }
+    if (kind === 'city') {
+      selected = { kind: 'city', key: id };
+      refreshInfo({ force: true });
+      if (isMobile()) setSheetOpen(true);
+      return;
     }
     if (kind === 'node' || kind === 'edge') {
       selected = { kind, id };

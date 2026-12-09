@@ -1,8 +1,7 @@
-// 統計ダッシュボード（あなたの開発成果・地域GDP・産業構造・輸送分担率・都道府県/市区町村別統計・SVG推移チャート・ランキング）
-import { INFRA_EDGES, INFRA_NODES, MESH_ZONES, START_YEAR } from '../config/constants.js';
+// 統計ダッシュボード（地域GDP・産業構造・輸送分担率・都道府県/市区町村別統計・SVG推移チャート・ランキング）
+import { INFRA_EDGES, INFRA_NODES, MESH_ZONES } from '../config/constants.js';
 import { getRegion } from '../config/regions.js';
 import { resolveAdminAt, aggregateAdminStats } from '../config/places.js';
-import { summarizePlayerDev } from '../model/playerDev.js';
 
 function pct1(x) {
   return `${(Math.max(0, x || 0) * 100).toFixed(1)}%`;
@@ -62,7 +61,7 @@ function renderStackedBar(items) {
   return `<div class="sbar">${bars}</div><div class="slegend">${legend}</div>`;
 }
 
-export function createDashboardController({ containerEl, toggleBtnEl, getGame, formatYen, formatPeople, onFocusLocation, onOpenPlayerDevOverlay }) {
+export function createDashboardController({ containerEl, toggleBtnEl, getGame, formatYen, formatPeople, onFocusLocation }) {
   let open = false;
 
   function setOpen(next) {
@@ -79,11 +78,6 @@ export function createDashboardController({ containerEl, toggleBtnEl, getGame, f
   toggleBtnEl?.addEventListener('click', toggle);
   containerEl.addEventListener('click', (e) => {
     if (e.target === containerEl || e.target.closest('[data-close-dash]')) {
-      setOpen(false);
-      return;
-    }
-    if (e.target.closest('[data-open-playerdev-overlay]')) {
-      onOpenPlayerDevOverlay?.();
       setOpen(false);
       return;
     }
@@ -147,8 +141,8 @@ export function createDashboardController({ containerEl, toggleBtnEl, getGame, f
       { label: '徒歩・域内', value: ms.walk, color: '#5fc28a' },
     ];
 
-    // 現実の10広域エリア・都道府県・市区町村別集計
-    const { areas, prefectures, municipalities } = aggregateAdminStats(mesh, graph, game.world.originMode);
+    // 現実の10広域エリア・都道府県・市区町村別集計（自作の新しい市も全国同列で集計）
+    const { areas, prefectures, municipalities } = aggregateAdminStats(mesh, graph, game.world.originMode, game.world.districts);
     const isNationwide = !!getRegion(game.regionId).nationwide;
     const utilByArea = game.world.utilities?.byArea || null;
 
@@ -201,12 +195,21 @@ export function createDashboardController({ containerEl, toggleBtnEl, getGame, f
       </section>`;
     };
 
-    const renderAdminTable = (rows, { showPref = false, limit = 12 } = {}) => {
+    const renderAdminTable = (rows, { showPref = false, limit = 12, isMuni = false } = {}) => {
       if (!rows.length) return '<p class="muted small">用途地域を指定すると都道府県・市区町村別に自動集計されます。</p>';
+      // 市区町村テーブルは上位 limit 件に加え、自作の市があれば下位でも必ず末尾に全国順位付きで表示する
+      const shown = rows.slice(0, limit).map((r, i) => ({ r, rank: i + 1 }));
+      if (isMuni) {
+        const shownKeys = new Set(shown.map((x) => x.r.key));
+        rows.forEach((r, i) => {
+          if (r.isCustom && !shownKeys.has(r.key)) shown.push({ r, rank: i + 1 });
+        });
+      }
       return `<div class="admin-table-wrap"><table class="admin-table">
-        <thead><tr><th>名称</th><th>人口</th><th>昼間</th><th>従業者</th><th>GDP</th><th>地価</th><th title="発生トリップに占める鉄道（在来線・新幹線）の割合。★3＝地方中核都市、★5＝大都市の都心並み">鉄道分担</th></tr></thead>
-        <tbody>${rows.slice(0, limit).map((r) => `<tr data-jump-lon="${r.centerLL[0]}" data-jump-lat="${r.centerLL[1]}" data-jump-kind="area" data-jump-id="${esc(r.name)}">
-          <td><b>${esc(r.name)}</b>${showPref ? `<small class="admin-pref">${esc(r.pref)}</small>` : ''}</td>
+        <thead><tr><th>順位</th><th>名称</th><th>人口</th><th>昼間</th><th>従業者</th><th>GDP</th><th>地価</th><th title="発生トリップに占める鉄道（在来線・新幹線）の割合。★3＝地方中核都市、★5＝大都市の都心並み">鉄道分担</th></tr></thead>
+        <tbody>${shown.map(({ r, rank }) => `<tr data-jump-lon="${r.centerLL[0]}" data-jump-lat="${r.centerLL[1]}" data-jump-kind="${isMuni ? 'city' : 'area'}" data-jump-id="${esc(isMuni ? r.key : r.name)}">
+          <td><small class="muted">${rank}位</small></td>
+          <td>${r.isCustom ? `<i class="city-dot" style="background:${esc(r.color)}"></i>` : ''}<b>${esc(r.name)}</b>${showPref ? `<small class="admin-pref">${esc(r.pref)}</small>` : ''}</td>
           <td>${formatPeople(r.pop)}</td>
           <td>${formatPeople(r.dayPop)}</td>
           <td>${formatPeople(r.jobs)}</td>
@@ -217,80 +220,14 @@ export function createDashboardController({ containerEl, toggleBtnEl, getGame, f
       </table></div>`;
     };
 
-    const pdev = summarizePlayerDev(game, { startYear: START_YEAR });
-    const renderPlayerDevSection = () => {
-      const pt = pdev.totals;
-      if (!pdev.hasAny) {
-        return `<section class="dash-box dash-pdev-box empty">
-          <div class="dash-areas-head">
-            <h3>🏗️ あなたの開発成果</h3>
-            <span class="muted small">更地に用途地域・路線・駅を配置すると、ここにあなたの開発分だけ切り出して集計されます</span>
-          </div>
-        </section>`;
-      }
-      const areaRows = pdev.areas.length
-        ? `<div class="admin-table-wrap"><table class="admin-table">
-            <thead><tr><th>開発エリア</th><th>開始</th><th>面積</th><th>人口（開発前→現在）</th><th>従業者</th><th>GDP</th><th>平均地価</th><th>開発度</th></tr></thead>
-            <tbody>${pdev.areas.slice(0, 15).map((a) => `<tr data-jump-lon="${a.centerLL[0]}" data-jump-lat="${a.centerLL[1]}" data-jump-kind="area" data-jump-id="${esc(a.name)}">
-              <td>${a.isDistrict ? `<i class="pdev-dot" style="background:${esc(a.color)}"></i>` : ''}<b>${esc(a.name)}</b><small class="admin-pref">${esc(a.pref)}</small></td>
-              <td><small>${esc(a.sinceLabel)}</small></td>
-              <td>${a.areaKm2.toFixed(2)}km² <small class="muted">(${a.cells})</small></td>
-              <td><b class="${a.popDelta > 0 ? 'plus' : ''}">${a.popDelta >= 0 ? '+' : ''}${formatPeople(a.popDelta)}</b> <small class="muted">(${formatPeople(a.basePop)}→${formatPeople(a.pop)})</small></td>
-              <td>${formatPeople(a.jobs)}</td>
-              <td>${formatYen(a.gdp)}</td>
-              <td>${a.avgLandValue ? `${Math.round(a.avgLandValue / 10000).toLocaleString()}万` : '—'}</td>
-              <td>${Math.round(a.avgDev * 100)}%${a.maxBlv > 1 ? ` <small>Lv${a.maxBlv}</small>` : ''}</td>
-            </tr>`).join('')}</tbody>
-          </table></div>`
-        : '<p class="muted small">用途地域（5）を塗ると、エリア別の人口増・GDP・地価推移がここに表示されます。</p>';
-      const nodeList = pdev.nodes.length
-        ? `<ol class="rank">${pdev.nodes.slice(0, 8).map((n) =>
-            `<li data-jump-lon="${n.ll[0]}" data-jump-lat="${n.ll[1]}" data-jump-kind="node" data-jump-id="${esc(n.id)}">
-              <span>${esc(n.name)} <small class="muted">${esc(INFRA_NODES[n.kind]?.short || INFRA_NODES[n.kind]?.name || '')}</small></span>
-              <b>${formatPeople(n.ridership)}/日</b>
-            </li>`
-          ).join('')}</ol>`
-        : '<p class="muted small">まだ新設した駅・IC・拠点はありません</p>';
-      const lineList = pdev.lines.length
-        ? `<ol class="rank">${pdev.lines.slice(0, 8).map((l) =>
-            `<li${l.ll ? ` data-jump-lon="${l.ll[0]}" data-jump-lat="${l.ll[1]}" data-jump-kind="area" data-jump-id="${esc(l.name)}"` : ''}>
-              <span><i class="pdev-dot" style="background:${esc(l.color)}"></i>${esc(l.name)} <small class="muted">${l.lengthKm.toFixed(1)}km</small></span>
-              <b>${formatPeople(l.riders)}/日 <small class="${l.profit < 0 ? 'minus' : 'plus'}">${l.profit >= 0 ? '+' : ''}${formatYen(l.profit)}</small></b>
-            </li>`
-          ).join('')}</ol>`
-        : '<p class="muted small">まだ新規開業した系統はありません</p>';
-      return `<section class="dash-box dash-pdev-box">
-        <div class="dash-areas-head">
-          <h3>🏗️ あなたの開発成果（全国合計から自分の開拓分だけ抽出）</h3>
-          <button type="button" class="mini-btn" data-open-playerdev-overlay="1">🗺️ 地図で開発エリアを強調表示</button>
-        </div>
-        <div class="dash-kpis dash-pdev-kpis">
-          <div class="kpi"><span>開拓エリア人口増</span><b class="${pt.popDelta > 0 ? 'plus' : ''}">${pt.popDelta >= 0 ? '+' : ''}${formatPeople(pt.popDelta)}</b><small>現在 ${formatPeople(pt.pop)}（開発前 ${formatPeople(pt.basePop)}）</small></div>
-          <div class="kpi"><span>開拓エリア従業者・昼間</span><b>${formatPeople(pt.jobs)}</b><small>昼間人口 ${formatPeople(pt.dayPop)}</small></div>
-          <div class="kpi"><span>生み出した地域GDP</span><b>${formatYen(pt.gdp)}</b><small>平均開発度 ${Math.round(pt.avgDev * 100)}%（最大Lv${pt.maxBlv || 1}）</small></div>
-          <div class="kpi"><span>開拓面積・平均地価</span><b>${pt.areaKm2.toFixed(2)} km²</b><small>${pt.cells}セル・地価 ${pt.avgLandValue ? `${Math.round(pt.avgLandValue / 10000).toLocaleString()}万/m²` : '—'}</small></div>
-          <div class="kpi"><span>新設インフラ</span><b>道${pt.roadKm.toFixed(1)} / 鉄${pt.railKm.toFixed(1)}km</b><small>新設駅/IC ${pt.nodeCount}・特別建物 ${pt.buildingCount}棟</small></div>
-          <div class="kpi"><span>自作系統の成績</span><b>${pt.lineCount}系統・${formatPeople(pt.lineRiders)}/日</b><small class="${pt.lineProfit < 0 ? 'minus' : 'plus'}">年間損益 ${pt.lineProfit >= 0 ? '+' : ''}${formatYen(pt.lineProfit)}</small></div>
-        </div>
-        <h4 class="subh">開発エリア別 ビフォー／アフター（${pdev.areas.length}エリア・クリックでカメラ移動）</h4>
-        ${areaRows}
-        ${(pdev.nodes.length || pdev.lines.length) ? `<div class="dash-grid" style="margin-top:10px;margin-bottom:0">
-          <div><h4 class="subh">あなたが新設した駅・拠点（${pdev.nodes.length}）</h4>${nodeList}</div>
-          <div><h4 class="subh">あなたが開業した運行系統（${pdev.lines.length}）</h4>${lineList}</div>
-        </div>` : ''}
-      </section>`;
-    };
-
     containerEl.innerHTML = `<div class="dash-card">
       <div class="dash-head">
         <div>
           <h2>国土・経済統計ダッシュボード</h2>
-          <p class="muted small">${isNationwide ? 'あなたの開発成果・全国10エリア・47都道府県・市区町村別統計' : 'あなたの開発成果・都道府県/市区町村別統計'}・地域GDP・産業構造・交通機関分担率</p>
+          <p class="muted small">${isNationwide ? '全国10エリア・47都道府県・市区町村別統計' : '都道府県・市区町村別統計'}・地域GDP・産業構造・交通機関分担率・ボトルネック診断</p>
         </div>
         <button class="dash-close" data-close-dash="1" title="閉じる（G / Esc）">✕</button>
       </div>
-
-      ${renderPlayerDevSection()}
 
       <div class="dash-kpis">
         <div class="kpi"><span>総人口（夜間 / 昼間）</span><b>${formatPeople(s.pop)}</b><small>昼間 ${formatPeople(s.dayPop)}</small></div>
@@ -309,8 +246,8 @@ export function createDashboardController({ containerEl, toggleBtnEl, getGame, f
           ${renderAdminTable(prefectures, { showPref: false, limit: isNationwide ? 15 : 10 })}
         </section>
         <section class="dash-box">
-          <h3>市区町村別 統計（上位15 / 全${municipalities.length}）</h3>
-          ${renderAdminTable(municipalities, { showPref: prefectures.length > 1, limit: 15 })}
+          <h3>市区町村別 統計（上位15＋自作市 / 全${municipalities.length}）</h3>
+          ${renderAdminTable(municipalities, { showPref: prefectures.length > 1, limit: 15, isMuni: true })}
         </section>
       </div>
 

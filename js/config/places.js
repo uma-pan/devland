@@ -1,6 +1,6 @@
 // 現実の日本の都道府県・市区町村データベース＋細かい町名/地区名＋国土地理院(Anno)地名解決・命名・行政別統計
-import { distKm } from '../geo.js';
-import { INFRA_NODES } from './constants.js';
+import { distKm, toXY, toLL } from '../geo.js';
+import { INFRA_NODES, CELL_KM } from './constants.js';
 import { prefToAreaId, JAPAN_AREAS, JAPAN_AREA_IDS } from './regions.js';
 
 // [自治体名, 都道府県, 経度, 緯度, 種別階級(3:政令市/県庁/中核, 2:一般市/主要拠点, 1:町村), 広域代表地名(空港等の大きい施設向け)]
@@ -888,21 +888,25 @@ export function railStars(share) {
   return k;
 }
 
-export function aggregateAdminStats(mesh, graph = null, originMode = null) {
+export function aggregateAdminStats(mesh, graph = null, originMode = null, districts = null) {
   const prefMap = new Map();
   const muniMap = new Map();
   const areaMap = new Map();
+  const hasDistricts = !!(districts && districts.size > 0 && districts.cells?.size > 0);
+  const cellAreaKm2 = CELL_KM * CELL_KM;
 
   const ensureEntry = (map, key, base) => {
     let it = map.get(key);
     if (!it) {
       it = {
+        key,
         ...base,
         pop: 0,
         dayPop: 0,
         jobs: 0,
         gdp: 0,
         cells: 0,
+        territoryCells: 0,
         lvSum: 0,
         lvCount: 0,
         lonSum: 0,
@@ -921,6 +925,35 @@ export function aggregateAdminStats(mesh, graph = null, originMode = null) {
   for (const aid of JAPAN_AREA_IDS) {
     const def = JAPAN_AREAS[aid];
     ensureEntry(areaMap, aid, { id: aid, name: def.name, pref: def.name, defaultCenter: def.center, defaultZoom: def.zoom });
+  }
+
+  // 自作の市域（District）を全国市区町村と同列の自治体として登録
+  if (hasDistricts) {
+    const dBounds = new Map();
+    for (const [k, dId] of districts.cells) {
+      let b = dBounds.get(dId);
+      if (!b) { b = { n: 0, sx: 0, sy: 0 }; dBounds.set(dId, b); }
+      const comma = k.indexOf(',');
+      b.sx += Number(k.slice(0, comma)) + 0.5;
+      b.sy += Number(k.slice(comma + 1)) + 0.5;
+      b.n++;
+    }
+    for (const d of districts.all()) {
+      const b = dBounds.get(d.id);
+      if (!b || b.n <= 0) continue;
+      const centerLL = toLL([(b.sx / b.n) * CELL_KM, (b.sy / b.n) * CELL_KM]);
+      const admin = resolveAdminAt(centerLL[0], centerLL[1]);
+      const mKey = `D:${d.id}`;
+      const m = ensureEntry(muniMap, mKey, {
+        name: d.name,
+        pref: admin.pref,
+        isCustom: true,
+        districtId: d.id,
+        color: d.color,
+        defaultCenter: centerLL,
+      });
+      m.territoryCells = b.n;
+    }
   }
 
   if (mesh?.cells) {
@@ -945,7 +978,8 @@ export function aggregateAdminStats(mesh, graph = null, originMode = null) {
       p.latSum += cell.ll[1] * w;
       p.weightSum += w;
 
-      const mKey = `${a.pref}:${a.muni}`;
+      const dId = hasDistricts ? districts.cells.get(cell.key) : null;
+      const mKey = dId && muniMap.has(`D:${dId}`) ? `D:${dId}` : `${a.pref}:${a.muni}`;
       const m = ensureEntry(muniMap, mKey, { name: a.muni, pref: a.pref });
       m.pop += pop;
       m.dayPop += dayPop;
@@ -972,13 +1006,22 @@ export function aggregateAdminStats(mesh, graph = null, originMode = null) {
     }
   }
 
+  const muniKeyAtLL = (ll, a) => {
+    if (hasDistricts) {
+      const [x, y] = toXY(ll);
+      const dId = districts.cells.get(`${Math.floor(x / CELL_KM)},${Math.floor(y / CELL_KM)}`);
+      if (dId && muniMap.has(`D:${dId}`)) return `D:${dId}`;
+    }
+    return `${a.pref}:${a.muni}`;
+  };
+
   if (graph?.nodes) {
     for (const n of graph.nodes.values()) {
       if (!INFRA_NODES[n.kind]?.isFacility) continue;
       const a = n._admin || (n._admin = resolveAdminAt(n.ll[0], n.ll[1]));
       const p = prefMap.get(a.pref);
       if (p) p.facilities++;
-      const m = muniMap.get(`${a.pref}:${a.muni}`);
+      const m = muniMap.get(muniKeyAtLL(n.ll, a));
       if (m) m.facilities++;
       const ar = areaMap.get(a.areaId);
       if (ar) ar.facilities++;
@@ -991,34 +1034,48 @@ export function aggregateAdminStats(mesh, graph = null, originMode = null) {
       if (!n) continue;
       if (!n._admin) n._admin = resolveAdminAt(n.ll[0], n.ll[1]);
       const a = n._admin;
-      for (const it of [prefMap.get(a.pref), muniMap.get(`${a.pref}:${a.muni}`), areaMap.get(a.areaId)]) {
+      for (const it of [prefMap.get(a.pref), muniMap.get(muniKeyAtLL(n.ll, a)), areaMap.get(a.areaId)]) {
         if (!it) continue;
         it.mRail += m.rail; it.mRoad += m.road; it.mWalk += m.walk;
       }
     }
   }
 
-  const finalizeItem = (it) => ({
-    id: it.id || undefined,
-    name: it.name,
-    pref: it.pref,
-    pop: Math.round(it.pop),
-    dayPop: Math.round(it.dayPop),
-    jobs: Math.round(it.jobs),
-    gdp: Math.round(it.gdp),
-    cells: it.cells,
-    facilities: it.facilities,
-    avgLandValue: it.lvCount > 0 ? Math.round(it.lvSum / it.lvCount) : 0,
-    trips: Math.round(it.mRail + it.mRoad + it.mWalk),
-    railShare: it.mRail + it.mRoad + it.mWalk > 0 ? it.mRail / (it.mRail + it.mRoad + it.mWalk) : 0,
-    railStars: it.mRail + it.mRoad + it.mWalk > 0 ? railStars(it.mRail / (it.mRail + it.mRoad + it.mWalk)) : 0,
-    centerLL: it.weightSum > 0 ? [it.lonSum / it.weightSum, it.latSum / it.weightSum] : (it.defaultCenter || [141.35, 43.06]),
-    defaultZoom: it.defaultZoom || undefined,
-  });
+  const finalizeItem = (it) => {
+    const tCells = it.territoryCells > 0 ? it.territoryCells : it.cells;
+    const areaKm2 = tCells * cellAreaKm2;
+    const pop = Math.round(it.pop);
+    const gdp = Math.round(it.gdp);
+    return {
+      key: it.key,
+      id: it.id || undefined,
+      name: it.name,
+      pref: it.pref,
+      isCustom: !!it.isCustom,
+      districtId: it.districtId || null,
+      color: it.color || null,
+      pop,
+      dayPop: Math.round(it.dayPop),
+      jobs: Math.round(it.jobs),
+      gdp,
+      gdpPerCapita: pop > 0 ? Math.round(gdp / pop) : 0,
+      cells: it.cells,
+      territoryCells: tCells,
+      areaKm2,
+      density: areaKm2 > 0 ? Math.round(pop / areaKm2) : 0,
+      facilities: it.facilities,
+      avgLandValue: it.lvCount > 0 ? Math.round(it.lvSum / it.lvCount) : 0,
+      trips: Math.round(it.mRail + it.mRoad + it.mWalk),
+      railShare: it.mRail + it.mRoad + it.mWalk > 0 ? it.mRail / (it.mRail + it.mRoad + it.mWalk) : 0,
+      railStars: it.mRail + it.mRoad + it.mWalk > 0 ? railStars(it.mRail / (it.mRail + it.mRoad + it.mWalk)) : 0,
+      centerLL: it.weightSum > 0 ? [it.lonSum / it.weightSum, it.latSum / it.weightSum] : (it.defaultCenter || [141.35, 43.06]),
+      defaultZoom: it.defaultZoom || undefined,
+    };
+  };
 
   const finalize = (map) => [...map.values()]
     .map(finalizeItem)
-    .sort((a, b) => (b.pop + b.jobs) - (a.pop + a.jobs) || b.gdp - a.gdp || b.cells - a.cells);
+    .sort((a, b) => (b.pop + b.jobs) - (a.pop + a.jobs) || b.gdp - a.gdp || b.territoryCells - a.territoryCells);
 
   const areas = JAPAN_AREA_IDS.map((aid) => finalizeItem(areaMap.get(aid)));
 

@@ -14,7 +14,6 @@ import { busNodeFor, roadRoute, routePolyline, projectS, BUS_STOP_MERGE_KM, BUS_
 import { toXY } from '../geo.js';
 import { headwayEvenness, suggestOffsets } from '../model/groups.js';
 import { requiredCars, NO_DEPOT_KM } from '../model/fleet.js';
-import { recordPlayerLine } from '../model/playerDev.js';
 
 // 運行パターンのプリセット（細かい調整の出発点）
 const PRESETS = {
@@ -247,7 +246,6 @@ export function createLineEditor({ getGame, transitLayer, log, formatYen, format
       const short = SERVICE_TYPES[spec.svcType]?.short;
       if (spec.svcType !== 'local' && short && !spec.name.includes(short)) spec.name = `${short} ${spec.name}`;
       line = t.add(spec);
-      recordPlayerLine(getGame(), line.id);
       if (isFerry(draft)) log(`⛴️ 航路「${line.name}」が就航しました（${tphLabel(line)}）`);
       else if (isBus(draft)) log(`🚌 路線バス「${line.name}」が運行を開始しました（${tphLabel(line)}・バス停${line.route?.busStops?.length || p.route.busStops.length}か所）`);
       else log(`🚃 新系統「${line.name}」が運行を開始しました（${tphLabel(line)}）`);
@@ -269,7 +267,6 @@ export function createLineEditor({ getGame, transitLayer, log, formatYen, format
     const l = t?.get(id);
     if (!l) return;
     t.remove(id);
-    recordPlayerLine(getGame(), id, { removed: true });
     if (draft?.editId === id) draft = null;
     redraw();
     log(`${l.name}を廃止しました。走る系統のない区間には列車が来なくなります`);

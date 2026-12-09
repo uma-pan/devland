@@ -69,10 +69,10 @@ const INFRA_EDGE_BASE_FILTERS = [
 const SIMPLE_LAYER_GROUPS = {
   road:      ['local-streets-casing', 'local-streets', 'infra-junctions', 'junction-badges'],
   transit:   ['transit-lines', 'transit-bus', 'transit-ferry', 'bus-stops'],
-  zoning:    ['mesh-fill', 'mesh-line', 'districts-fill', 'districts-line', 'landmods-fill'],
+  zoning:    ['mesh-fill', 'mesh-line', 'districts-fill', 'landmods-fill'],
   buildings: ['buildings-3d', 'special-buildings-3d', 'hub-buildings-3d'],
   warnings:  ['infra-crossings-bg', 'infra-crossings-dot', 'bld-unconnected', 'bld-unconnected-mark'],
-  borders:   ['admin-pref-border', 'admin-muni-border'],
+  borders:   ['admin-pref-border', 'admin-muni-border', 'districts-line'],
 };
 
 function defaultState() {

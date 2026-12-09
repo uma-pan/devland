@@ -25,7 +25,8 @@ import { ROAD_EXTRAS, ROAD_EXTRA_IDS, extraAllowed, hasExtra, extraCost, EXTRA_U
 import { MODULES, modulesFor, hasModule } from '../model/modules.js';
 import { MAX_FLIGHTS, SEATS_PER_FLIGHT, refFare } from '../model/airRoutes.js';
 import { PASSAGE_KINDS, passageCandidates, passageEndpointOk, passageLengthKm, passageTimeMin, walkTransferMin } from '../model/passages.js';
-import { summarizePlayerDev } from '../model/playerDev.js';
+import { DISTRICT_POLICIES } from '../model/districts.js';
+import { buildCityProfile } from '../sim/cityProfile.js';
 
 // 一方通行の切り替え・向きの反転（ランプは既定で一方通行）
 function renderOneway(g, e) {
@@ -548,38 +549,10 @@ export function renderInspector({ el, game, selected, formatYen, formatPeople, o
     const hubs = [...g.nodes.values()].filter((n) => n.kind === 'port' || n.kind === 'airport');
     const bCount = buildings ? buildings.size : 0;
     const crossingTotal = g.getCrossings ? g.getCrossings().length : 0;
-    const { municipalities } = aggregateAdminStats(mesh, g, game.world.originMode);
+    const { municipalities } = aggregateAdminStats(mesh, g, game.world.originMode, game.world.districts);
     const topMunis = municipalities.slice(0, 6);
-    const pdev = summarizePlayerDev(game, { startYear: START_YEAR });
-    const pt = pdev.totals;
-    const pdevCard = pdev.hasAny
-      ? `<div class="pdev-side-card">
-          <div class="pdev-side-head">
-            <b>🏗️ あなたの開発成果</b>
-            <div class="pdev-side-btns">
-              <button type="button" class="mini-btn" data-open-playerdev-overlay="1" title="地図上であなたが開発したエリアだけを色分け強調">🗺️ 強調</button>
-              <button type="button" class="mini-btn" data-open-dashboard="1" title="統計ダッシュボードで開発エリア・駅・系統の詳細を見る">📊 詳細</button>
-            </div>
-          </div>
-          <div class="pdev-side-kpis">
-            <div><span>開拓人口</span><b class="${pt.popDelta > 0 ? 'plus' : ''}">${pt.popDelta >= 0 ? '+' : ''}${formatPeople(pt.popDelta)}</b></div>
-            <div><span>開拓GDP</span><b>${formatYen(pt.gdp)}</b></div>
-            <div><span>開拓面積</span><b>${pt.areaKm2.toFixed(2)} km²</b></div>
-            <div><span>新設インフラ</span><b>道${pt.roadKm.toFixed(1)} / 鉄${pt.railKm.toFixed(1)}km</b></div>
-          </div>
-          ${pt.nodeCount || pt.lineCount || pt.buildingCount ? `<div class="pdev-side-meta">新設：駅/IC <b>${pt.nodeCount}</b>・系統 <b>${pt.lineCount}</b>・施設 <b>${pt.buildingCount}</b>${pt.nodeRidership ? `（駅乗降 ${formatPeople(pt.nodeRidership)}/日）` : ''}</div>` : ''}
-          ${pdev.areas.length ? `<ol class="rank pdev-side-list">${pdev.areas.slice(0, 5).map((a) =>
-            `<li data-muni-lon="${a.centerLL[0]}" data-muni-lat="${a.centerLL[1]}" title="${esc(a.sinceLabel)}〜・${a.cells}セル・開発度${Math.round(a.avgDev * 100)}%">
-              <span>${a.isDistrict ? `<i class="pdev-dot" style="background:${esc(a.color)}"></i>` : ''}${esc(a.name)} <small class="muted">${a.areaKm2.toFixed(1)}km²</small></span>
-              <b class="${a.popDelta > 0 ? 'plus' : ''}">${a.popDelta >= 0 ? '+' : ''}${formatPeople(a.popDelta)}</b>
-            </li>`
-          ).join('')}</ol>` : ''}
-        </div>`
-      : `<div class="pdev-side-card empty">
-          <b>🏗️ あなたの開発成果</b>
-          <p class="muted small" style="margin:3px 0 0">更地に用途地域（5）・路線・駅を配置すると、ここと統計画面にあなたの開拓人口・GDP・成長エリアが自動集計されます。</p>
-        </div>`;
-    el.innerHTML = `${pdevCard}<h3>${esc(region.name)}</h3><dl>
+    const customCities = municipalities.filter((m) => m.isCustom);
+    el.innerHTML = `<h3>${esc(region.name)}</h3><dl>
       <dt>夜間 / 昼間人口</dt><dd>${formatPeople(s.pop)} / ${formatPeople(s.dayPop)}</dd>
       <dt>総従業者</dt><dd>${formatPeople(s.jobs)}</dd>
       <dt>地域GDP</dt><dd>${formatYen(s.gdp || 0)}</dd>
@@ -588,15 +561,31 @@ export function renderInspector({ el, game, selected, formatYen, formatPeople, o
       ${crossingTotal > 0 ? `<dt>踏切</dt><dd>${crossingTotal} 箇所</dd>` : ''}
       <dt>用途地域</dt><dd>${mesh.size.toLocaleString()} セル</dd>
       <dt>特別建物</dt><dd>${bCount.toLocaleString()} 棟</dd>
-      </dl><p class="muted small" style="margin:10px 0 4px">広域拠点（港湾・空港）</p>
+      </dl>
+      ${customCities.length ? `<div class="city-list-head"><p class="muted small">設定した市域（クリックで市勢要覧・全国順位）</p><button type="button" class="mini-btn" data-new-city="1">＋新市</button></div>
+      <ol class="rank">${customCities.map((m) => {
+        const popRank = municipalities.findIndex((x) => x.key === m.key) + 1;
+        return `<li data-open-city="${esc(m.key)}" data-muni-lon="${m.centerLL[0]}" data-muni-lat="${m.centerLL[1]}">
+          <span><i class="city-dot" style="background:${esc(m.color)}"></i>${esc(m.name)} <small class="muted">全国${popRank}位</small></span>
+          <b>${formatPeople(m.pop)}</b>
+        </li>`;
+      }).join('')}</ol>` : `<div class="city-cta-row"><button type="button" class="ghost" data-new-city="1" title="市域を塗って新しい市をつくり、全国順位や詳細データを確認できます">🏛️ 新しい市（市域）をつくる</button></div>`}
+      <p class="muted small" style="margin:10px 0 4px">広域拠点（港湾・空港）</p>
       <ol class="rank">${hubs.map((h) => `<li data-node="${esc(h.id)}"><span>${esc(h.name)}</span><b>${formatPeople(h.ridership || 0)}/日</b></li>`).join('')}</ol>
-      ${topMunis.length ? `<p class="muted small" style="margin:10px 0 4px">発展中の市区町村（統計で全件表示）</p>
-      <ol class="rank">${topMunis.map((m) => `<li data-muni-lon="${m.centerLL[0]}" data-muni-lat="${m.centerLL[1]}"><span>${esc(m.name)}${m.railStars ? ` <small class="stars" title="鉄道分担率 ${(m.railShare * 100).toFixed(1)}%">${'★'.repeat(m.railStars)}<s>${'★'.repeat(5 - m.railStars)}</s></small>` : ''}</span><b>${formatPeople(m.pop)}</b></li>`).join('')}</ol>` : ''}
+      ${topMunis.length ? `<p class="muted small" style="margin:10px 0 4px">発展中の市区町村（クリックで市勢要覧）</p>
+      <ol class="rank">${topMunis.map((m) => `<li data-open-city="${esc(m.key)}" data-muni-lon="${m.centerLL[0]}" data-muni-lat="${m.centerLL[1]}"><span>${m.isCustom ? `<i class="city-dot" style="background:${esc(m.color)}"></i>` : ''}${esc(m.name)}${m.railStars ? ` <small class="stars" title="鉄道分担率 ${(m.railShare * 100).toFixed(1)}%">${'★'.repeat(m.railStars)}<s>${'★'.repeat(5 - m.railStars)}</s></small>` : ''}</span><b>${formatPeople(m.pop)}</b></li>`).join('')}</ol>` : ''}
       <p class="muted small">日本式用途地域を指定し、幹線・鉄道・特別建物（公園・大学・ドーム・タワー等）で国土を発展させます。</p>`;
     return;
   }
 
   const backBtn = `<button class="ghost" data-back="1">← ${esc(region.name)}全体へ戻る</button>`;
+
+  if (selected.kind === 'city') {
+    const prof = buildCityProfile(game, selected.key, { startYear: START_YEAR });
+    if (!prof) { onClearSelection(); return; }
+    el.innerHTML = renderCityProfileHTML(prof, { formatYen, formatPeople, backBtn });
+    return;
+  }
 
   if (selected.kind === 'building') {
     const b = buildings?.get(selected.id);
@@ -751,14 +740,16 @@ export function renderInspector({ el, game, selected, formatYen, formatPeople, o
     const admin = resolveAdminAt(cell.ll[0], cell.ll[1]);
     const t = cell.terrain;
     const dist = game.world.districts?.at(selected.gx, selected.gy) || null;
-    const pRec = game.playerDev?.cells?.get?.(`${selected.gx},${selected.gy}`) || null;
-    const pDelta = pRec ? Math.round((cell.pop || 0) - (pRec.basePop || 0)) : 0;
-    const pSince = pRec ? `${START_YEAR + Math.floor((pRec.m || 0) / 12)}年${((pRec.m || 0) % 12) + 1}月` : '';
+    const cityKey = dist ? `D:${dist.id}` : `${admin.pref}:${admin.muni}`;
+    const cityName = dist ? dist.name : admin.muni;
     const dayRatio = cell.pop > 10 ? (cell.dayPop / cell.pop).toFixed(2) : (cell.dayPop > 10 ? '都心型' : '—');
-    el.innerHTML = `<h3>${zDef ? esc(zDef.name) : '未指定セル'}</h3><dl>
+    el.innerHTML = `<button type="button" class="city-jump-banner" data-open-city="${esc(cityKey)}">
+        <span>${dist ? `<i class="city-dot" style="background:${esc(dist.color)}"></i>` : '🏛️ '}<b>${esc(cityName)}</b></span>
+        <small>市勢要覧・全国順位 →</small>
+      </button>
+      <h3>${zDef ? esc(zDef.name) : '未指定セル'}</h3><dl>
       <dt>所在地</dt><dd>${esc(admin.fullLabel)}</dd>
-      ${pRec ? `<dt>🏗️ あなたの開拓</dt><dd class="${pDelta > 0 ? 'plus' : ''}">${pSince}〜（${formatPeople(pRec.basePop)} → ${formatPeople(cell.pop)} / ${pDelta >= 0 ? '+' : ''}${formatPeople(pDelta)}）</dd>` : ''}
-      ${dist ? `<dt>地区</dt><dd><span style="color:${esc(dist.color)}">■</span> ${esc(dist.name)}${districtPolicyText(dist.policy)}</dd>` : ''}
+      ${dist ? `<dt>市域・地区</dt><dd><span style="color:${esc(dist.color)}">■</span> ${esc(dist.name)}${districtPolicyText(dist.policy)}</dd>` : ''}
       ${zDef ? `<dt>容積率 / 高さ上限</dt><dd>${zDef.far}% / ${zDef.maxHeightM}m</dd>` : ''}
       <dt>開発度</dt><dd>${pct(cell.dev)}</dd>
       ${zDef && cell.zone !== 'A' && cell.dev > 0.04 ? (() => {
@@ -792,10 +783,19 @@ export function renderInspector({ el, game, selected, formatYen, formatPeople, o
   if (selected.kind === 'point') {
     const [lon, lat] = selected.ll;
     const [gx, gy] = llToGrid(lon, lat);
+    const dist = game.world.districts?.at(gx, gy) || null;
     const cell = mesh.get(gx, gy);
     if (cell) {
       renderInspector({ el, game, selected: { kind: 'cell', gx, gy }, formatYen, formatPeople, onClearSelection });
       return;
+    }
+    // 更地でも設定済みの市域なら、そのままその市の市勢要覧を表示する
+    if (dist) {
+      const prof = buildCityProfile(game, `D:${dist.id}`, { startYear: START_YEAR });
+      if (prof) {
+        el.innerHTML = renderCityProfileHTML(prof, { formatYen, formatPeople, backBtn });
+        return;
+      }
     }
     const admin = resolveAdminAt(lon, lat);
     const t = sampleTerrain(lon, lat);
@@ -803,14 +803,179 @@ export function renderInspector({ el, game, selected, formatYen, formatPeople, o
       el.innerHTML = `<h3>地形データ読込中</h3><dl><dt>所在地</dt><dd>${esc(admin.fullLabel)}</dd></dl><p class="muted small">拡大すると標高・傾斜・開発適性を確認できます。</p>${backBtn}`;
       return;
     }
-    el.innerHTML = `<h3>${t.isWater ? '水域' : '未開発地'}（250mセル）</h3><dl>
+    el.innerHTML = `<button type="button" class="city-jump-banner" data-open-city="${esc(`${admin.pref}:${admin.muni}`)}">
+        <span>🏛️ <b>${esc(admin.muni)}</b></span>
+        <small>市勢要覧・全国順位 →</small>
+      </button>
+      <h3>${t.isWater ? '水域' : '未開発地'}（250mセル）</h3><dl>
       <dt>所在地</dt><dd>${esc(admin.fullLabel)}</dd>
       <dt>標高</dt><dd>${t.isWater ? '海・水域' : `${t.elev.toFixed(1)} m`}</dd>
       <dt>傾斜</dt><dd>${t.isWater ? '—' : `${(t.slope * 100).toFixed(1)} %`}</dd>
       <dt>水辺近接</dt><dd>${pct(t.waterfront)}</dd>
       <dt>開発適性</dt><dd>${pct(t.buildable)}</dd>
-      </dl><p class="muted small">${t.isWater ? '水域には指定できません。' : (t.buildable > 0 ? '用途地域（5）や建物（7）を配置できます。' : '急傾斜または高標高のため開発不可です。')}</p>${backBtn}`;
+      </dl><p class="muted small">${t.isWater ? '水域には指定できません。' : (t.buildable > 0 ? '用途地域（5）や建物（7）、新しい市域の指定ができます。' : '急傾斜または高標高のため開発不可です。')}</p>${backBtn}`;
   }
+}
+
+function renderMiniMixBar(items) {
+  const total = items.reduce((a, x) => a + Math.max(0, x.value || 0), 0);
+  if (total <= 0) return '<p class="muted small" style="margin:2px 0">—</p>';
+  const segs = items
+    .filter((x) => x.value > 0)
+    .map((x) => `<i style="width:${(x.value / total) * 100}%;background:${x.color}" title="${x.label}: ${((x.value / total) * 100).toFixed(1)}%"></i>`)
+    .join('');
+  const leg = items
+    .filter((x) => x.value > 0)
+    .map((x) => `<span><em style="background:${x.color}"></em>${x.label} ${Math.round((x.value / total) * 100)}%</span>`)
+    .join('');
+  return `<div class="city-bar">${segs}</div><div class="city-bar-leg">${leg}</div>`;
+}
+
+function renderCityProfileHTML(p, { formatYen, formatPeople, backBtn }) {
+  const rk = p.ranks;
+  const rkTxt = (r) => (r && r.rank > 0 ? `<b>${r.rank}位</b><small>/${r.total}</small>` : '<b>—</b>');
+  const dayLabel = p.dayRatio == null ? '—' : `${p.dayRatio.toFixed(2)}（${p.dayRatio >= 1.15 ? '流入型' : p.dayRatio <= 0.88 ? 'ベッドタウン' : '均衡型'}）`;
+  const nextTier = p.tier.nextMin ? `${p.tier.nextLabel}まであと ${formatPeople(Math.max(0, p.tier.nextMin - p.pop))}` : '最高格付け';
+
+  const header = p.isCustom
+    ? `<div class="city-head">
+        <div class="city-head-top">
+          <input type="color" class="city-color-in" data-city-color="${esc(p.districtId)}" value="${esc(p.color || '#2563eb')}" title="市域カラーを変更">
+          <input type="text" class="city-name-in" data-city-rename="${esc(p.districtId)}" value="${esc(p.name)}" maxlength="24" title="市名を変更（Enterで確定）">
+        </div>
+        <div class="city-head-sub">
+          <span class="city-tier-badge">${p.tier.icon} ${esc(p.tier.label)}</span>
+          <small class="muted">${esc(p.pref)}${p.foundedLabel ? `・${esc(p.foundedLabel)}発足` : ''}</small>
+        </div>
+        <div class="city-head-actions">
+          <button type="button" class="mini-btn" data-city-paint="${esc(p.districtId)}">🖌️ 市域を塗る・広げる</button>
+          <button type="button" class="mini-btn" data-city-delete="${esc(p.districtId)}" title="市域を廃止（建物・用途地域はそのまま残ります）">✕ 市域を廃止</button>
+        </div>
+      </div>`
+    : `<div class="city-head">
+        <h3>${esc(p.name)}</h3>
+        <div class="city-head-sub">
+          <span class="city-tier-badge">${p.tier.icon} ${esc(p.tier.label)}</span>
+          <small class="muted">${esc(p.pref)}・${nextTier}</small>
+        </div>
+      </div>`;
+
+  // 全国順位グリッド
+  const rankGrid = `<div class="city-sec-title">全国順位（全 ${rk.pop.total.toLocaleString()} 市区町村${rk.prefPop.rank ? ` / ${esc(p.pref)}内 ${rk.prefPop.rank}位` : ''}）</div>
+    <div class="city-rank-grid">
+      <div class="cr-card"><span>人口</span><div class="cr-num">${rkTxt(rk.pop)}</div><small>${formatPeople(p.pop)}</small></div>
+      <div class="cr-card"><span>地域GDP</span><div class="cr-num">${rkTxt(rk.gdp)}</div><small>${formatYen(p.gdp)}</small></div>
+      <div class="cr-card"><span>昼間人口</span><div class="cr-num">${rkTxt(rk.dayPop)}</div><small>${formatPeople(p.dayPop)}</small></div>
+      <div class="cr-card"><span>1人当GDP</span><div class="cr-num">${rkTxt(rk.gdpPerCapita)}</div><small>${formatYen(p.gdpPerCapita)}</small></div>
+      <div class="cr-card"><span>平均地価</span><div class="cr-num">${rkTxt(rk.landValue)}</div><small>${p.avgLandValue ? `${Math.round(p.avgLandValue / 10000).toLocaleString()}万/m²` : '—'}</small></div>
+      <div class="cr-card"><span>鉄道分担</span><div class="cr-num">${rkTxt(rk.railShare)}</div><small>${p.trips > 0 ? `${(p.railShare * 100).toFixed(1)}%` : '—'}</small></div>
+      <div class="cr-card"><span>人口密度</span><div class="cr-num">${rkTxt(rk.density)}</div><small>${p.density.toLocaleString()}人/km²</small></div>
+      <div class="cr-card"><span>従業者</span><div class="cr-num">${rkTxt(rk.jobs)}</div><small>${formatPeople(p.jobs)}</small></div>
+    </div>`;
+
+  // 人口ランキング前後のライバル自治体
+  const above = rk.pop.above;
+  const below = rk.pop.below;
+  const rivalBox = (above || below)
+    ? `<div class="city-rivals">
+        ${above ? `<button type="button" class="cr-rival" data-open-city="${esc(above.key)}"><span>▲ ${above.rank}位 ${esc(above.name)}</span><small>あと +${formatPeople(Math.max(0, above.value - p.pop))}</small></button>` : ''}
+        <div class="cr-rival me"><span>● ${rk.pop.rank}位 ${esc(p.name)}</span><small>${formatPeople(p.pop)}</small></div>
+        ${below ? `<button type="button" class="cr-rival" data-open-city="${esc(below.key)}"><span>▼ ${below.rank}位 ${esc(below.name)}</span><small>+${formatPeople(Math.max(0, p.pop - below.value))}差</small></button>` : ''}
+      </div>`
+    : '';
+
+  // 土地利用構成
+  const landMixBar = renderMiniMixBar([
+    { label: '住宅', value: p.landMix.R, color: '#39b56a' },
+    { label: '商業', value: p.landMix.C, color: '#3b73ff' },
+    { label: '業務', value: p.landMix.O, color: '#9b72ff' },
+    { label: '工業', value: p.landMix.I, color: '#eab308' },
+    { label: '農地', value: p.landMix.A, color: '#84cc16' },
+    { label: '未指定', value: p.landMix.U, color: '#cbd5e1' },
+  ]);
+
+  // 産業構成
+  const jobMixBar = renderMiniMixBar([
+    { label: 'オフィス', value: p.jobsBySector.office, color: '#9b72ff' },
+    { label: '商業', value: p.jobsBySector.commercial, color: '#3b73ff' },
+    { label: '工業', value: p.jobsBySector.industry, color: '#eab308' },
+    { label: '農林', value: p.jobsBySector.agriculture, color: '#84cc16' },
+  ]);
+
+  // 年齢構成
+  const ageBar = p.ageMix ? renderMiniMixBar([
+    { label: '子ども', value: p.ageMix.child, color: '#38bdf8' },
+    { label: '現役', value: p.ageMix.working, color: '#22c55e' },
+    { label: '高齢', value: p.ageMix.elderly, color: '#f97316' },
+  ]) : '';
+
+  // 建物Lv分布
+  const blvTotal = p.blvCounts.slice(1).reduce((a, b) => a + b, 0);
+  const blvStr = blvTotal > 0
+    ? [1, 2, 3, 4, 5].map((lv) => `Lv${lv}:${p.blvCounts[lv]}`).join(' / ')
+      + (p.vacantCells || p.ruinCells ? `（空${p.vacantCells}/廃${p.ruinCells}）` : '')
+    : '—';
+
+  // 条例（自作市のみ）
+  const policyHTML = p.isCustom && p.district
+    ? `<div class="city-sec-title">市の条例・独自政策</div>
+      <div class="city-policies">${Object.entries(DISTRICT_POLICIES).map(([k, def]) => {
+        const val = p.district.policy[k];
+        return def.bool
+          ? `<label class="cp-row" title="${esc(def.desc)}"><span>${esc(def.name)}</span><input type="checkbox" data-city-pol="${k}" data-city-id="${esc(p.districtId)}"${val ? ' checked' : ''}></label>`
+          : `<label class="cp-row" title="${esc(def.desc)}"><span>${esc(def.name)} <b>${val > 0 && k === 'tax' ? '+' : ''}${val}${def.unit}</b></span><input type="range" data-city-pol="${k}" data-city-id="${esc(p.districtId)}" min="${def.min}" max="${def.max}" step="${def.step}" value="${val}"></label>`;
+      }).join('')}</div>`
+    : '';
+
+  const stationHTML = p.stations.length
+    ? `<div class="city-sec-title">市内の駅・IC・拠点（${p.stations.length}）</div>
+      <ol class="rank">${p.stations.slice(0, 10).map((st) =>
+        `<li data-node="${esc(st.id)}"><span>${esc(st.name)} <small class="muted">${esc(INFRA_NODES[st.kind]?.short || '')}</small></span><b>${formatPeople(st.ridership)}/日</b></li>`
+      ).join('')}</ol>`
+    : '';
+
+  const bldHTML = p.specialBuildings.length
+    ? `<div class="city-sec-title">市内の主要施設（${p.specialBuildings.length}棟）</div>
+      <ol class="rank">${p.specialBuildings.slice(0, 8).map((b) =>
+        `<li data-building="${esc(b.id)}"><span>${esc(b.name)}</span><small class="muted">${esc(b.kindName)}</small></li>`
+      ).join('')}</ol>`
+    : '';
+
+  const inf = p.infra;
+  return `${header}
+    ${rankGrid}
+    ${rivalBox}
+    <div class="city-sec-title">基本統計・財政</div>
+    <dl>
+      <dt>市域面積</dt><dd>${p.areaKm2.toFixed(2)} km²（市街化 ${p.zonedAreaKm2.toFixed(2)} km²）</dd>
+      <dt>平均開発度</dt><dd>${Math.round(p.avgDev * 100)}%（${p.zonedCells}/${p.territoryCells}セル）</dd>
+      <dt>昼夜間人口比</dt><dd>${dayLabel}</dd>
+      <dt>最高 / 平均地価</dt><dd>${p.maxLandValue ? `${Math.round(p.maxLandValue / 10000).toLocaleString()}万` : '—'} / ${p.avgLandValue ? `${Math.round(p.avgLandValue / 10000).toLocaleString()}万/m²` : '—'}</dd>
+      <dt>推定市税収</dt><dd>${formatYen(p.estTax)}/年</dd>
+      <dt>次の格付け</dt><dd>${nextTier}</dd>
+      <dt>建物レベル</dt><dd><small>${blvStr}</small></dd>
+    </dl>
+    <div class="city-sec-title">土地利用構成</div>
+    ${landMixBar}
+    <div class="city-sec-title">産業別 従業者構成（${formatPeople(p.jobs)}）</div>
+    ${jobMixBar}
+    ${p.happy != null || p.ageMix ? `<div class="city-sec-title">暮らし・住民</div>
+      <dl>
+        ${p.happy != null ? `<dt>住民満足度</dt><dd class="${p.happy < 0.5 ? 'minus' : ''}">${pct(p.happy)}<small class="muted">（通${pct(p.happyParts.commute)}/渋${pct(p.happyParts.traffic)}/環${pct(p.happyParts.environment)}）</small></dd>` : ''}
+        ${p.svcCov != null ? `<dt>公共サービス</dt><dd class="${p.svcCov < 0.5 ? 'minus' : ''}">${pct(p.svcCov)}<small class="muted">（${SERVICE_IDS.map((k) => `${SERVICE_TYPES[k].icon}${Math.round((p.svcParts[k] || 0) * 100)}%`).join(' ')}）</small></dd>` : ''}
+        ${p.college != null ? `<dt>大卒率</dt><dd>${pct(p.college)}</dd>` : ''}
+      </dl>
+      ${ageBar}` : ''}
+    <div class="city-sec-title">市内交通・インフラ</div>
+    <dl>
+      <dt>鉄道分担率</dt><dd>${p.trips > 0 ? `${(p.railShare * 100).toFixed(1)}% <span class="stars">${'★'.repeat(p.railStars)}<s>${'★'.repeat(5 - p.railStars)}</s></span>` : '—'}</dd>
+      <dt>道路延長</dt><dd>一般 ${inf.roadKm.toFixed(1)}km / 高速 ${inf.highwayKm.toFixed(1)}km</dd>
+      <dt>鉄道延長</dt><dd>在来 ${inf.railKm.toFixed(1)}km / 新幹線 ${inf.shinkansenKm.toFixed(1)}km</dd>
+    </dl>
+    ${stationHTML}
+    ${bldHTML}
+    ${policyHTML}
+    ${backBtn}`;
 }
 
 function districtPolicyText(p) {

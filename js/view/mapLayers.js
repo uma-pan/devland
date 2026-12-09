@@ -17,14 +17,6 @@ export const OVERLAY_MODES = [
     maxLabel: '都心・高層',
   },
   {
-    id: 'playerdev',
-    label: '開発成果',
-    legendTitle: 'あなたが開発したエリアの成長（灰＝既存市街・色＝開拓地の人口増）',
-    gradient: 'linear-gradient(90deg, #86efac, #10b981, #0ea5e9, #8b5cf6, #f59e0b)',
-    minLabel: '着工・新設',
-    maxLabel: '大成長(+1800/セル)',
-  },
-  {
     id: 'pop',
     label: '人口密度',
     legendTitle: '夜間人口密度（人/km²）',
@@ -114,11 +106,11 @@ export const OVERLAY_MODES = [
   },
   {
     id: 'district',
-    label: '地区',
-    legendTitle: '地区（ゾーニングツールの地区カードで塗る）',
+    label: '市域・地区',
+    legendTitle: '設定した市域・地区（クリックで市勢要覧・全国順位）',
     gradient: 'linear-gradient(90deg, #e11d48, #2563eb, #16a34a, #d97706, #7c3aed)',
-    minLabel: '地区ごとの色',
-    maxLabel: '破線＝境界',
+    minLabel: '市域ごとの色',
+    maxLabel: '破線＝市境',
   },
   {
     id: 'terrain',
@@ -1072,24 +1064,6 @@ function applyPaintStateInner(map) {
         map.setPaintProperty('buildings-3d', 'fill-extrusion-opacity', 0.75);
       }
       break;
-
-    case 'playerdev': {
-      const pColor = [
-        'case', ['==', ['get', 'pBuilt'], 1],
-        ['interpolate', ['linear'], ['get', 'pPop'],
-          0, '#86efac', 60, '#10b981', 250, '#0ea5e9', 800, '#8b5cf6', 1800, '#f59e0b'],
-        '#cbd5e1',
-      ];
-      const pOpacity = ['case', ['==', ['get', 'pBuilt'], 1], 0.88, 0.22];
-      map.setPaintProperty('mesh-fill', 'fill-color', pColor);
-      map.setPaintProperty('mesh-fill', 'fill-opacity', pOpacity);
-      map.setPaintProperty('mesh-line', 'line-opacity', 0.25);
-      if (hasBld) {
-        map.setPaintProperty('buildings-3d', 'fill-extrusion-color', ['get', 'color']);
-        map.setPaintProperty('buildings-3d', 'fill-extrusion-opacity', 0.48);
-      }
-      break;
-    }
 
     case 'normal':
     default:
