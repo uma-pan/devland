@@ -764,7 +764,7 @@ export function initWorldLayers(map) {
     source: 'district-lines',
     minzoom: 9,
     layout: { 'line-cap': 'round', 'line-join': 'round' },
-    paint: { 'line-color': ['get', 'color'], 'line-width': ['interpolate', ['linear'], ['zoom'], 9, 1, 14, 3], 'line-opacity': 0.75, 'line-dasharray': [2, 1.5] },
+    paint: { 'line-color': ['get', 'color'], 'line-width': ['interpolate', ['linear'], ['zoom'], 9, 1, 14, 2.2], 'line-opacity': 0.42, 'line-dasharray': [2.5, 2] },
   });
 
   // 乗換連絡通路：地下通路は紫の破線、デッキは白縁の実線
@@ -1519,7 +1519,8 @@ export function updateLandModLayer(map, world, { force = false } = {}) {
   src.setData({ type: 'FeatureCollection', features: feats });
 }
 
-// 地区の塗りを濃く見せる（地区ペイント中・地区オーバーレイ）
+// 地区・市域の塗りを濃く見せる（市域ペイント中・市域オーバーレイ中だけ面塗りし、通常時は完全透明＋控えめな境界線のみ）
 export function setDistrictEmphasis(map, on) {
-  if (map.getLayer('districts-fill')) map.setPaintProperty('districts-fill', 'fill-opacity', on ? 0.35 : 0);
+  if (map.getLayer('districts-fill')) map.setPaintProperty('districts-fill', 'fill-opacity', on ? 0.28 : 0);
+  if (map.getLayer('districts-line')) map.setPaintProperty('districts-line', 'line-opacity', on ? 0.85 : 0.42);
 }

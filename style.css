@@ -1721,6 +1721,7 @@ ol.od-list li:hover span { color: #2b2fb3; text-decoration: underline; }
   margin: 10px 0 4px;
 }
 .city-list-head p { margin: 0; }
+.city-list-head button { white-space: nowrap; flex: none; }
 .city-cta-row { margin: 8px 0 2px; }
 .city-cta-row button { width: 100%; font-size: 12px; padding: 6px 8px; }
 .city-jump-banner {

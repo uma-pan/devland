@@ -1460,6 +1460,7 @@ function refreshBottomDock(t, opt) {
   document.body.classList.toggle('dock-drawer-open', showDrawer && !compact);
   document.body.classList.toggle('dock-drawer-spec', showSpecBar);
   document.body.classList.toggle('dock-drawer-compact', showDrawer && compact);
+  setDistrictEmphasis(map, (t === 'zone' && String(opt.zone).startsWith('D:')) || activeOverlay === 'district');
   if (!showDrawer) {
     syncSpecControls(t, opt, false);
     return;
@@ -1513,7 +1514,6 @@ function refreshBottomDock(t, opt) {
     autoStBtn.textContent = opt.parallel ? (on ? '🚉 駅も並べる ON' : '🚉 駅も並べる OFF') : (on ? '🚉 駅も置く ON' : '🚉 駅も置く OFF');
   }
   if (brushWrap) brushWrap.hidden = !(t === 'zone' && !mobile);
-  setDistrictEmphasis(map, (t === 'zone' && String(opt.zone).startsWith('D:')) || activeOverlay === 'district');
 
   syncSpecControls(t, opt, showSpecBar);
 
