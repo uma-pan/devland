@@ -39,6 +39,7 @@ import {
   updateDistrictLayer,
   updateLandModLayer,
   setDistrictEmphasis,
+  syncBuildingDimensionMode,
   setPaintHook,
   getOverlayMode,
   isZoningHighlight,
@@ -62,6 +63,7 @@ import { createChirper } from './view/chirper.js';
 import { createTutorial } from './view/tutorial.js';
 import { createDemandLayer } from './view/demandLayer.js';
 import { createStationODLayer, setODDir } from './view/stationOD.js';
+import { createInspectHighlightLayer } from './view/inspectHighlight.js';
 import { createSaveMenu } from './view/saveMenu.js';
 import { createYearReport } from './view/yearReport.js';
 import { createFarePops } from './view/farePops.js';
@@ -89,33 +91,57 @@ function applyRegion(region, { moveCamera = false } = {}) {
   if (typeof map === 'undefined' || !map) return;
   const b = region.bounds;
   map.setMaxBounds([[b.west - 1, b.south - 0.8], [b.east + 1, b.north + 0.8]]);
-  if (moveCamera) map.jumpTo({ ...region.initialCamera, pitch: 36, bearing: 0 });
+  if (moveCamera) map.jumpTo({ ...region.initialCamera, pitch: 0, bearing: 0 });
 }
 
 let activeJumpArea = 'all';
+let regionMenuOpen = false;
+function setRegionMenuOpen(next) {
+  const bar = $('regionJumpBar');
+  const btn = $('regionMenuBtn');
+  regionMenuOpen = !!next && !!ACTIVE_REGION?.nationwide;
+  if (bar) bar.hidden = !regionMenuOpen;
+  if (btn) {
+    btn.classList.toggle('on', regionMenuOpen);
+    btn.setAttribute('aria-expanded', String(regionMenuOpen));
+  }
+}
+$('regionMenuBtn')?.addEventListener('click', (e) => {
+  e.stopPropagation();
+  setRegionMenuOpen(!regionMenuOpen);
+});
+document.addEventListener('click', (e) => {
+  if (!regionMenuOpen) return;
+  if ($('regionJumpBar')?.contains(e.target) || $('regionMenuBtn')?.contains(e.target)) return;
+  setRegionMenuOpen(false);
+});
 function syncRegionJumpBar(region = ACTIVE_REGION) {
   const bar = $('regionJumpBar');
+  const btn = $('regionMenuBtn');
   if (!bar) return;
   const isNationwide = !!region?.nationwide;
-  bar.hidden = !isNationwide;
+  if (btn) btn.hidden = !isNationwide;
+  if (!isNationwide) setRegionMenuOpen(false);
+  else bar.hidden = !regionMenuOpen;
   if (!isNationwide) return;
   if (!bar.dataset.init) {
     bar.dataset.init = '1';
     bar.innerHTML = `<button type="button" data-jump-area="all" class="on" title="日本全国を俯瞰">🗾 全国</button>` +
       JAPAN_AREA_IDS.map((aid) => `<button type="button" data-jump-area="${aid}" title="${JAPAN_AREAS[aid].name}エリアへ移動">${JAPAN_AREAS[aid].name}</button>`).join('');
     bar.addEventListener('click', (e) => {
-      const btn = e.target.closest('[data-jump-area]');
-      if (!btn || typeof map === 'undefined' || !map) return;
-      const aid = btn.dataset.jumpArea;
+      const b = e.target.closest('[data-jump-area]');
+      if (!b || typeof map === 'undefined' || !map) return;
+      const aid = b.dataset.jumpArea;
       activeJumpArea = aid;
-      bar.querySelectorAll('[data-jump-area]').forEach((b) => b.classList.toggle('on', b.dataset.jumpArea === aid));
+      bar.querySelectorAll('[data-jump-area]').forEach((x) => x.classList.toggle('on', x.dataset.jumpArea === aid));
       if (aid === 'all') {
         const cam = REGIONS.japan.initialCamera;
-        map.easeTo({ center: cam.center, zoom: cam.zoom, pitch: 36, bearing: 0, duration: 650 });
+        map.easeTo({ center: cam.center, zoom: cam.zoom, pitch: map.getPitch() >= 8 ? 46 : 0, bearing: 0, duration: 650 });
       } else {
         const area = JAPAN_AREAS[aid];
         if (area) map.easeTo({ center: area.center, zoom: area.zoom, duration: 650 });
       }
+      setRegionMenuOpen(false);
     });
   }
   bar.querySelectorAll('[data-jump-area]').forEach((b) => b.classList.toggle('on', b.dataset.jumpArea === activeJumpArea));
@@ -313,7 +339,7 @@ const map = new maplibregl.Map({
   style: { version: 8, sources: BASE_SOURCES, layers: BASE_LAYERS },
   center: ACTIVE_REGION.initialCamera.center,
   zoom: ACTIVE_REGION.initialCamera.zoom,
-  pitch: 36,
+  pitch: 0,
   maxPitch: 65,
   minZoom: 4.2,
   maxZoom: 17,
@@ -326,6 +352,16 @@ const map = new maplibregl.Map({
 window.__map = map;
 window.__dbg = () => game;
 map.addControl(new maplibregl.NavigationControl({ showCompass: true, visualizePitch: true }), 'bottom-right');
+map.addControl(new maplibregl.ScaleControl({ maxWidth: 108, unit: 'metric' }), 'bottom-left');
+// デスクトップ幅で自動展開される著作権表示（<details open>）を既定で折りたたみ（ⓘクリックで展開・下部ツールピルとの重なり回避）
+function collapseAttrib() {
+  const attr = map.getContainer()?.querySelector('.maplibregl-ctrl-attrib');
+  if (!attr) return;
+  attr.removeAttribute('open');
+  attr.classList.remove('maplibregl-compact-show');
+}
+collapseAttrib();
+setTimeout(collapseAttrib, 0);
 
 // ---------- 描画 ----------
 let lastMeshLodId = null;
@@ -655,11 +691,47 @@ mobileMQ.addEventListener('change', () => {
 window.addEventListener('resize', syncLayoutMetrics);
 syncLayoutMetrics();
 
-// ---------- インスペクタ ----------
+// ---------- インスペクタ（左フローティングカード：選択時・概要ボタン時のみ表示） ----------
 let selected = null;
+let overviewOpen = false;
 let stationOD = null;
+let inspectHighlight = null;
+
+function syncSideVisibility() {
+  const show = !!selected || overviewOpen;
+  document.body.classList.toggle('side-open', show);
+  const ovBtn = $('overviewBtn');
+  if (ovBtn) ovBtn.classList.toggle('on', overviewOpen && !selected);
+  const headTitle = $('sideFloatTitle');
+  if (headTitle) {
+    if (!selected) headTitle.textContent = '全国・地域の概要';
+    else if (selected.kind === 'city') headTitle.textContent = '市勢要覧・全国順位';
+    else if (selected.kind === 'node') headTitle.textContent = '施設インスペクタ';
+    else if (selected.kind === 'edge') headTitle.textContent = '路線インスペクタ';
+    else if (selected.kind === 'building') headTitle.textContent = '建物インスペクタ';
+    else headTitle.textContent = '区画インスペクタ';
+  }
+}
+
+$('overviewBtn')?.addEventListener('click', () => {
+  if (overviewOpen && !selected) {
+    overviewOpen = false;
+  } else {
+    selected = null;
+    overviewOpen = true;
+  }
+  refreshInfo({ force: true });
+});
+
+$('sideCloseBtn')?.addEventListener('click', () => {
+  selected = null;
+  overviewOpen = false;
+  refreshInfo({ force: true });
+});
+
 function refreshInfo({ force = false } = {}) {
   if (!force && document.activeElement?.closest?.('.rename-form, .upgrade-box')) return;
+  syncSideVisibility();
   renderInspector({
     el: $('info'),
     game,
@@ -672,6 +744,7 @@ function refreshInfo({ force = false } = {}) {
     },
   });
   stationOD?.sync(game, selected);
+  inspectHighlight?.sync(game, selected);
   updateSheetSummary();
 }
 
@@ -1058,6 +1131,7 @@ const tools = createToolController({
       if (d) target = { kind: 'city', key: `D:${d.id}` };
     }
     selected = target;
+    if (!target) overviewOpen = false;
     if (target?.kind === 'point') {
       await ensureAround(target.ll[0], target.ll[1], 1);
     }
@@ -1687,11 +1761,28 @@ function refreshAll() {
 }
 
 // ---------- GIS オーバーレイ ----------
+const OVERLAY_ICONS = {
+  normal: '🗺️',
+  pop: '👥',
+  daynight: '🌗',
+  landvalue: '💴',
+  access: '🧭',
+  congestion: '🚦',
+  profit: '📈',
+  ridership: '🚃',
+  happy: '😊',
+  service: '🏥',
+  parking: '🅿️',
+  level: '🏢',
+  district: '🏛️',
+  terrain: '⛰️',
+};
+
 function initOverlayUI() {
   const bar = $('overlayBar');
   if (!bar) return;
   bar.innerHTML = OVERLAY_MODES.map((m) =>
-    `<button data-overlay="${m.id}" class="${m.id === activeOverlay ? 'on' : ''}">${m.label}</button>`
+    `<button type="button" data-overlay="${m.id}" class="${m.id === activeOverlay ? 'on' : ''}" title="${m.legendTitle}"><span class="ov-ico" aria-hidden="true">${OVERLAY_ICONS[m.id] || '🗺️'}</span><b>${m.label}</b></button>`
   ).join('');
   bar.addEventListener('click', (e) => {
     const b = e.target.closest('button[data-overlay]');
@@ -1702,13 +1793,24 @@ function initOverlayUI() {
 
 function renderOverlayLegend() {
   const el = $('overlayLegend');
-  if (!el) return;
+  const floatEl = $('overlayLegendFloat');
   const def = OVERLAY_MODES.find((m) => m.id === activeOverlay);
-  if (!def || def.id === 'normal') { el.hidden = true; return; }
-  el.hidden = false;
-  el.innerHTML = `<div class="lg-title">${def.legendTitle}</div>
+  if (!def || def.id === 'normal') {
+    if (el) el.hidden = true;
+    if (floatEl) floatEl.hidden = true;
+    return;
+  }
+  const html = `<div class="lg-title">${def.legendTitle}</div>
     <div class="lg-bar" style="background:${def.gradient}"></div>
     <div class="lg-scale"><span>${def.minLabel}</span><span>${def.maxLabel}</span></div>${sectionRankingHTML(def.id)}`;
+  if (el) {
+    el.hidden = false;
+    el.innerHTML = html;
+  }
+  if (floatEl) {
+    floatEl.hidden = !!(layerFilter?.isOpen?.());
+    floatEl.innerHTML = html;
+  }
 }
 
 // 収益・乗車率オーバーレイ：駅間区間のランキング（クリックでその区間へ移動して詳細表示）
@@ -1743,7 +1845,7 @@ function sectionRankingHTML(mode) {
   }
   return html;
 }
-$('overlayLegend')?.addEventListener('click', (e) => {
+function onLegendRankClick(e) {
   const b = e.target.closest('[data-sec]');
   if (!b) return;
   const x = rankedSections[Number(b.dataset.sec)];
@@ -1751,7 +1853,9 @@ $('overlayLegend')?.addEventListener('click', (e) => {
   map.flyTo({ center: x.ll, zoom: Math.max(map.getZoom(), 13.5), duration: 700 });
   selected = { kind: 'edge', id: x.edgeIds[Math.floor(x.edgeIds.length / 2)] };
   refreshInfo();
-});
+}
+$('overlayLegend')?.addEventListener('click', onLegendRankClick);
+$('overlayLegendFloat')?.addEventListener('click', onLegendRankClick);
 
 function selectOverlay(modeId) {
   activeOverlay = modeId;
@@ -1759,17 +1863,24 @@ function selectOverlay(modeId) {
   renderOverlayLegend();
   setOverlayMode(map, modeId);
   layerFilter?.apply();
+  layerFilter?.updateButton?.();
   refreshToolUI();
 }
 initOverlayUI();
 
 // ---------- 2.5D / 2D 視点切替 ----------
+let lastIs3dMode = null;
 function syncTiltBtn() {
   const btn = $('tiltBtn');
-  if (!btn) return;
   const is3d = map.getPitch() >= 8;
-  btn.classList.toggle('on', is3d);
-  btn.textContent = is3d ? '2.5D' : '2D';
+  if (btn) {
+    btn.classList.toggle('on', is3d);
+    btn.textContent = is3d ? '2.5D' : '2D';
+  }
+  if (is3d !== lastIs3dMode) {
+    lastIs3dMode = is3d;
+    syncBuildingDimensionMode(map, { visible: !layerFilter || layerFilter.isOn('buildings') });
+  }
 }
 function toggleTiltView() {
   const is3d = map.getPitch() >= 8;
@@ -1780,6 +1891,10 @@ function toggleTiltView() {
   }
 }
 $('tiltBtn')?.addEventListener('click', toggleTiltView);
+$('quickLinesBtn')?.addEventListener('click', () => {
+  tools.setTool('line');
+  refreshToolUI();
+});
 map.on('pitch', syncTiltBtn);
 syncTiltBtn();
 syncRegionJumpBar();
@@ -1894,11 +2009,18 @@ const farePops = createFarePops({ map, maplibregl, getGame: () => game, isActive
 farePops.start();
 const demandLayer = createDemandLayer(map, { legendEl: $('demandLegend'), formatPeople: people });
 stationOD = createStationODLayer(map);
+inspectHighlight = createInspectHighlightLayer(map);
 layerFilter = createLayerFilter({
   map,
   buttonEl: $('layerFilterBtn'),
   panelEl: $('layerFilterPanel'),
+  drawerEl: $('layerDrawer'),
+  isOverlayActive: () => activeOverlay !== 'normal',
+  onOpenChange: () => renderOverlayLegend(),
   onChange: () => refreshLabels(),
+});
+$('layerDrawer')?.addEventListener('click', (e) => {
+  if (e.target.closest('[data-ld-close]')) layerFilter.setOpen(false);
 });
 $('demandBtn')?.addEventListener('click', () => {
   demandLayer.setEnabled(!demandLayer.isEnabled(), game?.world);
@@ -2053,6 +2175,8 @@ function ensureLoop() {
 map.on('load', async () => {
   initWorldLayers(map);
   initDayNight();
+  collapseAttrib();
+  map.on('resize', collapseAttrib);
   transitLayer.init();
   demandLayer.init();
   setOverlayMode(map, activeOverlay);
@@ -2088,7 +2212,7 @@ function initDayNight() {
     getZoning: isZoningHighlight,
     onTick: (s) => {
       if (!btn) return;
-      const text = `${s.icon} ${s.label}`;
+      const text = btn.dataset.iconOnly === '1' ? s.icon : `${s.icon} ${s.label}`;
       if (btn.textContent !== text) btn.textContent = text;
       btn.classList.toggle('on', s.mode === 'dark');
       btn.title = `表示テーマ：${DAYNIGHT_MODE_LABEL[s.mode]}（クリックでライト / ダーク切替）`;
@@ -2511,6 +2635,9 @@ function resetViewState() {
   transitLayer.invalidate();
   chirper.reset();
   selected = null;
+  overviewOpen = false;
+  syncSideVisibility();
+  inspectHighlight?.sync(null, null);
 }
 
 // スロット・ファイルから読み込んだセーブで盤面を差し替える

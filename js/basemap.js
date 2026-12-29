@@ -2,14 +2,14 @@
 import { injectDemTile } from './terrain.js';
 
 const STOPS = [
-  [0, [241, 239, 230]],
-  [20, [234, 236, 222]],
-  [100, [223, 228, 210]],
-  [400, [214, 216, 200]],
-  [1000, [204, 202, 192]],
-  [2000, [196, 190, 186]],
+  [0,    [247, 245, 238]], // #F7F5EE warm map paper
+  [25,   [243, 242, 233]],
+  [100,  [235, 237, 223]],
+  [400,  [225, 227, 211]],
+  [1000, [215, 214, 200]],
+  [2000, [205, 200, 191]],
 ];
-const SEA_R = 214, SEA_G = 220, SEA_B = 239;
+const SEA_R = 203, SEA_G = 226, SEA_B = 240;
 
 // 0〜2000m の 1m 刻み標高カラー LUT（毎ピクセル配列アロケーションを回避）
 const MAX_LUT_H = 2000;
@@ -154,8 +154,8 @@ export function registerBasemap(maplibregl) {
         const dzdx = (hR - hL) * scale;
         const dzdy = (hD - hU) * scale;
         const hs = (COS_ZEN + dzdx * LX + dzdy * LY) / Math.sqrt(1 + dzdx * dzdx + dzdy * dzdy);
-        const k = 0.62 + 0.55 * hs;
-        const km = k > 1.08 ? 1.08 : k;
+        const k = 0.78 + 0.31 * hs;
+        const km = k > 1.04 ? 1.04 : k;
 
         const lutIdx = (h <= 0 ? 0 : h >= MAX_LUT_H ? MAX_LUT_H : (h | 0)) * 3;
         const r = COLOR_LUT[lutIdx] * km;
@@ -184,8 +184,8 @@ export const BASE_SOURCES = {
 export const BASE_LAYERS = [
   { id: 'relief', type: 'raster', source: 'relief' },
   // 川と湖だけを描く（道路・建物・地名は描かない）
-  { id: 'water-area', type: 'fill', source: 'gsivt', 'source-layer': 'WA', paint: { 'fill-color': 'rgb(214,220,239)' } },
+  { id: 'water-area', type: 'fill', source: 'gsivt', 'source-layer': 'WA', paint: { 'fill-color': 'rgb(203, 226, 240)', 'fill-outline-color': 'rgb(138, 179, 209)' } },
   { id: 'river', type: 'line', source: 'gsivt', 'source-layer': 'RvrCL', paint: {
-    'line-color': 'rgb(170,184,226)', 'line-width': ['interpolate', ['linear'], ['zoom'], 8, 0.4, 12, 1, 16, 2.5],
+    'line-color': 'rgb(132, 176, 210)', 'line-width': ['interpolate', ['linear'], ['zoom'], 8, 0.5, 12, 1.2, 16, 2.8],
   } },
 ];

@@ -2,6 +2,16 @@
 // 見た目だけでシミュレーション（需要・交通・収支）には一切影響しない。
 // 時刻はゲーム内の「見た目の時計」：進行中は等倍で 1 日 ≒ 4 分、一時停止中は止まる。
 // モード：cycle（時刻が進む）・day（常に昼）・night（常に夜）・real（端末の現在時刻）
+import { MESH_ZONES } from '../config/constants.js';
+
+function footprint2dExpr() {
+  const expr = ['match', ['get', 'z']];
+  for (const [code, def] of Object.entries(MESH_ZONES)) {
+    expr.push(code, def.footprint || def.color);
+  }
+  expr.push('#e2e8f0');
+  return expr;
+}
 
 export const DAY_REAL_SEC = 240;
 export const THEME_MODES = ['light', 'dark'];
@@ -151,7 +161,7 @@ export function applyDayNight(map, p, { overlayNormal = true, zoningHighlight = 
   if (map.getLayer('local-streets')) {
     map.setPaintProperty('local-streets', 'line-color', on && p.lights > 0
       ? mixHex('#ffffff', '#ffd9a0', p.lights)
-      : ['match', ['get', 'tier'], 2, '#f9fafc', '#ffffff']);
+      : ['match', ['get', 'tier'], 2, '#ffffff', '#fcfbf8']);
   }
   if (map.getLayer(GLOW_ID)) map.setPaintProperty(GLOW_ID, 'circle-opacity', on * 0.55 * p.lights);
   if (map.getLayer('vehicle-lights')) {
@@ -162,6 +172,12 @@ export function applyDayNight(map, p, { overlayNormal = true, zoningHighlight = 
   // ビルの色は通常表示のときだけ（GIS 表示は値の色で塗るので触らない）
   if (overlayNormal && map.getLayer('buildings-3d')) {
     map.setPaintProperty('buildings-3d', 'fill-extrusion-color', buildingColorExpr(zoningHighlight ? 0 : p.lights));
+  }
+  if (overlayNormal && map.getLayer('buildings-2d-fill')) {
+    const fpExpr = footprint2dExpr();
+    map.setPaintProperty('buildings-2d-fill', 'fill-color', !zoningHighlight && p.lights > 0.001
+      ? ['interpolate', ['linear'], ['literal', p.lights], 0, ['to-color', fpExpr], 1, '#2d3753']
+      : fpExpr);
   }
 }
 

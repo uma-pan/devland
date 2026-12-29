@@ -1313,6 +1313,7 @@ export class InfraGraph {
           mode: e.mode,
           grade: e.grade || def.defaultGrade || 'surface',
           color: def.color,
+          casing: def.casing || '#ffffff',
           w: dynW,
           tracks: e.tracks,
           hasDivider,
@@ -1341,6 +1342,7 @@ export class InfraGraph {
     }
 
     const nodeFeatures = [];
+    const platformFeatures = [];
     for (const n of this.nodes.values()) {
       if (trunkOnly && !isMajorNode(n.kind)) continue;
       if (xyRange && (n.xy[0] < xyRange.minX || n.xy[0] > xyRange.maxX || n.xy[1] < xyRange.minY || n.xy[1] > xyRange.maxY)) continue;
@@ -1357,6 +1359,33 @@ export class InfraGraph {
         },
         geometry: { type: 'Point', coordinates: n.ll },
       });
+      if (!trunkOnly && (n.kind === 'station' || n.kind === 'shinkansen_station')) {
+        let ux = 1, uy = 0;
+        const inc = this.edgesOf(n.id);
+        for (let i = 0; i < inc.length; i++) {
+          const e = inc[i];
+          if (e.mode !== 'rail' || !e.xy || e.xy.length < 2) continue;
+          const pts = e.xy;
+          const p0 = e.from === n.id ? pts[0] : pts[pts.length - 1];
+          const p1 = e.from === n.id ? pts[1] : pts[pts.length - 2];
+          const dx = p1[0] - p0[0];
+          const dy = p1[1] - p0[1];
+          const len = Math.hypot(dx, dy);
+          if (len > 1e-6) { ux = dx / len; uy = dy / len; break; }
+        }
+        const hl = n.kind === 'shinkansen_station' ? 0.15 : 0.10;
+        const hw = n.kind === 'shinkansen_station' ? 0.034 : 0.025;
+        const cx = n.xy[0], cy = n.xy[1];
+        const c1 = toLL([cx + ux * hl - uy * hw, cy + uy * hl + ux * hw]);
+        const c2 = toLL([cx + ux * hl + uy * hw, cy + uy * hl - ux * hw]);
+        const c3 = toLL([cx - ux * hl + uy * hw, cy - uy * hl - ux * hw]);
+        const c4 = toLL([cx - ux * hl - uy * hw, cy - uy * hl + ux * hw]);
+        platformFeatures.push({
+          type: 'Feature',
+          properties: { id: n.id, kind: n.kind },
+          geometry: { type: 'Polygon', coordinates: [[c1, c2, c3, c4, c1]] },
+        });
+      }
     }
 
     const crossingFeatures = [];
@@ -1376,6 +1405,7 @@ export class InfraGraph {
       edges: { type: 'FeatureCollection', features: edgeFeatures },
       nodes: { type: 'FeatureCollection', features: nodeFeatures },
       crossings: { type: 'FeatureCollection', features: crossingFeatures },
+      platforms: { type: 'FeatureCollection', features: platformFeatures },
     };
   }
 

@@ -2185,7 +2185,8 @@ export function createToolController({
       const now = performance.now();
       if (!map.isMoving() && now - lastHoverCheck >= 100) {
         lastHoverCheck = now;
-        const f = map.queryRenderedFeatures(e.point, { layers: ['infra-nodes', 'hub-buildings-3d', 'special-buildings-3d', 'infra-edges', 'infra-underground', 'buildings-3d', 'mesh-fill'] });
+        const hoverLayers = ['infra-nodes', 'hub-buildings-3d', 'hub-buildings-2d', 'special-buildings-3d', 'special-buildings-2d', 'infra-edges', 'infra-underground', 'buildings-3d', 'buildings-2d-fill', 'mesh-fill'].filter((id) => map.getLayer(id));
+        const f = map.queryRenderedFeatures(e.point, { layers: hoverLayers });
         map.getCanvas().style.cursor = f.length ? 'pointer' : '';
       }
     }
@@ -2253,7 +2254,8 @@ export function createToolController({
       const nodeFeat = map.queryRenderedFeatures(e.point, { layers: ['infra-nodes'] })[0];
       if (nodeFeat) { onInspect({ kind: 'node', id: nodeFeat.properties.id }); return; }
       if (onPickVehicle(e)) return;
-      const hubFeat = map.queryRenderedFeatures(e.point, { layers: ['hub-buildings-3d'] })[0];
+      const hubLayers = ['hub-buildings-3d', 'hub-buildings-2d'].filter((id) => map.getLayer(id));
+      const hubFeat = hubLayers.length ? map.queryRenderedFeatures(e.point, { layers: hubLayers })[0] : null;
       if (hubFeat && hubFeat.properties.nodeId) { onInspect({ kind: 'node', id: hubFeat.properties.nodeId }); return; }
       const nearNode = game.world.graph.findNearestNode(ll, snapKmAt(e.lngLat, 14, { minKm: 0.012, maxKm: 1.5 }), (n) => INFRA_NODES[n.kind].isFacility);
       if (nearNode) { onInspect({ kind: 'node', id: nearNode.node.id }); return; }
@@ -2262,7 +2264,8 @@ export function createToolController({
       const jFeat = (map.getLayer('junction-badges') ? map.queryRenderedFeatures(e.point, { layers: ['junction-badges'] })[0] : null)
         || (map.getLayer('infra-junctions') ? map.queryRenderedFeatures([[e.point.x - jr, e.point.y - jr], [e.point.x + jr, e.point.y + jr]], { layers: ['infra-junctions'] })[0] : null);
       if (jFeat) { onInspect({ kind: 'node', id: jFeat.properties.id }); return; }
-      const sbFeat = map.queryRenderedFeatures(e.point, { layers: ['special-buildings-3d'] })[0];
+      const sbLayers = ['special-buildings-3d', 'special-buildings-2d'].filter((id) => map.getLayer(id));
+      const sbFeat = sbLayers.length ? map.queryRenderedFeatures(e.point, { layers: sbLayers })[0] : null;
       if (sbFeat && sbFeat.properties.id) { onInspect({ kind: 'building', id: sbFeat.properties.id }); return; }
       const nearBld = game.world.buildings?.findNearest(ll, snapKmAt(e.lngLat, 14, { minKm: 0.012, maxKm: 0.8 }));
       if (nearBld) { onInspect({ kind: 'building', id: nearBld.building.id }); return; }
@@ -2270,7 +2273,8 @@ export function createToolController({
       if (edgeFeat) { onInspect({ kind: 'edge', id: edgeFeat.properties.id }); return; }
       const nearEdge = game.world.graph.findNearestEdgePoint(ll, snapKmAt(e.lngLat, 10, { minKm: 0.006, maxKm: 1.0 }));
       if (nearEdge) { onInspect({ kind: 'edge', id: nearEdge.edge.id }); return; }
-      const bldFeat = map.queryRenderedFeatures(e.point, { layers: ['buildings-3d'] })[0];
+      const bldLayers = ['buildings-3d', 'buildings-2d-fill'].filter((id) => map.getLayer(id));
+      const bldFeat = bldLayers.length ? map.queryRenderedFeatures(e.point, { layers: bldLayers })[0] : null;
       if (bldFeat && bldFeat.properties.k) {
         const [gx, gy] = parseCellKey(bldFeat.properties.k);
         onInspect({ kind: 'cell', gx, gy });

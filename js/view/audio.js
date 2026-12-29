@@ -252,7 +252,11 @@ export function createAudio({ map, getGame, vehicles }) {
   let syncUI = () => {};
   function mountControls(button, panel) {
     if (!button || !panel) return;
-    const icon = () => { button.textContent = settings.mute || settings.master === 0 ? '🔇 音' : '🔊 音'; button.classList.toggle('on', !settings.mute); };
+    const icon = () => {
+      const muted = settings.mute || settings.master === 0;
+      button.textContent = button.dataset.iconOnly === '1' ? (muted ? '🔇' : '🔊') : (muted ? '🔇 音' : '🔊 音');
+      button.classList.toggle('on', !settings.mute);
+    };
     const row = (k, label) => `<label class="aud-row"><span>${label}</span><input type="range" min="0" max="100" step="1" data-aud="${k}" value="${Math.round((settings[k] ?? 1) * 100)}"><output>${Math.round((settings[k] ?? 1) * 100)}</output></label>`;
     panel.innerHTML = `<div class="aud-head"><b>サウンド</b><label class="aud-mute"><input type="checkbox" data-aud-mute ${settings.mute ? 'checked' : ''}> ミュート</label></div>
       ${row('master', '全体')}

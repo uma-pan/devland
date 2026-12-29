@@ -21,7 +21,8 @@ export function createChirper({ buttonEl, panelEl, slotEl, getGame, startYear })
   let bubbleTimer = 0;
 
   function placeBubble() {
-    const canInline = !!(hostSlot && hostSlot.clientWidth >= 115 && hostSlot.offsetParent !== null);
+    const slotVisible = !!(hostSlot && getComputedStyle(hostSlot).display !== 'none');
+    const canInline = slotVisible && hostSlot.clientWidth >= 115;
     if (canInline) {
       if (bubble.parentNode !== hostSlot) hostSlot.appendChild(bubble);
       bubble.classList.add('inline');

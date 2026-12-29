@@ -4,14 +4,20 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <meta name="theme-color" content="#ffffff">
+  <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><rect width='32' height='32' rx='8' fill='%23f7f5ee'/><path d='M4 22 L12 10 L20 18 L28 8' stroke='%232563eb' stroke-width='3.5' fill='none' stroke-linecap='round' stroke-linejoin='round'/><circle cx='12' cy='10' r='3' fill='%23f39a4a'/><circle cx='20' cy='18' r='3' fill='%2315803d'/></svg>">
   <title>devland</title>
   <link rel="stylesheet" href="https://unpkg.com/maplibre-gl@4.7.1/dist/maplibre-gl.css">
   <link rel="stylesheet" href="style.css">
 </head>
 <body>
-  <header id="top">
-    <div class="date" id="date">2026年 1月</div>
-    <div class="money" id="moneyBox" title="クリックで財政・地方債を表示（F）"><span id="money">0円</span><small id="income"></small></div>
+  <header id="top" class="top-pill">
+    <div class="speed" id="speed">
+      <button data-speed="0" title="一時停止（Space）" class="on">❚❚</button>
+      <button data-speed="1" title="通常速度（1ヶ月 ≒ 6秒）">▶</button>
+      <button data-speed="4" title="4倍速（1ヶ月 ≒ 1.5秒）">▶▶</button>
+      <button data-speed="16" title="16倍速（1ヶ月 ≒ 0.4秒）">16x</button>
+    </div>
+    <button id="overviewBtn" class="header-btn overview-btn" type="button" title="全国・地域の概要パネルを表示">📋 概要</button>
     <div class="rci" title="用途別需要（上に伸びるほど成長しやすい）">
       <div data-z="R"><span><i></i></span><b>住</b></div>
       <div data-z="C"><span><i></i></span><b>商</b></div>
@@ -19,25 +25,35 @@
       <div data-z="I"><span><i></i></span><b>工</b></div>
       <div data-z="A"><span><i></i></span><b>農</b></div>
     </div>
-    <div class="pop" id="pop"></div>
-    <div class="pop" id="gdp"></div>
+    <div class="top-sep" aria-hidden="true"></div>
+    <div class="date" id="date">2026年 1月</div>
+    <div class="money" id="moneyBox" title="クリックで財政・地方債を表示（F）"><span id="money">0円</span><small id="income"></small></div>
+    <div class="pop-group">
+      <div class="pop" id="pop"></div>
+      <div class="pop gdp-sub" id="gdp"></div>
+    </div>
     <button id="titleBadge" class="title-badge" type="button" title="称号"></button>
     <button id="happyBadge" class="happy-badge" type="button" title="住民満足度（クリックで内訳）"></button>
-    <button id="govBtn" class="header-btn" title="経営パネル：財政・地方債・路線収支・目標（F）">経営</button>
-    <button id="statsBtn" class="header-btn" title="統計ダッシュボード（G）">統計</button>
- <button id="saveBtn" class="header-btn" title="セーブスロット・ファイル書き出し/読み込み（Ctrl+S）">💾 セーブ</button>
-    <button id="shareBtn" class="header-btn" title="スクリーンショット・路線図を保存">📸 共有</button>
-    <button id="chirpBtn" class="header-btn chirp-btn" title="住民の声">💬</button>
-    <button id="tutorialBtn" class="header-btn" title="チュートリアルを最初から">？</button>
-    <button id="dayNightBtn" class="header-btn daynight-btn" type="button" title="ライト / ダークモード切替">☀️ ライト</button>
-    <div id="chirpSlot" class="chirp-slot" aria-live="polite"></div>
-    <div class="speed" id="speed">
-      <button data-speed="0" title="一時停止（Space）" class="on">❚❚</button>
-      <button data-speed="1" title="通常速度（1ヶ月 ≒ 6秒）">▶</button>
-      <button data-speed="4" title="4倍速（1ヶ月 ≒ 1.5秒）">▶▶</button>
-      <button data-speed="16" title="16倍速（1ヶ月 ≒ 0.4秒）">16倍</button>
-    </div>
   </header>
+
+  <div id="topActions" class="top-actions">
+    <div class="top-quick-pill">
+      <button id="regionMenuBtn" class="header-btn" type="button" aria-expanded="false" title="全国エリアジャンプ">🗾 地域</button>
+      <button id="statsBtn" class="header-btn" title="統計ダッシュボード（G）">📊 統計</button>
+      <button id="govBtn" class="header-btn" title="経営パネル：財政・地方債・路線収支・目標（F）">🏛️ 経営</button>
+    </div>
+    <div id="regionJumpBar" class="region-jump-bar" role="navigation" aria-label="全国エリアジャンプ" hidden></div>
+    <div class="top-icon-stack">
+      <button id="chirpBtn" class="icon-circle-btn chirp-btn" type="button" title="住民の声">💬</button>
+      <button id="shareBtn" class="icon-circle-btn" type="button" title="スクリーンショット・路線図を保存">📸</button>
+      <button id="audioBtn" class="icon-circle-btn" type="button" data-icon-only="1" title="サウンドの音量・ミュート（M）">🔊</button>
+      <button id="saveBtn" class="icon-circle-btn" type="button" title="セーブスロット・ファイル書き出し/読み込み（Ctrl+S）">💾</button>
+      <button id="dayNightBtn" class="icon-circle-btn daynight-btn" type="button" data-icon-only="1" title="ライト / ダークモード切替">☀️</button>
+      <button id="tutorialBtn" class="icon-circle-btn" type="button" title="チュートリアルを最初から">？</button>
+    </div>
+  </div>
+
+  <div id="chirpSlot" class="chirp-slot" aria-live="polite"></div>
 
   <aside id="side">
     <div id="sheetBar" class="sheet-bar">
@@ -50,6 +66,10 @@
         <button id="mUndoBtn" type="button" title="元に戻す" disabled>↶</button>
         <button id="mRedoBtn" type="button" title="やり直す" disabled>↷</button>
       </div>
+    </div>
+    <div class="side-float-head">
+      <strong id="sideFloatTitle">詳細インスペクタ</strong>
+      <button id="sideCloseBtn" type="button" class="lf-close" title="閉じる（Esc）" aria-label="閉じる">✕</button>
     </div>
 
     <section class="tools">
@@ -152,23 +172,39 @@
 
   <main id="map"></main>
   <div id="audioPanel" class="audio-panel" hidden></div>
+
   <div id="overlayHud">
-    <div class="overlay-row">
-      <button id="tiltBtn" class="tilt-btn on" title="2.5D 斜め俯瞰 / 2D 真上切替（T）・右ドラッグで回転/傾き">2.5D</button>
-      <div id="overlayBar" role="tablist" aria-label="GISオーバーレイ"></div>
-    </div>
-    <div class="overlay-row">
-      <button id="layerFilterBtn" class="tilt-btn" type="button" aria-expanded="false" title="表示する要素（高速・国道・鉄道・系統・用途地域など）を切り替え・凡例（L）">🗂 表示</button>
-      <button id="vehicleBtn" class="tilt-btn on" type="button" title="路線上を走る列車・車の表示 ON/OFF">🚆 車両</button>
-      <button id="audioBtn" class="tilt-btn on" type="button" title="サウンドの音量・ミュート（M）">🔊 音</button>
-      <button id="demandBtn" class="tilt-btn" type="button" title="需要マップ：人が行きたい場所（希望線）と鉄道のカバー状況">📊 需要</button>
-      <button id="timelapseBtn" class="tilt-btn" type="button" title="年ごとの街の成長を再生・比較">⏳ タイムラプス</button>
-    </div>
-    <div id="layerFilterPanel" class="layer-filter-panel" hidden></div>
-    <div id="regionJumpBar" class="region-jump-bar" role="navigation" aria-label="全国エリアジャンプ" hidden></div>
-    <div id="overlayLegend" hidden></div>
+    <div id="overlayLegendFloat" class="overlay-legend-float" hidden></div>
     <div id="demandLegend" class="demand-legend" hidden></div>
     <div id="timelapsePanel" hidden></div>
+    <div class="map-ctrl-stack" id="mapCtrlStack">
+      <button id="quickLinesBtn" class="tilt-btn" type="button" title="運行系統一覧・路線作成を開く（8）">🚃 路線</button>
+      <button id="tiltBtn" class="tilt-btn" type="button" title="2.5D 斜め俯瞰 / 2D 真上切替（T）・右ドラッグで回転/傾き">2D</button>
+      <button id="layerFilterBtn" class="tilt-btn" type="button" aria-expanded="false" title="GISオーバーレイ・表示する要素・凡例（L）">🗺️ レイヤー</button>
+    </div>
+  </div>
+
+  <div id="layerDrawer" class="layer-drawer" hidden>
+    <div class="ld-head">
+      <strong>🗺️ レイヤー・表示設定</strong>
+      <button type="button" class="lf-close" data-ld-close="1" aria-label="閉じる">✕</button>
+    </div>
+    <div class="ld-body">
+      <div class="ld-section">
+        <div class="ld-sec-label">GIS オーバーレイ</div>
+        <div id="overlayBar" class="ld-ov-grid" role="tablist" aria-label="GISオーバーレイ"></div>
+        <div id="overlayLegend" hidden></div>
+        <div class="ld-quick-toggles">
+          <button id="demandBtn" class="tilt-btn ld-chip" type="button" title="需要マップ：人が行きたい場所（希望線）と鉄道のカバー状況">📊 需要希望線</button>
+          <button id="timelapseBtn" class="tilt-btn ld-chip" type="button" title="年ごとの街の成長を再生・比較">⏳ タイムラプス</button>
+          <button id="vehicleBtn" class="tilt-btn ld-chip on" type="button" title="路線上を走る列車・車の表示 ON/OFF">🚆 車両</button>
+        </div>
+      </div>
+      <details class="ld-details" open>
+        <summary>表示要素・地図凡例</summary>
+        <div id="layerFilterPanel" class="layer-filter-panel"></div>
+      </details>
+    </div>
   </div>
   <section id="bottomDock" class="bottom-dock" aria-label="ツールと項目カタログ">
     <div id="dockDrawer" class="dock-drawer" hidden>

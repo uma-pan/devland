@@ -11,10 +11,10 @@ export const OVERLAY_MODES = [
   {
     id: 'normal',
     label: '通常',
-    legendTitle: '2.5D 都市景観（建築模型＋骨格）',
-    gradient: 'linear-gradient(90deg, #86d9a8, #f4f6fa, #3b73ff, #9b72ff)',
+    legendTitle: '2D 地図景観（街区・建築・道路鉄道網）',
+    gradient: 'linear-gradient(90deg, #dce8ad, #f7f5ee, #ffe082, #f39a4a)',
     minLabel: '住宅・郊外',
-    maxLabel: '都心・高層',
+    maxLabel: '都心・幹線',
   },
   {
     id: 'pop',
@@ -131,20 +131,19 @@ function zoneMatchExpr(prop) {
   return expr;
 }
 
-// 通常モード（建築模型ビュー）：未開発は用途色を見せ、開発が進むにつれて滑らかに淡い都市舗装へ馴染ませる
+// 通常モード（2D 地図 / 2.5D 建築模型ビュー）：柔らかな街区パステルカラーで地図としての可読性を高める
 function URBAN_GROUND_COLOR() {
   const expr = ['match', ['get', 'z']];
   for (const [code, def] of Object.entries(MESH_ZONES)) {
-    if (code === 'A') {
-      expr.push(code, '#d8e7b8');
-    } else {
-      expr.push(code, ['interpolate', ['linear'], ['get', 'dev'], 0.0, def.color, 0.32, '#e8e7e2']);
-    }
+    expr.push(code, def.ground || def.color);
   }
-  expr.push('#cccccc');
+  expr.push('#e8e6de');
   return expr;
 }
-const URBAN_GROUND_OPACITY = ['interpolate', ['linear'], ['get', 'dev'], 0, 0.34, 0.2, 0.50, 1, 0.66];
+const URBAN_GROUND_OPACITY = ['interpolate', ['linear'], ['get', 'dev'], 0, 0.42, 0.25, 0.65, 1, 0.80];
+const FOOTPRINT_2D_COLOR = () => zoneMatchExpr('footprint');
+const FOOTPRINT_2D_LINE = () => zoneMatchExpr('footprintLine');
+const NORMAL_CASING_COLOR = ['coalesce', ['get', 'casing'], '#ffffff'];
 
 // ゾーニングツール選択中：用途色をはっきり表示して塗りやすくする
 const ZONING_FILL_COLOR = () => ['interpolate', ['linear'], ['get', 'dev'], 0, zoneMatchExpr('color'), 1, zoneMatchExpr('dark')];
@@ -343,7 +342,7 @@ export function initWorldLayers(map) {
 
   initMeshLayers(map);
 
-  for (const id of ['local-streets', 'buildings-3d', 'special-buildings-3d', 'hub-buildings-3d', 'infra-edges', 'infra-nodes', 'infra-crossings', 'passages', 'districts', 'district-lines', 'landmods', 'draft', 'brush', 'snap']) {
+  for (const id of ['local-streets', 'buildings-3d', 'special-buildings-3d', 'hub-buildings-3d', 'infra-edges', 'infra-nodes', 'infra-crossings', 'station-platforms', 'passages', 'districts', 'district-lines', 'landmods', 'draft', 'brush', 'snap']) {
     if (!map.getSource(id)) {
       const opts = (id === 'buildings-3d' || id === 'local-streets')
         ? { type: 'geojson', data: EMPTY, buffer: 48, tolerance: 0.5 }
@@ -360,7 +359,7 @@ export function initWorldLayers(map) {
     minzoom: 10.4,
     layout: { 'line-cap': 'round', 'line-join': 'round' },
     paint: {
-      'line-color': ['match', ['get', 'tier'], 2, 'rgba(155, 165, 184, 0.72)', 'rgba(182, 190, 204, 0.58)'],
+      'line-color': ['match', ['get', 'tier'], 2, 'rgba(172, 165, 152, 0.86)', 'rgba(190, 184, 172, 0.74)'],
       'line-width': ['interpolate', ['linear'], ['zoom'],
         10.4, ['match', ['get', 'tier'], 2, 1.8, 0.9],
         13.5, ['match', ['get', 'tier'], 2, 4.6, 2.7],
@@ -377,13 +376,60 @@ export function initWorldLayers(map) {
     minzoom: 10.4,
     layout: { 'line-cap': 'round', 'line-join': 'round' },
     paint: {
-      'line-color': ['match', ['get', 'tier'], 2, '#f9fafc', '#ffffff'],
+      'line-color': ['match', ['get', 'tier'], 2, '#ffffff', '#fcfbf8'],
       'line-width': ['interpolate', ['linear'], ['zoom'],
         10.4, ['match', ['get', 'tier'], 2, 1.1, 0.5],
         13.5, ['match', ['get', 'tier'], 2, 3.1, 1.65],
         16,   ['match', ['get', 'tier'], 2, 6.0, 3.5],
       ],
       'line-opacity': ['interpolate', ['linear'], ['get', 'age'], 0, 0.75, 2, 0.98],
+    },
+  });
+
+  // 2D フラット建築フットプリント（真上地図モード pitch < 8 で表示）
+  map.addLayer({
+    id: 'buildings-2d-fill',
+    type: 'fill',
+    source: 'buildings-3d',
+    minzoom: 10.2,
+    filter: ['==', ['coalesce', ['get', 'base'], 0], 0],
+    paint: {
+      'fill-color': FOOTPRINT_2D_COLOR(),
+      'fill-opacity': 0.94,
+    },
+  });
+  map.addLayer({
+    id: 'buildings-2d-line',
+    type: 'line',
+    source: 'buildings-3d',
+    minzoom: 11.6,
+    filter: ['==', ['coalesce', ['get', 'base'], 0], 0],
+    paint: {
+      'line-color': FOOTPRINT_2D_LINE(),
+      'line-width': ['interpolate', ['linear'], ['zoom'], 11.6, 0.45, 15, 1.0],
+      'line-opacity': 0.88,
+    },
+  });
+  map.addLayer({
+    id: 'special-buildings-2d',
+    type: 'fill',
+    source: 'special-buildings-3d',
+    minzoom: 9.2,
+    paint: {
+      'fill-color': ['get', 'color'],
+      'fill-opacity': 0.95,
+      'fill-outline-color': 'rgba(30,41,59,0.32)',
+    },
+  });
+  map.addLayer({
+    id: 'hub-buildings-2d',
+    type: 'fill',
+    source: 'hub-buildings-3d',
+    minzoom: 8.5,
+    paint: {
+      'fill-color': ['get', 'color'],
+      'fill-opacity': 0.96,
+      'fill-outline-color': 'rgba(30,41,59,0.32)',
     },
   });
 
@@ -591,7 +637,7 @@ export function initWorldLayers(map) {
     filter: ['!=', ['get', 'grade'], 'underground'],
     layout: { 'line-cap': 'round', 'line-join': 'round', 'line-sort-key': ['get', 'z'] },
     paint: {
-      'line-color': '#ffffff',
+      'line-color': NORMAL_CASING_COLOR,
       'line-width': NORMAL_CASING_WIDTH,
     },
   });
@@ -674,7 +720,7 @@ export function initWorldLayers(map) {
     source: 'infra-edges',
     filter: ['>', ['get', 'ovp'], 0],
     layout: { 'line-cap': 'butt', 'line-join': 'round' },
-    paint: { 'line-color': '#ffffff', 'line-width': OVP_CASING_WIDTH },
+    paint: { 'line-color': NORMAL_CASING_COLOR, 'line-width': OVP_CASING_WIDTH },
   });
   map.addLayer({
     id: 'infra-overpass',
@@ -847,6 +893,28 @@ export function initWorldLayers(map) {
     paint: { 'circle-radius': 5, 'circle-color': '#facc15', 'circle-stroke-color': '#18181b', 'circle-stroke-width': 2 },
   });
 
+  // 駅ホーム枠（ズームイン時に線路に沿った矩形ホームを描く）
+  map.addLayer({
+    id: 'station-platforms-fill',
+    type: 'fill',
+    source: 'station-platforms',
+    minzoom: 11.0,
+    paint: {
+      'fill-color': ['match', ['get', 'kind'], 'shinkansen_station', '#dbeafe', '#dfe6ee'],
+      'fill-opacity': 0.94,
+    },
+  });
+  map.addLayer({
+    id: 'station-platforms-line',
+    type: 'line',
+    source: 'station-platforms',
+    minzoom: 11.0,
+    paint: {
+      'line-color': ['match', ['get', 'kind'], 'shinkansen_station', '#2563eb', '#64748b'],
+      'line-width': ['interpolate', ['linear'], ['zoom'], 11, 1.0, 15, 1.8],
+    },
+  });
+
   map.addLayer({
     id: 'infra-nodes',
     type: 'circle',
@@ -855,27 +923,42 @@ export function initWorldLayers(map) {
     paint: {
       'circle-radius': ['interpolate', ['linear'], ['zoom'],
         6, ['match', ['get', 'kind'], 'airport', 5, 'port', 4.5, 'shinkansen_station', 4.5, 3],
-        13, ['match', ['get', 'kind'], 'airport', 10, 'port', 8.5, 'shinkansen_station', 8.5, 'station', 7, 'ic', 6.5, 5],
+        13, ['match', ['get', 'kind'], 'airport', 10, 'port', 8.5, 'shinkansen_station', 8.5, 'station', 6.5, 'ic', 6.5, 5],
       ],
       'circle-color': ['match', ['get', 'kind'],
-        'port', '#1f3bd6',
-        'airport', '#0ea5e9',
-        'shinkansen_station', '#d43b8f',
-        'ic', '#ff7a59',
-        'station', '#ffffff',
-        '#ffffff',
+        'port', '#1d4ed8',
+        'airport', '#0284c7',
+        'shinkansen_station', '#1d4ed8',
+        'ic', '#15803d',
+        'station', '#475569',
+        '#475569',
       ],
-      'circle-stroke-color': ['match', ['get', 'kind'],
-        'station', '#2a2540',
-        '#ffffff',
-      ],
-      'circle-stroke-width': 2,
+      'circle-stroke-color': '#ffffff',
+      'circle-stroke-width': 2.2,
     },
   });
 
   map.addLayer({ id: 'brush', type: 'fill', source: 'brush', paint: { 'fill-color': ['match', ['get', 'part'], 'runway', '#334155', 'free', '#dc2626', '#23202e'], 'fill-opacity': ['match', ['get', 'part'], 'runway', 0.45, 'free', 0.14, 0.08] } });
   map.addLayer({ id: 'brush-line', type: 'line', source: 'brush', paint: { 'line-color': '#23202e', 'line-width': 1, 'line-dasharray': [2, 2] } });
   map.addLayer({ id: 'snap', type: 'circle', source: 'snap', paint: { 'circle-radius': 6, 'circle-color': 'rgba(0,0,0,0)', 'circle-stroke-color': '#ff5c39', 'circle-stroke-width': 2 } });
+
+  syncBuildingDimensionMode(map, { visible: true });
+}
+
+// 2D 真上地図モード（pitch < 8）はフラット建築フットプリント、2.5D 俯瞰モードは立体モデルを表示
+export function syncBuildingDimensionMode(map, { visible = true } = {}) {
+  if (!map?.getLayer) return;
+  const setVis = (id, on) => {
+    if (map.getLayer(id)) map.setLayoutProperty(id, 'visibility', on ? 'visible' : 'none');
+  };
+  const has2d = !!map.getLayer('buildings-2d-fill');
+  if (!has2d) {
+    for (const id of ['buildings-3d', 'special-buildings-3d', 'hub-buildings-3d']) setVis(id, !!visible);
+    return;
+  }
+  const is3d = (typeof map.getPitch === 'function' ? map.getPitch() : 0) >= 8;
+  for (const id of ['buildings-3d', 'special-buildings-3d', 'hub-buildings-3d']) setVis(id, !!visible && is3d);
+  for (const id of ['buildings-2d-fill', 'buildings-2d-line', 'special-buildings-2d', 'hub-buildings-2d']) setVis(id, !!visible && !is3d);
 }
 
 // 表示の塗り替えのあとに呼ぶフック（昼夜の見た目 D8 がビルの色を上書きし直す）
@@ -892,12 +975,15 @@ function applyPaintState(map) {
 function applyPaintStateInner(map) {
   if (!map.getLayer('mesh-fill') || !map.getLayer('infra-edges')) return;
   const hasBld = !!map.getLayer('buildings-3d');
+  const hasBld2d = !!map.getLayer('buildings-2d-fill');
 
-  // まずエッジを通常スタイルにリセット（congestion のみ上書き）
+  // まずエッジを通常スタイルにリセット（congestion/profit/ridership のみ上書き）
   map.setPaintProperty('infra-edges', 'line-color', NORMAL_EDGE_COLOR);
   map.setPaintProperty('infra-edges', 'line-width', NORMAL_EDGE_WIDTH);
   if (map.getLayer('infra-overpass')) map.setPaintProperty('infra-overpass', 'line-color', NORMAL_EDGE_COLOR);
+  if (map.getLayer('infra-overpass-casing')) map.setPaintProperty('infra-overpass-casing', 'line-color', NORMAL_CASING_COLOR);
   map.setPaintProperty('infra-casing', 'line-width', NORMAL_CASING_WIDTH);
+  map.setPaintProperty('infra-casing', 'line-color', NORMAL_CASING_COLOR);
   if (map.getLayer('infra-underground')) {
     map.setPaintProperty('infra-underground', 'line-color', NORMAL_EDGE_COLOR);
     map.setPaintProperty('infra-underground', 'line-width', NORMAL_EDGE_WIDTH);
@@ -908,41 +994,40 @@ function applyPaintStateInner(map) {
   map.setLayoutProperty('infra-rail-ties', 'visibility', 'visible');
   if (map.getLayer('infra-road-divider')) map.setLayoutProperty('infra-road-divider', 'visibility', 'visible');
 
+  const setBldOverlay = (expr, op3d, op2d = 0.9) => {
+    if (hasBld) {
+      map.setPaintProperty('buildings-3d', 'fill-extrusion-color', expr);
+      map.setPaintProperty('buildings-3d', 'fill-extrusion-opacity', op3d);
+    }
+    if (hasBld2d) {
+      map.setPaintProperty('buildings-2d-fill', 'fill-color', expr);
+      map.setPaintProperty('buildings-2d-fill', 'fill-opacity', op2d);
+    }
+  };
+
   switch (currentOverlay) {
     case 'pop':
       map.setPaintProperty('mesh-fill', 'fill-color', POP_EXPR);
       map.setPaintProperty('mesh-fill', 'fill-opacity', 0.8);
-      if (hasBld) {
-        map.setPaintProperty('buildings-3d', 'fill-extrusion-color', POP_EXPR);
-        map.setPaintProperty('buildings-3d', 'fill-extrusion-opacity', 0.88);
-      }
+      setBldOverlay(POP_EXPR, 0.88);
       break;
 
     case 'daynight':
       map.setPaintProperty('mesh-fill', 'fill-color', DAYNIGHT_EXPR);
       map.setPaintProperty('mesh-fill', 'fill-opacity', 0.8);
-      if (hasBld) {
-        map.setPaintProperty('buildings-3d', 'fill-extrusion-color', DAYNIGHT_EXPR);
-        map.setPaintProperty('buildings-3d', 'fill-extrusion-opacity', 0.88);
-      }
+      setBldOverlay(DAYNIGHT_EXPR, 0.88);
       break;
 
     case 'landvalue':
       map.setPaintProperty('mesh-fill', 'fill-color', LANDVALUE_EXPR);
       map.setPaintProperty('mesh-fill', 'fill-opacity', 0.82);
-      if (hasBld) {
-        map.setPaintProperty('buildings-3d', 'fill-extrusion-color', LANDVALUE_EXPR);
-        map.setPaintProperty('buildings-3d', 'fill-extrusion-opacity', 0.88);
-      }
+      setBldOverlay(LANDVALUE_EXPR, 0.88);
       break;
 
     case 'access':
       map.setPaintProperty('mesh-fill', 'fill-color', ACCESS_EXPR);
       map.setPaintProperty('mesh-fill', 'fill-opacity', 0.78);
-      if (hasBld) {
-        map.setPaintProperty('buildings-3d', 'fill-extrusion-color', ACCESS_EXPR);
-        map.setPaintProperty('buildings-3d', 'fill-extrusion-opacity', 0.86);
-      }
+      setBldOverlay(ACCESS_EXPR, 0.86);
       break;
 
     case 'congestion': {
@@ -951,6 +1036,10 @@ function applyPaintStateInner(map) {
       if (hasBld) {
         map.setPaintProperty('buildings-3d', 'fill-extrusion-color', ['get', 'color']);
         map.setPaintProperty('buildings-3d', 'fill-extrusion-opacity', 0.52);
+      }
+      if (hasBld2d) {
+        map.setPaintProperty('buildings-2d-fill', 'fill-color', FOOTPRINT_2D_COLOR());
+        map.setPaintProperty('buildings-2d-fill', 'fill-opacity', 0.72);
       }
       const flowWidth = [
         'interpolate', ['linear'], ['zoom'],
@@ -968,8 +1057,10 @@ function applyPaintStateInner(map) {
       ];
       map.setPaintProperty('infra-edges', 'line-color', congColor);
       if (map.getLayer('infra-overpass')) map.setPaintProperty('infra-overpass', 'line-color', congColor);
+      if (map.getLayer('infra-overpass-casing')) map.setPaintProperty('infra-overpass-casing', 'line-color', '#ffffff');
       map.setPaintProperty('infra-edges', 'line-width', flowWidth);
       map.setPaintProperty('infra-casing', 'line-width', flowCasing);
+      map.setPaintProperty('infra-casing', 'line-color', '#ffffff');
       if (map.getLayer('infra-underground')) {
         map.setPaintProperty('infra-underground', 'line-color', congColor);
         map.setPaintProperty('infra-underground', 'line-width', flowWidth);
@@ -987,10 +1078,7 @@ function applyPaintStateInner(map) {
       // 街は薄く、路線網だけを塗り分ける
       map.setPaintProperty('mesh-fill', 'fill-color', '#f1f5f9');
       map.setPaintProperty('mesh-fill', 'fill-opacity', 0.55);
-      if (hasBld) {
-        map.setPaintProperty('buildings-3d', 'fill-extrusion-color', '#e2e8f0');
-        map.setPaintProperty('buildings-3d', 'fill-extrusion-opacity', 0.35);
-      }
+      setBldOverlay('#e2e8f0', 0.35, 0.45);
       const isProfit = currentOverlay === 'profit';
       const target = isProfit ? ['==', ['get', 'rv'], 1] : ['==', ['get', 'mode'], 'rail'];
       const color = isProfit
@@ -1008,8 +1096,10 @@ function applyPaintStateInner(map) {
         14, ['+', 4.5, ['*', k, isProfit ? 6 : 16]]];
       map.setPaintProperty('infra-edges', 'line-color', color);
       if (map.getLayer('infra-overpass')) map.setPaintProperty('infra-overpass', 'line-color', color);
+      if (map.getLayer('infra-overpass-casing')) map.setPaintProperty('infra-overpass-casing', 'line-color', '#ffffff');
       map.setPaintProperty('infra-edges', 'line-width', width);
       map.setPaintProperty('infra-casing', 'line-width', casing);
+      map.setPaintProperty('infra-casing', 'line-color', '#ffffff');
       if (map.getLayer('infra-underground')) {
         map.setPaintProperty('infra-underground', 'line-color', color);
         map.setPaintProperty('infra-underground', 'line-width', width);
@@ -1023,46 +1113,31 @@ function applyPaintStateInner(map) {
     case 'happy':
       map.setPaintProperty('mesh-fill', 'fill-color', HAPPY_EXPR);
       map.setPaintProperty('mesh-fill', 'fill-opacity', 0.8);
-      if (hasBld) {
-        map.setPaintProperty('buildings-3d', 'fill-extrusion-color', HAPPY_EXPR);
-        map.setPaintProperty('buildings-3d', 'fill-extrusion-opacity', 0.88);
-      }
+      setBldOverlay(HAPPY_EXPR, 0.88);
       break;
 
     case 'service':
       map.setPaintProperty('mesh-fill', 'fill-color', SERVICE_EXPR);
       map.setPaintProperty('mesh-fill', 'fill-opacity', 0.78);
-      if (hasBld) {
-        map.setPaintProperty('buildings-3d', 'fill-extrusion-color', SERVICE_EXPR);
-        map.setPaintProperty('buildings-3d', 'fill-extrusion-opacity', 0.88);
-      }
+      setBldOverlay(SERVICE_EXPR, 0.88);
       break;
 
     case 'parking':
       map.setPaintProperty('mesh-fill', 'fill-color', PARKING_EXPR);
       map.setPaintProperty('mesh-fill', 'fill-opacity', 0.8);
-      if (hasBld) {
-        map.setPaintProperty('buildings-3d', 'fill-extrusion-color', PARKING_EXPR);
-        map.setPaintProperty('buildings-3d', 'fill-extrusion-opacity', 0.88);
-      }
+      setBldOverlay(PARKING_EXPR, 0.88);
       break;
 
     case 'level':
       map.setPaintProperty('mesh-fill', 'fill-color', LEVEL_EXPR);
       map.setPaintProperty('mesh-fill', 'fill-opacity', 0.8);
-      if (hasBld) {
-        map.setPaintProperty('buildings-3d', 'fill-extrusion-color', LEVEL_EXPR);
-        map.setPaintProperty('buildings-3d', 'fill-extrusion-opacity', 0.9);
-      }
+      setBldOverlay(LEVEL_EXPR, 0.9);
       break;
 
     case 'terrain':
       map.setPaintProperty('mesh-fill', 'fill-color', TERRAIN_EXPR);
       map.setPaintProperty('mesh-fill', 'fill-opacity', 0.75);
-      if (hasBld) {
-        map.setPaintProperty('buildings-3d', 'fill-extrusion-color', TERRAIN_EXPR);
-        map.setPaintProperty('buildings-3d', 'fill-extrusion-opacity', 0.75);
-      }
+      setBldOverlay(TERRAIN_EXPR, 0.75);
       break;
 
     case 'normal':
@@ -1075,13 +1150,21 @@ function applyPaintStateInner(map) {
           map.setPaintProperty('buildings-3d', 'fill-extrusion-color', ['get', 'color']);
           map.setPaintProperty('buildings-3d', 'fill-extrusion-opacity', 0.65);
         }
+        if (hasBld2d) {
+          map.setPaintProperty('buildings-2d-fill', 'fill-color', FOOTPRINT_2D_COLOR());
+          map.setPaintProperty('buildings-2d-fill', 'fill-opacity', 0.65);
+        }
       } else {
         map.setPaintProperty('mesh-fill', 'fill-color', URBAN_GROUND_COLOR());
         map.setPaintProperty('mesh-fill', 'fill-opacity', URBAN_GROUND_OPACITY);
-        map.setPaintProperty('mesh-line', 'line-opacity', 0.18);
+        map.setPaintProperty('mesh-line', 'line-opacity', 0.2);
         if (hasBld) {
           map.setPaintProperty('buildings-3d', 'fill-extrusion-color', ['get', 'color']);
           map.setPaintProperty('buildings-3d', 'fill-extrusion-opacity', 0.95);
+        }
+        if (hasBld2d) {
+          map.setPaintProperty('buildings-2d-fill', 'fill-color', FOOTPRINT_2D_COLOR());
+          map.setPaintProperty('buildings-2d-fill', 'fill-opacity', 0.94);
         }
       }
       break;
@@ -1452,7 +1535,7 @@ export function updateGraphLayers(map, graph, { force = false } = {}) {
     return;
   }
 
-  const { edges, nodes, crossings } = graph.toGeoJSON({ bbox: graphBBox, trunkOnly });
+  const { edges, nodes, crossings, platforms } = graph.toGeoJSON({ bbox: graphBBox, trunkOnly });
   if (!isHuge || zoom >= 9.5) {
     const jf = junctionFeatures(graph);
     map.getSource('junctions')?.setData(jf.points);
@@ -1460,6 +1543,7 @@ export function updateGraphLayers(map, graph, { force = false } = {}) {
   map.getSource('infra-edges')?.setData(edges);
   map.getSource('infra-nodes')?.setData(nodes);
   map.getSource('infra-crossings')?.setData(crossings);
+  map.getSource('station-platforms')?.setData(platforms);
   if (versionChanged || force) {
     map.getSource('passages')?.setData({ type: 'FeatureCollection', features: (graph.passages || []).map((p) => {
       const a = graph.getNode(p.a), b = graph.getNode(p.b);

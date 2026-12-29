@@ -1,5 +1,6 @@
 // マップ表示要素（レイヤー）の表示/非表示フィルタ＆凡例コントローラ
 // 高速道路・一般道・新幹線・在来線・運行系統・駅ドット・ラベル・用途地域・建物・警告・行政界を個別に切替できる
+import { syncBuildingDimensionMode } from './mapLayers.js';
 
 const HIGHWAY_KINDS = ['highway', 'highway_wide', 'bypass', 'ramp'];
 const ROAD_KINDS = ['arterial', 'avenue', 'local_road'];
@@ -70,7 +71,6 @@ const SIMPLE_LAYER_GROUPS = {
   road:      ['local-streets-casing', 'local-streets', 'infra-junctions', 'junction-badges'],
   transit:   ['transit-lines', 'transit-bus', 'transit-ferry', 'bus-stops'],
   zoning:    ['mesh-fill', 'mesh-line', 'districts-fill', 'landmods-fill'],
-  buildings: ['buildings-3d', 'special-buildings-3d', 'hub-buildings-3d'],
   warnings:  ['infra-crossings-bg', 'infra-crossings-dot', 'bld-unconnected', 'bld-unconnected-mark'],
   borders:   ['admin-pref-border', 'admin-muni-border', 'districts-line'],
 };
@@ -117,7 +117,7 @@ export function buildAllowedNodeKinds(state) {
   return kinds;
 }
 
-export function createLayerFilter({ map, buttonEl, panelEl, onChange = () => {}, storageKey = 'devland:layerFilter:v1' }) {
+export function createLayerFilter({ map, buttonEl, panelEl, drawerEl = null, isOverlayActive = () => false, onOpenChange = () => {}, onChange = () => {}, storageKey = 'devland:layerFilter:v1' }) {
   const state = loadSavedState(storageKey);
   let open = false;
 
@@ -133,6 +133,9 @@ export function createLayerFilter({ map, buttonEl, panelEl, onChange = () => {},
       const on = !!state[key];
       for (let i = 0; i < ids.length; i++) setVis(ids[i], on);
     }
+
+    // 1b. 建物（2D フットプリント / 2.5D 立体モデルを現在の pitch に合わせて切替）
+    syncBuildingDimensionMode(map, { visible: !!state.buildings });
 
     // 2. 骨格インフラ（高速 / 一般道 / 新幹線 / 在来線 を kind フィルタで個別切替）
     const allowedEdges = buildAllowedEdgeKinds(state);
@@ -167,15 +170,22 @@ export function createLayerFilter({ map, buttonEl, panelEl, onChange = () => {},
       map.setFilter(id, allEdges ? baseFilter : ['all', baseFilter, kindFilter]);
     }
 
-    // 3. 駅・IC・港・空港ドット
+    // 3. 駅・IC・港・空港ドット + 駅ホーム枠
+    const allowedNodes = buildAllowedNodeKinds(state);
     if (map.getLayer?.('infra-nodes')) {
       if (!state.hubs) {
         map.setLayoutProperty('infra-nodes', 'visibility', 'none');
       } else {
         map.setLayoutProperty('infra-nodes', 'visibility', 'visible');
-        const allowedNodes = buildAllowedNodeKinds(state);
         map.setFilter('infra-nodes', ['all', ['==', ['get', 'isFacility'], true], ['in', ['get', 'kind'], ['literal', allowedNodes]]]);
       }
+    }
+    const platFilter = ['in', ['get', 'kind'], ['literal', allowedNodes.filter((k) => k === 'station' || k === 'shinkansen_station')]];
+    const showPlat = !!state.hubs && (!!state.rail || !!state.shinkansen);
+    for (const pid of ['station-platforms-fill', 'station-platforms-line']) {
+      if (!map.getLayer?.(pid)) continue;
+      map.setLayoutProperty(pid, 'visibility', showPlat ? 'visible' : 'none');
+      if (showPlat) map.setFilter(pid, platFilter);
     }
 
     // 4. 乗換連絡通路（鉄道系または駅ドットが両方 OFF なら隠す）
@@ -195,8 +205,13 @@ export function createLayerFilter({ map, buttonEl, panelEl, onChange = () => {},
     const total = LAYER_ITEMS.length;
     const onCount = LAYER_ITEMS.reduce((a, it) => a + (state[it.key] ? 1 : 0), 0);
     const filtered = onCount < total;
-    buttonEl.textContent = filtered ? `🗂 表示 (${onCount}/${total})` : '🗂 表示';
-    buttonEl.classList.toggle('on', open || filtered);
+    const ovOn = !!isOverlayActive();
+    if (drawerEl) {
+      buttonEl.textContent = filtered ? `🗺️ レイヤー (${onCount}/${total})` : '🗺️ レイヤー';
+    } else {
+      buttonEl.textContent = filtered ? `🗂 表示 (${onCount}/${total})` : '🗂 表示';
+    }
+    buttonEl.classList.toggle('on', open || filtered || ovOn);
     buttonEl.setAttribute('aria-expanded', open ? 'true' : 'false');
   }
 
@@ -217,10 +232,10 @@ export function createLayerFilter({ map, buttonEl, panelEl, onChange = () => {},
           <span class="lf-txt"><b>${it.label}</b><small>${it.desc}</small></span>
         </label>`;
       }).join('');
-      panelEl.innerHTML = `<div class="lf-head">
-        <strong>🗂 表示する要素・凡例</strong>
-        <button type="button" class="lf-close" data-lf-close="1" aria-label="閉じる">✕</button>
-      </div>
+      const headHtml = drawerEl
+        ? ''
+        : `<div class="lf-head"><strong>🗂 表示する要素・凡例</strong><button type="button" class="lf-close" data-lf-close="1" aria-label="閉じる">✕</button></div>`;
+      panelEl.innerHTML = `${headHtml}
       <div class="lf-presets" role="group" aria-label="表示プリセット">${presetsHtml}</div>
       <div class="lf-list">${rowsHtml}</div>`;
       return;
@@ -241,11 +256,18 @@ export function createLayerFilter({ map, buttonEl, panelEl, onChange = () => {},
 
   function setOpen(next) {
     open = !!next;
-    if (panelEl) {
+    if (drawerEl) {
+      drawerEl.hidden = !open;
+      if (panelEl) {
+        panelEl.hidden = false;
+        if (open) renderPanel();
+      }
+    } else if (panelEl) {
       panelEl.hidden = !open;
       if (open) renderPanel();
     }
     updateButton();
+    onOpenChange(open);
   }
 
   function commit() {
@@ -315,7 +337,7 @@ export function createLayerFilter({ map, buttonEl, panelEl, onChange = () => {},
   if (typeof document !== 'undefined') {
     document.addEventListener('click', (e) => {
       if (!open) return;
-      if (panelEl?.contains(e.target) || buttonEl?.contains(e.target)) return;
+      if (drawerEl?.contains(e.target) || panelEl?.contains(e.target) || buttonEl?.contains(e.target)) return;
       setOpen(false);
     });
   }
@@ -328,6 +350,7 @@ export function createLayerFilter({ map, buttonEl, panelEl, onChange = () => {},
     setAll,
     applyPreset,
     setOpen,
+    updateButton,
     toggle: () => setOpen(!open),
     isOpen: () => open,
     isOn: (key) => !!state[key],
